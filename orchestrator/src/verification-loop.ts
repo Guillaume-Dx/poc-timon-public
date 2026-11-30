@@ -823,6 +823,59 @@ export async function reconcileMissingChangesRequested(): Promise<void> {
 }
 
 /**
+ * Safety net of the chains that follow a user pipeline: the next step the
+ * definition names is missing.
+ *
+ * The three rules above are hard-coded recoveries of the built-in chain and
+ * leave user chains alone (`builtinChainOf`). This one is their generic
+ * counterpart, driven by the evaluator: for a finished step of a user chain,
+ * `nextStep` says which step comes next; when the daemon creates that step
+ * (`spawned`) and it does not exist, the nominal path is replayed, with every
+ * guard it carries (no changes, already merged, a live review, an iteration
+ * already there). The doc is not this rule's: `doc-task.ts` creates it when
+ * the chain ends.
+ *
+ * Same bounds as the built-in rules:
+ *   - the evaluator's own: an unreadable output, or a loop at its
+ *     `maxIterations`, waits for a person (`waiting`) and is never replayed;
+ *   - a missing or BLOCKED root is skipped (chain abandoned by hand, or
+ *     already escalated);
+ *   - 6 h window.
+ *
+ * Idempotent: each replayed path finds the step it created.
+ */
+export async function reconcileMissingUserSteps(): Promise<void> {
+  const cutoff = Date.now() - RECONCILE_MAX_AGE_MS;
+  for (const task of dbApi.listTasks('DONE')) {
+    if (task.type !== 'code' && task.type !== 'review') continue;
+    if (task.updated_at < cutoff) continue;
+    const chain = dbApi.chainDefinitionOf(task);
+    if (chain.source !== 'frozen' || chain.definition.builtin || !chain.rootId) continue;
+    const outcome = stepOutcome(task.type, task);
+    if (outcome === 'unreadable') continue;
+    const next = nextStep(chain.definition, { taskType: task.type, outcome, iteration: task.iteration });
+    if (next.kind !== 'spawned' || next.step.kind === 'doc') continue;
+    const root = dbApi.getTask(chain.rootId);
+    if (!root || root.status === 'BLOCKED') continue;
+    // A review outside its chain's labels (created by hand) is not one of the
+    // steps the daemon chains.
+    if (task.type === 'review' && !task.verification_root_id) continue;
+    const kind = next.step.kind;
+    if (kind === 'review' || kind === 'merge') {
+      if (hasChildTask(task.id, kind)) continue;
+      if (task.type === 'code' && task.merged_commit_sha) continue;
+    }
+    if (task.type === 'review' && task.verification_root_id && findIterationChild(task, task.verification_root_id)) continue;
+    console.warn(`[verification] reconcile: ${task.type} ${task.id} of pipeline ${chain.definition.id} has no ${kind} step → catch-up`);
+    try {
+      await runVerificationChain(task, chain);
+    } catch (err) {
+      console.error(`[verification] reconcile: failed on ${task.id}: ${(err as Error).message}`);
+    }
+  }
+}
+
+/**
  * Verification chain for a freshly closed task: `code` → review, `review` →
  * merge or next iteration. Called by `task-chain.ts` on closure (the
  * `task_done` event), once per task execution (the `chain_ran` guard). Other
