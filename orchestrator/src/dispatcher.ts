@@ -52,7 +52,8 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
-import { userPipelineStepOf } from './user-pipeline-step.js';
+import { userPipelineStepOf, type UserPipelineStep } from './user-pipeline-step.js';
+import type { OutputField, PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import {
@@ -1410,13 +1411,72 @@ export function composeTaskPrompt(
   brief: string,
   attachments: readonly StoredTaskAttachment[],
   directives: string,
+  /** A user pipeline step's instructions (`stepInstructionsDirective`): empty
+   *  for every built-in step, whose prompt is then unchanged to the byte. */
+  stepInstructions = '',
 ): ReturnType<typeof composePrompt> {
   return composePrompt([
     { kind: 'instruction', text: `TASK_ID: ${taskId}\n\n` },
     { kind: 'text', text: brief },
     ...taskAttachmentParts(attachments),
+    { kind: 'instruction', text: stepInstructions },
     { kind: 'instruction', text: directives },
   ]);
+}
+
+/**
+ * The instructions a user pipeline gives the agent of one of its steps
+ * (layer 2 of a task's prompt): placed after the brief and its attachments,
+ * before the closing and workspace rules, which they cannot override. What
+ * the previous steps handed over stays in the brief, as data. Empty for a
+ * built-in step, and for a user step whose instructions are empty.
+ */
+export function stepInstructionsDirective(user: UserPipelineStep | null): string {
+  const text = user?.step.instructions.trim();
+  if (!user || !text) return '';
+  return `\n\n---\n## Instructions of this step (pipeline "${user.definition.name}", step \`${user.step.id}\`)\n\n${text}`;
+}
+
+/** How a contract field reads in the closing rules. */
+function contractFieldLine(step: PipelineStep, key: string, field: OutputField): string {
+  const kind = field.type === 'enum' ? `one of: ${field.values.join(' | ')}` : field.type;
+  const notes: string[] = [field.required ? 'required' : 'optional'];
+  const verdict = step.proof.find((p) => p.id === 'review_verdict' && p.field === key);
+  if (verdict && verdict.id === 'review_verdict') notes.push(`\`${verdict.equals}\` passes the step, any other value sends the work back`);
+  if (step.proof.some((p) => p.id === 'merged_sha' && p.field === key)) notes.push('the full sha of the base once your merge is in it; `merged_sha` fills it too');
+  if (key === 'summary' && (field.type === 'text' || field.type === 'markdown')) notes.push('your comment fills it when you leave it out');
+  return `- \`${key}\` (${kind}): ${notes.join('; ')}`;
+}
+
+/**
+ * The closing rules of a user pipeline step (layer 4), read from its output
+ * contract: what to hand over and how, and that a closing missing a field is
+ * refused (`step-output-close.ts`). Empty for a built-in step, whose closing
+ * rules stay where they always were (its brief, the pipeline directive).
+ */
+export function stepClosingRules(user: UserPipelineStep | null): string {
+  if (!user) return '';
+  const { step, definition } = user;
+  const fields = Object.entries(step.output);
+  const lines = [
+    `\n\n---\nSTEP CONTRACT: this task is step \`${step.id}\` (${step.kind}) of the Kanban pipeline "${definition.name}" `
+      + `(\`${definition.id}\`, version ${definition.version}). The daemon creates the next steps itself: create NO review, `
+      + `merge or doc task.`,
+  ];
+  if (fields.length === 0) {
+    lines.push('', 'This step hands over nothing but your comment: close with `kanban_mark_as_done` (or `timon task done <TASK_ID> --comment-file <file>`).');
+  } else {
+    lines.push(
+      '',
+      'Close with `kanban_mark_as_done`, its `comment` and an `output` object holding these fields '
+        + '(or `timon task done <TASK_ID> --comment-file <file> --output-file <file.json>`):',
+      ...fields.map(([key, field]) => contractFieldLine(step, key, field)),
+      '',
+      'A closing that misses a required field, gives one of the wrong type or adds one the contract does not '
+        + 'declare is refused with the field named: fix it and close again.',
+    );
+  }
+  return lines.join('\n');
 }
 
 /**
@@ -1632,6 +1692,9 @@ async function dispatch(): Promise<void> {
       // worktree and its branch behind.
       if (blockIfExtrasWiden(task, effectiveAgentName)) continue;
 
+      // The user pipeline step this task runs, if any: its instructions,
+      // closing rules and models. Null for every built-in step.
+      const userStep = userPipelineStepOf(task);
       const spec = resolveRoleSpec(task);
       const { permissionMode, roleMcpServers } = spec;
       // Quota exhausted on the planned backend: we redirect AT SPAWN
@@ -1733,8 +1796,10 @@ async function dispatch(): Promise<void> {
         taskId,
         brief,
         attachments,
-        pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
+        stepClosingRules(userStep) +
+          pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
           worktreeDirective(task, wt, activeBranch),
+        stepInstructionsDirective(userStep),
       );
       // The reservation comes last, right before the mission: every refusal
       // above leaves the task PENDING or BLOCKED by its own path, and a second
