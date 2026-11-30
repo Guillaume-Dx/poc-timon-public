@@ -120,14 +120,43 @@ for (const def of Object.values(BUILTIN_DEFINITIONS)) deepFreeze(def);
 /** The built-in definitions, in `PIPELINES` order. */
 export const BUILTIN_PIPELINES: readonly PipelineDefinition[] = Object.freeze(PIPELINES.map((id) => BUILTIN_DEFINITIONS[id]));
 
-/** The definition of a `tasks.pipeline` value. Null, undefined and any
- *  unknown value (a typo, another case, an inherited prototype key) fall back
- *  to `full`: a guard is only disabled on an explicitly recognised value. */
+/** Is `id` one of the built-in pipelines? */
+export function isBuiltinPipelineId(id: unknown): id is PipelineId {
+  return typeof id === 'string' && (PIPELINES as readonly string[]).includes(id);
+}
+
+/** Reads a stored user pipeline by id; undefined when there is none, or when
+ *  it can no longer be trusted (it does not pass the schema any more). */
+export type UserPipelineResolver = (id: string) => PipelineDefinition | undefined;
+
+let userPipelineResolver: UserPipelineResolver | null = null;
+
+/**
+ * Plugs in the storage of user pipelines. Registered by `db.ts` when the
+ * database opens, so this module keeps no SQLite import: without a resolver
+ * (the gates' own tests) only the built-ins are known, as before. Null
+ * unplugs it.
+ */
+export function setUserPipelineResolver(resolver: UserPipelineResolver | null): void {
+  userPipelineResolver = resolver;
+}
+
+/** The definition of a `tasks.pipeline` value: a built-in first, then a
+ *  stored user pipeline. Null, undefined and any unknown value (a typo,
+ *  another case, an inherited prototype key, a user pipeline deleted since)
+ *  fall back to `full`: a guard is only disabled on an explicitly recognised
+ *  value. Only old rows reach that fallback; creating a task with an unknown
+ *  id is refused at the API. */
 export function definitionFor(pipeline: unknown): PipelineDefinition {
-  const id = typeof pipeline === 'string' && (PIPELINES as readonly string[]).includes(pipeline)
-    ? pipeline as PipelineId
-    : DEFAULT_PIPELINE;
-  return BUILTIN_DEFINITIONS[id];
+  if (isBuiltinPipelineId(pipeline)) return BUILTIN_DEFINITIONS[pipeline];
+  if (typeof pipeline === 'string' && userPipelineResolver) {
+    // A lookup that throws (database closed during shutdown) must not take a
+    // dispatch gate down with it: it falls back like an unknown id.
+    let stored: PipelineDefinition | undefined;
+    try { stored = userPipelineResolver(pipeline); } catch { stored = undefined; }
+    if (stored) return stored;
+  }
+  return BUILTIN_DEFINITIONS[DEFAULT_PIPELINE];
 }
 
 /** Does the daemon create a step of this kind for each part of the chain? */
