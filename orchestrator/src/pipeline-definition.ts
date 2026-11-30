@@ -141,6 +141,13 @@ export const pipelineDefinitionSchema = z.strictObject({
       const targetIndex = indexOf.get(target);
       if (targetIndex === undefined) ctx.addIssue({ code: 'custom', path: at('on', event), message: `transition to an unknown step "${target}"` });
       else if (target === step.id) ctx.addIssue({ code: 'custom', path: at('on', event), message: 'a step cannot transition to itself' });
+      // A job step is created by the pilot, outside the part's chain: no
+      // transition of a part may lead there, and it leads nowhere itself.
+      else if (step.scope === 'job') {
+        ctx.addIssue({ code: 'custom', path: at('on', event), message: 'a job step has no transitions: the pilot creates it outside the chain' });
+      } else if (def.steps[targetIndex]!.scope === 'job') {
+        ctx.addIssue({ code: 'custom', path: at('on', event), message: `a transition cannot lead to the job step "${target}"` });
+      }
       // Only `fail` may go back: it is the loop bounded by `maxIterations`.
       // A backward `pass` or `timeout` would be an unbounded loop.
       else if (event !== 'fail' && targetIndex < i) {

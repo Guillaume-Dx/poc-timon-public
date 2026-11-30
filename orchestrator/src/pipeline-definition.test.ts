@@ -132,6 +132,24 @@ test('a job step is only accepted as a read-only step of the pilot', () => {
   assert.match(refusal(pilotPart), /only a job step may be created by the pilot/);
 });
 
+test('a job step stays outside the chain: no transition leads to it or leaves it', () => {
+  const groupCopy = () => structuredClone(definitionFor('code-group')) as unknown as { steps: Record<string, unknown>[] };
+
+  const into = groupCopy();
+  into.steps[0]!.on = { pass: 'group-merge' };
+  assert.match(refusal(into), /steps\.0\.on\.pass: a transition cannot lead to the job step "group-merge"/);
+
+  const intoOnFail = groupCopy();
+  intoOnFail.steps[0]!.on = { fail: 'group-merge' };
+  assert.match(refusal(intoOnFail), /steps\.0\.on\.fail: a transition cannot lead to the job step/);
+
+  for (const event of ['pass', 'fail', 'timeout']) {
+    const out = groupCopy();
+    out.steps[1]!.on = { [event]: 'code' };
+    assert.match(refusal(out), new RegExp(`steps\\.1\\.on\\.${event}: a job step has no transitions`), event);
+  }
+});
+
 test('a pipeline starts with a code step', () => {
   const def = fullCopy();
   def.steps = def.steps.slice(1);
