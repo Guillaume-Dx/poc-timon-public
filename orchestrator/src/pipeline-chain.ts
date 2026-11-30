@@ -126,10 +126,13 @@ export function chainDefinitionOf<T extends ChainTaskLike>(
 
 /**
  * Is the task a step the daemon created for its chain? The root itself, a
- * review or repair iteration it tagged with `verification_root_id`, or the
- * merge it chained after one of those reviews (`parent_task_id`, never a
- * landing merge), or, in a user pipeline with no review, after the code step. Anything else hanging under the chain (a review or merge
- * created by hand, the grouped merge, the merge that lands a job) is not.
+ * review or repair iteration it tagged with `verification_root_id`, the merge
+ * it chained after one of those reviews (`parent_task_id`, never a landing
+ * merge) or, in a user pipeline with no review, after the code step, and the
+ * doc it created after one of those steps. Anything else hanging under the
+ * chain (a review or merge created by hand, the grouped merge, the merge that
+ * lands a job, the doc of such a task) is not: a dependency locates a chain,
+ * it never makes a task one of its steps.
  */
 export function isDaemonChainStep<T extends ChainStepLike>(
   task: T,
@@ -137,8 +140,14 @@ export function isDaemonChainStep<T extends ChainStepLike>(
   mergesAfterCode: boolean,
   getTask: (id: string) => T | undefined,
 ): boolean {
+  if (task.landing) return false;
   if (task.id === rootId || task.verification_root_id === rootId) return true;
-  if (task.type !== 'merge' || task.landing || !task.parent_task_id) return false;
+  if (!task.parent_task_id) return false;
+  if (task.type === 'doc') {
+    const documented = getTask(task.parent_task_id);
+    return !!documented && documented.type !== 'doc' && isDaemonChainStep(documented, rootId, mergesAfterCode, getTask);
+  }
+  if (task.type !== 'merge') return false;
   const parent = getTask(task.parent_task_id);
   if (parent?.type === 'review') return parent.verification_root_id === rootId;
   // A user pipeline with no review chains its merge after the code step.

@@ -10,6 +10,7 @@ import { dbApi, type TaskRow } from './db.js';
 import type { PipelineDefinition, PipelineStep } from './pipeline-definition.js';
 import { definitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
+import { isDaemonChainStep } from './pipeline-chain.js';
 
 export type UserPipelineStep = { definition: PipelineDefinition; step: PipelineStep };
 
@@ -21,6 +22,12 @@ export type UserPipelineStep = { definition: PipelineDefinition; step: PipelineS
  * Null for a built-in chain, a task outside any code chain, and a task the
  * definition has no part step for (a review created by hand in a chain with
  * no review step).
+ *
+ * Only a step the daemon created for the chain stands for a step
+ * (`isDaemonChainStep`): a review or merge created by hand, a job's grouped or
+ * landing merge, a doc of one of those, all locate the chain through their
+ * dependency but run as ordinary tasks, with no step instructions, contract or
+ * models.
  */
 export function userPipelineStepOf(task: TaskRow): UserPipelineStep | null {
   let chain;
@@ -34,7 +41,10 @@ export function userPipelineStepOf(task: TaskRow): UserPipelineStep | null {
   else if (chain.rootId === task.id && task.type === 'code' && !task.verification_root_id && !dbApi.getChainPipeline(task.id)) {
     definition = definitionFor(task.pipeline);
   }
-  if (!definition || definition.builtin) return null;
+  if (!definition || definition.builtin || !chain.rootId) return null;
+  // A merge hangs off the code step only in a pipeline with no review.
+  const mergesAfterCode = partStepOf(definition, 'review') === undefined;
+  if (!isDaemonChainStep(task, chain.rootId, mergesAfterCode, (id) => dbApi.getTask(id))) return null;
   const step = partStepOf(definition, task.type);
   return step ? { definition, step } : null;
 }
