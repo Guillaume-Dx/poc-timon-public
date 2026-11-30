@@ -32,7 +32,8 @@ const TITLED = [
   // mcp-tools-kanban.mjs
   'kanban_get', 'kanban_attach_series', 'series_fallback_clear', 'series_role_clear', 'worktree_info', 'worktree_create',
   'worktree_dispose', 'pr_open', 'pr_land', 'pr_branch', 'pipeline_list', 'pipeline_get', 'pipeline_create', 'pipeline_run',
-  'pipeline_run_status', 'pipeline_delete', 'routine_list', 'routine_create', 'routine_update',
+  'pipeline_run_status', 'pipeline_delete', 'kanban_pipeline_list', 'kanban_pipeline_get', 'kanban_pipeline_create',
+  'kanban_pipeline_update', 'kanban_pipeline_duplicate', 'kanban_pipeline_delete', 'routine_list', 'routine_create', 'routine_update',
   'routine_delete',
   // mcp-tools-projects.mjs
   'project_list', 'project_roles', 'project_set_role', 'project_integration_get', 'project_integration_set', 'memory_rule_rm', 'memory_search', 'memory_overview',

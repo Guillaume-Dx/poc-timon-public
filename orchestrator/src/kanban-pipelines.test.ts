@@ -112,8 +112,9 @@ test('the user-only checks: no built-in id, known roles, LLM ids, and the schema
 
   const badRole = steps();
   (badRole[1] as { role: string }).role = 'auditor';
-  const role = refused(() => createKanbanPipeline({ id: 'r', name: 'R', steps: badRole }, alice, { checkModels: anyModel }), 'invalid', /steps\.1\.role: unknown role "auditor"/);
+  const role = refused(() => createKanbanPipeline({ id: 'r', name: 'R', steps: badRole }, alice, { checkModels: anyModel }), 'invalid', /steps\.1\.role: unknown role \(expected:/);
   assert.deepEqual(role.issues[0]!.path, ['steps', 1, 'role']);
+  assert.doesNotMatch(role.message, /auditor/, 'the refused role is never repeated');
 
   const badShape = steps();
   (badShape[2] as { output: unknown }).output = {};

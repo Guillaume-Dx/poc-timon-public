@@ -25,7 +25,7 @@ import { dbApi, TASK_TYPES, viewerSeesAll, type DbViewer, type KanbanPipelineRow
 import { catalogBackend, catalogClaimsModel } from './backends/catalog.js';
 import { installedProfiles } from './backends/registry.js';
 import { baseBackendId } from './backends/instance-id.js';
-import { pipelineDefinitionSchema, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
+import { pipelineDefinitionSchema, pipelineStepSchema, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { BUILTIN_PIPELINES, isBuiltinPipelineId, PIPELINES } from './pipeline-modes.js';
 import { readPipelineCopy } from './pipeline-chain.js';
 
@@ -112,8 +112,43 @@ export const catalogueModelCheck: StepModelCheck = (step) => {
   return issues;
 };
 
+/**
+ * The field names the schemas themselves declare, and the read-only fields a
+ * pipeline answers with (a client may send a read back unchanged). Only these
+ * are repeated in an issue. Any other key came from the caller: an output
+ * field it named (a record key) or an unknown property, and a short string
+ * there can be a credential as well as a field name, so it is replaced by
+ * `HIDDEN_KEY`. Zod puts the caller's keys in two places, the path and the
+ * message of an unknown field; its own messages never carry a value.
+ */
+const SCHEMA_KEYS: ReadonlySet<string> = new Set([
+  ...Object.keys(pipelineDefinitionSchema.shape),
+  ...Object.keys(pipelineStepSchema.shape),
+  // Output fields, proofs and transitions (schemas `pipeline-definition.ts`
+  // keeps to itself).
+  'type', 'values', 'required', 'field', 'equals', 'pass', 'fail', 'timeout',
+  // What a pipeline answers with beside its definition (the route's view).
+  'owner_user_id', 'created_at', 'updated_at',
+]);
+const HIDDEN_KEY = '(field)';
+
+function safeKey(key: PropertyKey): string | number {
+  if (typeof key === 'number') return key;
+  const text = String(key);
+  return SCHEMA_KEYS.has(text) ? text : HIDDEN_KEY;
+}
+
 function issuesOf(error: z.ZodError, prefix: (string | number)[] = []): KanbanPipelineIssue[] {
-  return error.issues.map((i) => ({ path: [...prefix, ...i.path.map((p) => (typeof p === 'symbol' ? String(p) : p))], message: i.message }));
+  return error.issues.map((i) => {
+    const path = [...prefix, ...i.path.map(safeKey)];
+    if (i.code === 'unrecognized_keys') {
+      const named = i.keys.filter((k) => SCHEMA_KEYS.has(k));
+      const hidden = i.keys.length - named.length;
+      const parts = [...named, ...(hidden ? [hidden === 1 ? 'one other' : `${hidden} others`] : [])];
+      return { path, message: `unknown field${i.keys.length > 1 ? 's' : ''}: ${parts.join(', ')}` };
+    }
+    return { path, message: i.message };
+  });
 }
 
 function describe(issues: KanbanPipelineIssue[]): string {
@@ -203,7 +238,7 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
   if (def.builtin) issues.push({ path: ['builtin'], message: 'a user pipeline is never built-in' });
   def.steps.forEach((step, i) => {
     if (!KNOWN_ROLES.includes(step.role)) {
-      issues.push({ path: ['steps', i, 'role'], message: `unknown role "${step.role}" (expected: ${KNOWN_ROLES.join(' | ')})` });
+      issues.push({ path: ['steps', i, 'role'], message: `unknown role (expected: ${KNOWN_ROLES.join(' | ')})` });
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });

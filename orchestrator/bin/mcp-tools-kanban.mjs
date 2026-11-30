@@ -1,6 +1,6 @@
 /**
  * MCP tools mirroring the CLI commands around the Kanban: `task get`,
- * `task attach`, `series … clear`, `worktree`, `pr open`, `pipeline`, `routine`.
+ * `task attach`, `task pipeline`, `series … clear`, `worktree`, `pr open`, `pipeline`, `routine`.
  */
 
 const enc = encodeURIComponent;
@@ -27,6 +27,20 @@ const ROUTINE_EXTRAS = {
   },
 };
 const ROUTINE_EXTRA_KEYS = Object.keys(ROUTINE_EXTRAS);
+
+/** Who may write a Kanban pipeline: a person's right, never a mission's. */
+const KANBAN_PIPELINE_WRITE = 'Needs kanban-pipelines:manage; always refused from inside a mission (an agent never writes a pipeline).';
+const KANBAN_PIPELINE_STEPS =
+  'A pipeline is a line of steps run in order, with bounded loops back on `fail` only: it starts with a `code` step, ' +
+  'each step leads to the next one on `pass`, and exactly one step is `terminal`.';
+const KANBAN_PIPELINE_STEPS_SCHEMA = {
+  type: 'array',
+  description: 'The steps, in order. Each: { id, kind: code|review|merge|doc, role (the project role whose agent runs it: ' +
+    'code, review, merge, research, doc, chore), instructions?, output?, proof?, on?: { pass?, fail?, timeout? }, ' +
+    'maxIterations? (1-10, bound of a fail loop), terminal?, backend?, model?, fallbackBackend?, fallbackModel? }. ' +
+    'Start from kanban_pipeline_get on a built-in to see a complete example.',
+  items: { type: 'object' },
+};
 
 export const tools = [
   {
@@ -205,6 +219,74 @@ export const tools = [
     description: 'Deletes a pipeline template (CLI `timon pipeline delete`).',
     inputSchema: { type: 'object', properties: { id: id('Pipeline') }, required: ['id'] },
   },
+  {
+    name: 'kanban_pipeline_list',
+    title: 'List Kanban pipelines',
+    description: 'Lists the Kanban pipelines: what follows a task on its own (review, merge, doc). The built-ins ' +
+      '(full, code-self, code-group) come first, read-only, then the pipelines of your account (CLI `timon task pipeline list`). ' +
+      'Not the workflow templates of pipeline_list. Needs kanban:read.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'kanban_pipeline_get',
+    title: 'Read a Kanban pipeline',
+    description: 'Reads one Kanban pipeline with its steps (CLI `timon task pipeline get`). Needs kanban:read.',
+    inputSchema: { type: 'object', properties: { id: id('Kanban pipeline') }, required: ['id'] },
+  },
+  {
+    name: 'kanban_pipeline_create',
+    title: 'Create a Kanban pipeline',
+    description: 'Creates a Kanban pipeline owned by your account, at version 1 (CLI `timon task pipeline create`). ' +
+      `${KANBAN_PIPELINE_STEPS} A refusal names the faulty step and field. ${KANBAN_PIPELINE_WRITE}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: 'Pipeline id (lowercase letters, digits, "-" or "_"); derived from the name when omitted. Never a built-in id.' },
+        name: { type: 'string', description: 'Name shown to people.' },
+        steps: KANBAN_PIPELINE_STEPS_SCHEMA,
+      },
+      required: ['name', 'steps'],
+    },
+  },
+  {
+    name: 'kanban_pipeline_update',
+    title: 'Edit a Kanban pipeline',
+    description: 'Changes the name and/or the steps of a Kanban pipeline and increments its version (CLI `timon task pipeline update`). ' +
+      'A chain already started keeps the version it started with. Built-ins are read-only: duplicate one instead. ' +
+      KANBAN_PIPELINE_WRITE,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: id('Kanban pipeline'),
+        name: { type: 'string' },
+        steps: KANBAN_PIPELINE_STEPS_SCHEMA,
+        version: { type: 'integer', minimum: 1, description: 'The version your change starts from: a newer stored one is refused instead of overwritten.' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'kanban_pipeline_duplicate',
+    title: 'Duplicate a Kanban pipeline',
+    description: 'Copies a built-in or one of your Kanban pipelines into a new one owned by your account, at version 1 ' +
+      `(CLI \`timon task pipeline duplicate\`): the way to start from a built-in. ${KANBAN_PIPELINE_WRITE}`,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: id('Source Kanban pipeline'),
+        new_id: { type: 'string', description: 'Id of the copy; `<id>-copy` (then -2, -3…) when omitted.' },
+        name: { type: 'string', description: 'Name of the copy; "<name> (copy)" when omitted.' },
+      },
+      required: ['id'],
+    },
+  },
+  {
+    name: 'kanban_pipeline_delete',
+    title: 'Delete a Kanban pipeline',
+    description: 'Deletes one of your Kanban pipelines (CLI `timon task pipeline delete`). A chain already started keeps ' +
+      `running on the copy it started with. Built-ins cannot be deleted. ${KANBAN_PIPELINE_WRITE}`,
+    inputSchema: { type: 'object', properties: { id: id('Kanban pipeline') }, required: ['id'] },
+  },
   { name: 'routine_list', title: 'List routines', description: 'Lists the routines: a cron expression that creates a Kanban task on each tick (CLI `timon routine list`).', inputSchema: { type: 'object', properties: {} } },
   {
     name: 'routine_create',
@@ -326,6 +408,34 @@ export const handlers = {
   },
   async pipeline_delete(args, { call }) {
     await call('DELETE', `/api/pipelines/${enc(args.id)}`);
+    return { id: args.id, deleted: true };
+  },
+  async kanban_pipeline_list(_args, { call }) {
+    return (await call('GET', '/api/kanban/pipelines')).pipelines ?? [];
+  },
+  async kanban_pipeline_get(args, { call }) {
+    return (await call('GET', `/api/kanban/pipelines/${enc(args.id)}`)).pipeline;
+  },
+  async kanban_pipeline_create(args, { call }) {
+    const body = { name: args.name, steps: args.steps };
+    if (args.id !== undefined) body.id = args.id;
+    return (await call('POST', '/api/kanban/pipelines', body)).pipeline;
+  },
+  async kanban_pipeline_update(args, { call }) {
+    const body = {};
+    for (const key of ['name', 'steps', 'version']) {
+      if (args[key] !== undefined) body[key] = args[key];
+    }
+    return (await call('PATCH', `/api/kanban/pipelines/${enc(args.id)}`, body)).pipeline;
+  },
+  async kanban_pipeline_duplicate(args, { call }) {
+    const body = {};
+    if (args.new_id !== undefined) body.id = args.new_id;
+    if (args.name !== undefined) body.name = args.name;
+    return (await call('POST', `/api/kanban/pipelines/${enc(args.id)}/duplicate`, body)).pipeline;
+  },
+  async kanban_pipeline_delete(args, { call }) {
+    await call('DELETE', `/api/kanban/pipelines/${enc(args.id)}`);
     return { id: args.id, deleted: true };
   },
   async routine_list(_args, { call }) {

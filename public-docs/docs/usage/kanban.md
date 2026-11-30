@@ -306,6 +306,69 @@ chains landed (for example 1/7). A blocked sibling task keeps the idea open; a
 
 The stages are described step by step in [How Timon works](how-timon-works.md#the-kanban-pipeline).
 
+### Custom pipelines
+
+A pipeline is the line of steps that follows a task on its own: the code, then
+its review, its merge, its doc. Besides the three built-ins above, you can
+write your own, for example a code step, a review allowed two rounds instead of
+three, and a merge, with no doc step. These are not the workflow templates of
+`timon pipeline`: a Kanban pipeline is what runs after a task, step by step.
+
+The built-ins are listed and readable, but read-only: to start from one,
+duplicate it, then change the copy.
+
+```bash
+timon task pipeline list                         # the built-ins first, then yours
+timon task pipeline duplicate full --id careful --name "Careful"
+timon task pipeline get careful > careful.json   # edit the steps in this file
+timon task pipeline update careful --file careful.json --version 1
+timon task pipeline delete careful
+```
+
+`timon task pipeline create --name "Careful" --file steps.json` creates one from
+scratch. The file holds the steps, either as an array or as the `steps` of the
+object `get` prints, so a pipeline you read can be edited and sent back.
+`--version` on `update` is the version your change starts from: when someone
+saved a newer one meanwhile, your change is refused instead of overwriting
+theirs. Agents and MCP clients have the same operations as tools:
+`kanban_pipeline_list`, `kanban_pipeline_get`, `kanban_pipeline_create`,
+`kanban_pipeline_update`, `kanban_pipeline_duplicate` and
+`kanban_pipeline_delete`.
+
+Each step has these fields:
+
+| Field | What it says |
+| --- | --- |
+| `id` | The step's name in the pipeline, in lowercase letters, digits, `-` or `_` |
+| `kind` | `code`, `review`, `merge` or `doc` |
+| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `doc`, `chore`; see `timon project roles`) |
+| `on` | Where the chain goes next: `pass` (and `timeout`) to the next step, `fail` back to an earlier one |
+| `maxIterations` | How many times a `fail` may send the chain back, from 1 to 10 (3 by default) |
+| `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |
+| `instructions` | Text for the agent that runs the step |
+| `output`, `proof` | The fields the step's agent reports, and the ones that decide a pass (a review's verdict, a merge's commit) |
+| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task when its agent sets none; the series plan's choice still wins |
+
+A pipeline is a line: it starts with a `code` step, each step leads to the next
+one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
+is terminal. A backend or a model the catalogue does not know (`timon
+backends`) is refused when you save. When something is wrong, the refusal names
+the step and the field, for example `step "review" (steps.1.maxIterations)`.
+
+Changing a pipeline increments its version. A chain already started keeps the
+version it started with until its end, and deleting a pipeline does not stop
+the chains that use it.
+
+A pipeline belongs to the account that created it. An account that reads every
+user's Kanban tasks sees every pipeline, but only its owner or a superadmin
+changes it. Reading pipelines needs **Read the Kanban**; creating, changing,
+duplicating and deleting one needs **Create, update and delete Kanban
+pipelines** (`kanban-pipelines:manage`), which a superadmin holds and which you
+can give through a role. Your own `timon` CLI on the machine that runs Timon
+holds it, so `timon task pipeline create` works for you as it is. An agent
+never writes a pipeline: inside a mission, every write is refused, whatever the
+account that started it holds.
+
 A project can also land its jobs through a pull request instead of a local merge: see [Land a job through a pull request](pull-requests.md).
 
 Git coding tasks use dedicated worktrees. This isolates tracked files, not an external database or a running service. A completed code task can still require downstream integration in a full pipeline.
