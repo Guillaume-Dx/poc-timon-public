@@ -32,6 +32,7 @@ import {
 import { readConflict, type IntegrationView } from './integration-preview.js';
 import { codeAwaitsMerge } from './merge-gate.js';
 import { notifyUser } from './notify.js';
+import { DEFAULT_PIPELINE } from './pipeline-modes.js';
 import { pullRequestSetting, pushIntegrationUpdate, type PrOpenDeps } from './pr-open.js';
 import { readRoles } from './projects.js';
 import { refreshMergeMessage } from './worktree.js';
@@ -387,7 +388,9 @@ export async function requestRepair(
       description: repairBrief(row, number, data),
       priority: Math.max(lastCode?.priority ?? 3, 4),
       type: 'code',
-      pipeline: 'full',
+      // The default definition (code, review, merge): a repair goes through
+      // the whole chain, whatever pipeline the job's parts used.
+      pipeline: DEFAULT_PIPELINE,
       project,
       baseBranch: row.branch,
       integrationMode: 'pr',
