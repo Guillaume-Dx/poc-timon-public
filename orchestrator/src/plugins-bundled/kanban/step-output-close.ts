@@ -31,6 +31,7 @@ import { describeStepOutputIssues, readUserStepOutput, type StepOutputIssue } fr
 import { userPipelineStepOf } from '../../user-pipeline-step.js';
 import { parseReviewVerdict } from '../../review-verdict.js';
 import type { PipelineStep } from '../../pipeline-definition.js';
+import { apiError } from '../../api-error.js';
 
 export type StepCloseCheck =
   | {
@@ -116,4 +117,13 @@ export function withVerdictLine(comment: string, verdict: 'pass' | 'changes_requ
   if (!verdict) return comment;
   const line = `verdict: ${verdict}`;
   return comment.startsWith(`${line}\n`) || comment === line ? comment : `${line}\n\n${comment}`;
+}
+
+/** The 400 body of a refused closing: `issues` beside the translated body,
+ *  since `params` carries scalars only. */
+export function stepCloseErrorBody(error: Extract<StepCloseCheck, { ok: false }>['error']): Record<string, unknown> {
+  const body = error.code === 'step_output_invalid'
+    ? apiError('step_output_invalid', error.message, { detail: error.message, step: error.step ?? '' })
+    : apiError('step_output_unexpected', error.message, { detail: error.message });
+  return { ...body, issues: error.issues };
 }

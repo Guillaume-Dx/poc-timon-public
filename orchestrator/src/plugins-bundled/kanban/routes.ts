@@ -49,7 +49,7 @@ import { join } from 'node:path';
 import { gitTaskRefusal, isPlausibleGitRef } from '../../task-git.js';
 import { taskOriginFromRequest, withTaskOrigin } from '../../task-origin.js';
 import { backendRefusal, landingRefusal, planGroupRefusal, projectRefusal, taskPipelineRefusal } from './task-field-guards.js';
-import { checkStepClose, withVerdictLine } from './step-output-close.js';
+import { checkStepClose, stepCloseErrorBody, withVerdictLine } from './step-output-close.js';
 import { isClosingOnly, parseTaskUpdateBody } from './task-update-body.js';
 import { parseAttachSeriesBody, parseMarkMergedBody, parseTaskCloseBody } from './task-write-bodies.js';
 import { parsePipelineCreateBody, parsePipelineRunBody, parsePipelineUpdateBody } from './pipeline-body.js';
@@ -1416,7 +1416,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       verdict: typeof body.verdict === 'string' ? body.verdict : null,
       mergedSha: typeof body.merged_sha === 'string' ? body.merged_sha : task.merged_commit_sha,
     });
-    if (!step.ok) { res.status(400).json(apiError(step.error.code, step.error.message, { issues: step.error.issues, ...(step.error.step ? { step: step.error.step } : {}) })); return; }
+    if (!step.ok) { res.status(400).json(stepCloseErrorBody(step.error)); return; }
     const accepted = step.accepted;
     let verdict: 'pass' | 'changes_requested' | null = null;
     // A checked contract judged the verdict against the step's own values.
@@ -1687,7 +1687,8 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     const closingDone = normalizeTaskStatusInput(body.status) === 'DONE' && task.status !== 'DONE';
     let accepted: Extract<ReturnType<typeof checkStepClose>, { ok: true }>['accepted'] = null;
     if (body.output !== undefined && !closingDone) {
-      res.status(400).json(apiError('step_output_unexpected', 'output is only read when the call closes the task as DONE'));
+      const detail = 'output is only read when the call closes the task as DONE';
+      res.status(400).json(apiError('step_output_unexpected', detail, { detail }));
       return;
     }
     if (closingDone) {
@@ -1697,7 +1698,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         verdict: null,
         mergedSha: sha ?? task.merged_commit_sha,
       });
-      if (!step.ok) { res.status(400).json(apiError(step.error.code, step.error.message, { issues: step.error.issues, ...(step.error.step ? { step: step.error.step } : {}) })); return; }
+      if (!step.ok) { res.status(400).json(stepCloseErrorBody(step.error)); return; }
       accepted = step.accepted;
       if (accepted?.mergedSha && accepted.mergedSha !== task.merged_commit_sha && sha === null) {
         if (!/^[0-9a-f]{7,40}$/i.test(accepted.mergedSha)) {
