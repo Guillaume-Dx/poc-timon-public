@@ -1,6 +1,7 @@
 import { migrateTodoOutcomeColumns } from './todo-outcome-migration.js';
 import { backfillWakeParentsOnce } from './wake-parent-backfill.js';
 import { definitionFor, isSelfMergePipeline } from './pipeline-modes.js';
+import { partStepOf } from './pipeline-evaluator.js';
 import { chainDefinitionOf, freezePipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
 import { permissionsFromSource } from './users/permission-source.js';
@@ -3655,6 +3656,24 @@ function extractGitSha(text: string | null | undefined): string | null {
   return m ? m[0].toLowerCase() : null;
 }
 
+/**
+ * Whether closing this `code` task needs its own merge sha. A chain that
+ * started carries a frozen copy of its pipeline, and the verification loop
+ * follows that copy: the guard must ask the same question, or a root whose
+ * `pipeline` was edited after it started would be refused a close its frozen
+ * definition expects (full → code-self), or closed without the sha its frozen
+ * definition requires (code-self → full). Historical chains with no copy keep
+ * reading the row, as they always did.
+ */
+function codeTaskNeedsSha(task: TaskRow): boolean {
+  const chain = chainDefinitionOf(task, {
+    getTask: (id) => getTaskStmt.get(id) as TaskRow | undefined,
+    getCopy: (rootId) => getChainPipelineStmt.get(rootId) as FrozenPipelineCopy | undefined,
+  });
+  if (chain.source !== 'frozen') return isSelfMergePipeline(task.pipeline);
+  return partStepOf(chain.definition, 'code')?.proof.some((p) => p.id === 'merged_sha') ?? false;
+}
+
 function guardMergeDone(
   prev: TaskRow | undefined,
   status: TaskStatus,
@@ -3664,7 +3683,7 @@ function guardMergeDone(
 ): { status: TaskStatus; blockedReason: string | null; blockedReasonCode: DaemonMessage | null; mergedSha?: string } {
   const needsSha =
     prev?.type === 'merge' ||
-    (prev?.type === 'code' && isSelfMergePipeline(prev.pipeline));
+    (prev?.type === 'code' && status === 'DONE' && codeTaskNeedsSha(prev));
   if (status === 'DONE' && needsSha && !prev?.merged_commit_sha) {
     // Robust fallback: recover the sha from the comment (new or existing) before
     // blocking. A branch that was actually merged whose sha is in the prose must not

@@ -136,3 +136,31 @@ test('the copy goes with its root task', () => {
     .run(ids.doc, ids.merge, ids.review2, ids.iter2, ids.review1, ids.code);
   assert.equal(dbApi.getChainPipeline(ids.code), undefined);
 });
+
+test('closing a started root follows its frozen copy, not an edited pipeline', () => {
+  // Started as full, edited to code-self before closing: the frozen full
+  // definition lands through the chained merge, so no sha is asked.
+  const loose = chain('full');
+  start(loose.code);
+  db.prepare(`UPDATE tasks SET pipeline = 'code-self' WHERE id = ?`).run(loose.code);
+  dbApi.updateTaskStatus(loose.code, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(loose.code)?.status, 'DONE');
+
+  // Started as code-self, edited to full before closing: the frozen
+  // code-self definition still needs the coder's own merge sha.
+  const strict = chain('code-self');
+  start(strict.code);
+  db.prepare(`UPDATE tasks SET pipeline = 'full' WHERE id = ?`).run(strict.code);
+  dbApi.updateTaskStatus(strict.code, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(strict.code)?.status, 'BLOCKED');
+});
+
+test('closing a root with no frozen copy keeps reading its own pipeline', () => {
+  const selfMerge = chain('code-self');
+  dbApi.updateTaskStatus(selfMerge.code, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(selfMerge.code)?.status, 'BLOCKED');
+
+  const full = chain('full');
+  dbApi.updateTaskStatus(full.code, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(full.code)?.status, 'DONE');
+});
