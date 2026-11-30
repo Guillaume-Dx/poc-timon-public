@@ -1,0 +1,131 @@
+/**
+ * Tests of the pipeline definition schema (pipeline-definition.ts): the three
+ * built-ins pass it unchanged, and a malformed definition is refused with the
+ * reason named.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { MAX_STEPS, pipelineDefinitionSchema, type PipelineDefinition } from './pipeline-definition.js';
+import { BUILTIN_PIPELINES, definitionFor } from './pipeline-modes.js';
+
+/** A plain mutable copy of the `full` built-in to break in each case. */
+function fullCopy(): Record<string, unknown> & { steps: Record<string, unknown>[] } {
+  return structuredClone(definitionFor('full')) as unknown as Record<string, unknown> & { steps: Record<string, unknown>[] };
+}
+
+function refusal(input: unknown): string {
+  const result = pipelineDefinitionSchema.safeParse(input);
+  assert.equal(result.success, false, 'the definition should be refused');
+  return result.error!.issues.map((i) => `${i.path.join('.')}: ${i.message}`).join('\n');
+}
+
+test('the schema accepts the three built-ins as they are', () => {
+  assert.equal(BUILTIN_PIPELINES.length, 3);
+  for (const def of BUILTIN_PIPELINES) {
+    const parsed = pipelineDefinitionSchema.safeParse(def);
+    assert.ok(parsed.success, `${def.id}: ${parsed.error?.message}`);
+    // Every default is already written out: parsing changes nothing.
+    assert.deepEqual(parsed.data, def, def.id);
+  }
+});
+
+test('the schema applies the defaults of a minimal definition', () => {
+  const parsed: PipelineDefinition = pipelineDefinitionSchema.parse({
+    id: 'mini', name: 'Mini', version: 1, builtin: false,
+    steps: [{ id: 'code', kind: 'code', role: 'code', terminal: true }],
+  });
+  assert.deepEqual(parsed.steps[0], {
+    id: 'code', kind: 'code', role: 'code', instructions: '', output: {}, proof: [], on: {},
+    maxIterations: 3, terminal: true, scope: 'part', createdBy: 'daemon',
+  });
+});
+
+test('an unknown key is refused, at the top and in a step', () => {
+  assert.match(refusal({ ...fullCopy(), owner: 'me' }), /owner/);
+  const def = fullCopy();
+  def.steps[0]!.condition = 'has_changes';
+  assert.match(refusal(def), /condition/);
+});
+
+test('an unknown step kind is refused, a declared but unimplemented one too', () => {
+  for (const kind of ['deploy', 'approval', 'open_pr']) {
+    const def = fullCopy();
+    def.steps[1]!.kind = kind;
+    assert.match(refusal(def), /steps\.1\.kind/, kind);
+  }
+});
+
+test('a proof on a field missing from the output is refused', () => {
+  const def = fullCopy();
+  def.steps[2]!.output = {};
+  assert.match(refusal(def), /proof on a field missing from the output: "merged_sha"/);
+});
+
+test('a proof on a field of the wrong type, or an impossible value, is refused', () => {
+  const wrongType = fullCopy();
+  wrongType.steps[2]!.output = { merged_sha: { type: 'text', required: true } };
+  assert.match(refusal(wrongType), /merged_sha needs a git_sha field/);
+
+  const wrongValue = fullCopy();
+  wrongValue.steps[1]!.proof = [{ id: 'review_verdict', field: 'verdict', equals: 'approved' }];
+  assert.match(refusal(wrongValue), /"approved" is not a value of verdict/);
+});
+
+test('a transition to a missing step, or to itself, is refused', () => {
+  const missing = fullCopy();
+  missing.steps[1]!.on = { pass: 'deploy', fail: 'code' };
+  assert.match(refusal(missing), /transition to an unknown step "deploy"/);
+
+  const loop = fullCopy();
+  loop.steps[1]!.on = { fail: 'review' };
+  assert.match(refusal(loop), /cannot transition to itself/);
+});
+
+test('more than the maximum number of steps is refused', () => {
+  const steps = Array.from({ length: MAX_STEPS + 1 }, (_, i) => ({
+    id: `s${i}`, kind: i === 0 ? 'code' : 'doc', role: 'doc', terminal: i === 0,
+  }));
+  assert.match(refusal({ id: 'long', name: 'Long', version: 1, builtin: false, steps }), /steps/);
+  // The maximum itself is accepted.
+  assert.ok(pipelineDefinitionSchema.safeParse({ id: 'long', name: 'Long', version: 1, builtin: false, steps: steps.slice(0, MAX_STEPS) }).success);
+});
+
+test('duplicate step ids, no terminal step or two of them are refused', () => {
+  const dup = fullCopy();
+  dup.steps[3]!.id = 'merge';
+  assert.match(refusal(dup), /duplicate step id "merge"/);
+
+  const none = fullCopy();
+  none.steps[2]!.terminal = false;
+  assert.match(refusal(none), /exactly one part step must be terminal/);
+
+  const two = fullCopy();
+  two.steps[3]!.terminal = true;
+  assert.match(refusal(two), /exactly one part step must be terminal/);
+});
+
+test('a job step is only accepted as a read-only step of the pilot', () => {
+  const daemonJob = fullCopy();
+  daemonJob.steps[3]!.scope = 'job';
+  assert.match(refusal(daemonJob), /reserved to a step created by the pilot/);
+
+  const pilotPart = fullCopy();
+  pilotPart.steps[3]!.createdBy = 'pilot';
+  assert.match(refusal(pilotPart), /only a job step may be created by the pilot/);
+});
+
+test('a pipeline starts with a code step', () => {
+  const def = fullCopy();
+  def.steps = def.steps.slice(1);
+  def.steps[1]!.terminal = true;
+  assert.match(refusal(def), /starts with a code step/);
+});
+
+test('ids, names and versions are bounded', () => {
+  assert.match(refusal({ ...fullCopy(), id: 'Full Pipeline' }), /^id:/m);
+  assert.match(refusal({ ...fullCopy(), name: '  ' }), /^name:/m);
+  assert.match(refusal({ ...fullCopy(), version: 0 }), /^version:/m);
+  const long = fullCopy();
+  long.steps[0]!.instructions = 'x'.repeat(8001);
+  assert.match(refusal(long), /instructions/);
+});
