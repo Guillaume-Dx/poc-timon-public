@@ -3,7 +3,6 @@ import { taskAttachmentParts, taskAttachmentsWithInherited, type StoredTaskAttac
 import { existsSync } from 'node:fs';
 import {
   dbApi,
-  isSelfMergePipeline,
   MAX_BLIND_QUOTA_DEATHS,
   MAX_SYSTEM_REQUEUES,
   type MissionRow,
@@ -12,6 +11,7 @@ import {
   type TaskRow,
   type TaskType,
 } from './db.js';
+import { isSelfMergePipeline } from './pipeline-modes.js';
 import { BackendExhaustedError, spawnAgent, canSpawnMission } from './agent.js';
 import { CwdUnusableError } from './cwd-check.js';
 import { taskProjectSlug } from './task-project.js';

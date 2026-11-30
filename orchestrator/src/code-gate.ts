@@ -3,7 +3,8 @@ import { getHost } from './host/index.js';
 import { loadConfig } from './agent-config.js';
 import { integrationOfTask } from './chain-landing.js';
 import { localTargetOf } from './git-integration.js';
-import { db, dbApi, isCodeOnlyPipeline, type TaskRow } from './db.js';
+import { db, dbApi, type TaskRow } from './db.js';
+import { isCodeOnlyPipeline } from './pipeline-modes.js';
 
 /** Null distinguishes an unavailable inspection from an empty branch. */
 export type GitInspection = {

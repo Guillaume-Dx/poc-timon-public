@@ -25,7 +25,8 @@
  * that this application does not rely on its memory of the flags.
  */
 
-import { PIPELINES, isTaskType, type FallbackScope, type TaskType } from './db.js';
+import { isTaskType, type FallbackScope, type TaskType } from './db.js';
+import { PIPELINES } from './pipeline-modes.js';
 import type {
   SeriesPlanAnswer, SeriesPlanBranch, SeriesPlanFinish, SeriesPlanGroupRole as ContractGroupRole,
   SeriesPlanMode as ContractMode, SeriesPlanRole as ContractRole, SeriesPlanRoleConfig,

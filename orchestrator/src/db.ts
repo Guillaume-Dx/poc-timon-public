@@ -1,4 +1,5 @@
 import { migrateTodoOutcomeColumns } from './todo-outcome-migration.js';
+import { isSelfMergePipeline } from './pipeline-modes.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
 import { permissionsFromSource } from './users/permission-source.js';
 import { emitAccountChange } from './users/account-changes.js';
@@ -2476,10 +2477,9 @@ export function isTaskType(v: unknown): v is TaskType {
   return typeof v === 'string' && (TASK_TYPES as readonly string[]).includes(v);
 }
 
-/** Accepted values for `tasks.pipeline` (null = 'full'). Validated at the API
- *  boundary: an unknown value that slipped through would silently disable the
- *  review. */
-export const PIPELINES = ['full', 'code-self', 'code-group'] as const;
+/** Pipeline modes live in a pure module so the SQLite-free gates share them;
+ *  re-exported here so existing `db.js` imports keep working. */
+export { PIPELINES, isCodeOnlyPipeline, isSelfMergePipeline } from './pipeline-modes.js';
 
 /** Accepted values for `tasks.landing` (null = an ordinary task). Only a
  *  `merge` task carries one: `pr` opens the job's pull request, `local`
@@ -2682,20 +2682,6 @@ export type TaskDeleteOutcome = {
 };
 
 export type TaskInterruptionOutcome = 'requeued' | 'blocked' | 'escalated' | 'noop';
-
-/** "Code-only" pipelines: no auto review, no auto doc. Any other value —
- *  including null, 'full' and any typo — falls back to the full pipeline.
- *  Fail-safe: a guard is only disabled on an explicitly recognised value. */
-export function isCodeOnlyPipeline(pipeline: string | null | undefined): boolean {
-  return pipeline === 'code-self' || pipeline === 'code-group';
-}
-
-/** The coder integrates their own branch: the `merged_commit_sha` guard applies
- *  to the `code` task itself (otherwise nothing detects a never-merged branch —
- *  see incident 2026-05-25). */
-export function isSelfMergePipeline(pipeline: string | null | undefined): boolean {
-  return pipeline === 'code-self';
-}
 
 /** Who ran a task's mission and on what: the board's read (#1109). */
 export type MissionRunnerRow = Pick<MissionRow, 'agent_name' | 'source_meta' | 'backend_override' | 'model_override'>;
