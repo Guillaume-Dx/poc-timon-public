@@ -225,3 +225,17 @@ test('historical chain: wake classifies a passing review with its payload pipeli
   assert.equal(reviewChainDefinition(ret), undefined);
 });
 
+test('frozen full chain edited to code-self: the repair iteration follows full, closes without a sha and gets its review', async () => {
+  const root = startedRoot('full', true);
+  editPipeline(root, 'code-self');
+  const review = chainReview(root, CHANGES);
+  await runTaskChain(review);
+  const [iteration] = childrenOf(review, 'code');
+  assert.ok(iteration);
+  assert.equal(iteration.pipeline, 'full');
+  dbApi.updateTaskStatus(iteration.id, 'DONE', { doneComment: 'fixed' });
+  const closed = dbApi.getTask(iteration.id)!;
+  assert.equal(closed.status, 'DONE');
+  await runTaskChain(closed.id);
+  assert.equal(childrenOf(iteration.id, 'review').length, 1);
+});

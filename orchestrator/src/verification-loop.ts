@@ -86,6 +86,18 @@ function definitionOf(chain: ChainDefinition, legacy: string | null): PipelineDe
   return chain.source === 'frozen' ? chain.definition : definitionFor(legacy);
 }
 
+/**
+ * The `pipeline` a repair iteration records: the root's, unless the chain
+ * follows a frozen copy of another mode (the root was edited after it
+ * started). The row then names the mode the chain really follows, so the
+ * guards that read a code task's own `pipeline` (the code-self sha guard in
+ * `db.ts`) agree with the chain.
+ */
+function iterationPipeline(root: TaskRow, chain: ChainDefinition): string | null {
+  if (chain.source !== 'frozen') return root.pipeline;
+  return definitionFor(root.pipeline).id === chain.definition.id ? root.pipeline : chain.definition.id;
+}
+
 /** The chain of a task the catch-up rules may repair: only a built-in
  *  definition. These rules are hard-coded recoveries of the built-in chain
  *  (`full`); a chain following a definition of its own is left to its
@@ -599,7 +611,7 @@ async function handleReviewDone(task: TaskRow, resolved?: ChainDefinition): Prom
     // still runs, and a null pipeline would silently mean 'full'.
     groupId: root.group_id,
     planGroup: root.plan_group,
-    pipeline: root.pipeline,
+    pipeline: iterationPipeline(root, chain),
     baseBranch: root.base_branch,
     integrationMode: root.integration_mode ?? null,
     baseRef: root.base_ref ?? null,
