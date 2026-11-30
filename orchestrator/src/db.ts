@@ -1,8 +1,8 @@
 import { migrateTodoOutcomeColumns } from './todo-outcome-migration.js';
 import { backfillWakeParentsOnce } from './wake-parent-backfill.js';
-import { definitionFor, isSelfMergePipeline } from './pipeline-modes.js';
+import { definitionFor, isSelfMergePipeline, setUserPipelineResolver } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
-import { chainDefinitionOf, freezePipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
+import { chainDefinitionOf, freezePipelineCopy, readPipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
 import { permissionsFromSource } from './users/permission-source.js';
 import { emitAccountChange } from './users/account-changes.js';
@@ -2095,6 +2095,23 @@ CREATE TABLE IF NOT EXISTS chain_pipelines (
   definition TEXT NOT NULL,
   created_at INTEGER NOT NULL
 )`);
+// Kanban pipelines written by an account (`kanban-pipelines.ts`). The
+// built-ins stay in code and are never stored here. `definition` is the whole
+// definition as it passed the schema; `name` and `version` repeat it so a list
+// needs no parse. Unrelated to the legacy `pipelines` table (task templates
+// run by hand). Not foreign-keyed to anything: a chain that follows one
+// carries its own frozen copy in `chain_pipelines`, so deleting a row never
+// touches a chain in flight.
+db.exec(`
+CREATE TABLE IF NOT EXISTS kanban_pipelines (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  owner_user_id TEXT,
+  definition TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+)`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -2949,6 +2966,18 @@ export type PipelineRow = {
   created_at: number;
   updated_at: number;
 };
+/** A Kanban pipeline written by an account (`kanban_pipelines`). */
+export type KanbanPipelineRow = {
+  id: string;
+  name: string;
+  /** The account that created it; NULL = created by an internal, unscoped caller. */
+  owner_user_id: string | null;
+  /** The definition as JSON, as it passed the schema. */
+  definition: string;
+  version: number;
+  created_at: number;
+  updated_at: number;
+};
 export type PipelineRunRow = {
   id: string;
   pipeline_id: string;
@@ -3575,6 +3604,17 @@ const insertChainPipelineStmt = db.prepare(
 const getChainPipelineStmt = db.prepare(
   `SELECT pipeline_id, version, definition FROM chain_pipelines WHERE root_task_id = ?`,
 );
+const getKanbanPipelineStmt = db.prepare(`SELECT * FROM kanban_pipelines WHERE id = ?`);
+// `definitionFor` resolves a user pipeline through this lookup (built-ins are
+// matched before it, so no row can shadow one). A row whose stored definition
+// no longer passes the schema, or names another id, or claims to be a
+// built-in, is not trusted: it resolves like an unknown id.
+setUserPipelineResolver((id) => {
+  const row = getKanbanPipelineStmt.get(id) as KanbanPipelineRow | undefined;
+  if (!row) return undefined;
+  const def = readPipelineCopy({ pipeline_id: row.id, version: row.version, definition: row.definition });
+  return def && def.id === row.id && !def.builtin ? def : undefined;
+});
 const markTaskSilentReturnStmt = db.prepare(
   `UPDATE tasks SET silent_return = 1, return_notified = 1 WHERE id = ?`,
 );
@@ -8908,6 +8948,29 @@ export const dbApi = {
       db.prepare(`DELETE FROM pipeline_runs WHERE pipeline_id = ?`).run(id);
       db.prepare(`DELETE FROM pipelines WHERE id = ?`).run(id);
     })();
+  },
+  getKanbanPipeline(id: string): KanbanPipelineRow | undefined {
+    return getKanbanPipelineStmt.get(id) as KanbanPipelineRow | undefined;
+  },
+  listKanbanPipelines(): KanbanPipelineRow[] {
+    return db.prepare(`SELECT * FROM kanban_pipelines ORDER BY created_at, id`).all() as KanbanPipelineRow[];
+  },
+  /** False when the id is already taken (the caller reports the conflict). */
+  insertKanbanPipeline(row: KanbanPipelineRow): boolean {
+    return db.prepare(
+      `INSERT OR IGNORE INTO kanban_pipelines (id, name, owner_user_id, definition, version, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    ).run(row.id, row.name, row.owner_user_id, row.definition, row.version, row.created_at, row.updated_at).changes === 1;
+  },
+  /** Writes a new version only over the version it was computed from: false
+   *  when another write got there first, or the row is gone. */
+  updateKanbanPipeline(id: string, fromVersion: number, fields: Pick<KanbanPipelineRow, 'name' | 'definition' | 'version' | 'updated_at'>): boolean {
+    return db.prepare(
+      `UPDATE kanban_pipelines SET name = ?, definition = ?, version = ?, updated_at = ? WHERE id = ? AND version = ?`,
+    ).run(fields.name, fields.definition, fields.version, fields.updated_at, id, fromVersion).changes === 1;
+  },
+  deleteKanbanPipeline(id: string): boolean {
+    return db.prepare(`DELETE FROM kanban_pipelines WHERE id = ?`).run(id).changes === 1;
   },
   insertPipelineRun(run: PipelineRunRow): void {
     db.prepare(

@@ -20,7 +20,7 @@
  */
 import type { TaskRow } from './db.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
-import { definitionFor } from './pipeline-modes.js';
+import { builtinDefinitionFor } from './pipeline-modes.js';
 import { reachedTerminal } from './pipeline-evaluator.js';
 import { parseReviewVerdict } from './review-verdict.js';
 
@@ -222,8 +222,11 @@ function codeChainGate(
   if (task.type === 'merge' && !task.landing) return null;
   // The dependency's OWN pipeline, not its chain root's frozen copy: an
   // iteration carries the root's value, and this gate has always read it
-  // from the row it is handed (pipeline-chain.ts resolves the rest).
-  const definition = definitionFor(dep.pipeline);
+  // from the row it is handed (pipeline-chain.ts resolves the rest). Built-ins
+  // only: a user pipeline's live row can be edited or deleted while its chain
+  // runs, and the gate must not move with it. Such a dependency is held like
+  // `full` (it waits for the merge) until the gate reads the frozen copy.
+  const definition = builtinDefinitionFor(dep.pipeline);
   // The dependency is DONE: a pipeline whose terminal step is the code step
   // itself (code-self, code-group) has reached it.
   if (reachedTerminal(definition, (kind) => kind === 'code')) return null;

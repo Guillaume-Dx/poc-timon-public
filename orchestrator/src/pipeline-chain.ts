@@ -13,7 +13,7 @@
  * from plain rows in their tests. The storage itself lives in `db.ts`.
  */
 import { pipelineDefinitionSchema, type PipelineDefinition } from './pipeline-definition.js';
-import { definitionFor } from './pipeline-modes.js';
+import { builtinDefinitionFor } from './pipeline-modes.js';
 
 /** The columns of a task the resolution reads. */
 export type ChainTaskLike = {
@@ -102,16 +102,18 @@ export type ChainDefinition = {
 /**
  * The definition a task follows: its chain root's frozen copy, else the
  * built-in named by the root's `pipeline`, else (no chain root) the one named
- * by the task itself, which is `full` for every task that names none.
+ * by the task itself, which is `full` for every task that names none. The
+ * fallbacks read the built-ins only: a user pipeline is followed through its
+ * frozen copy, never through its live row (`builtinDefinitionFor`).
  */
 export function chainDefinitionOf<T extends ChainTaskLike>(
   task: T,
   read: { getTask: (id: string) => T | undefined; getCopy: (rootId: string) => FrozenPipelineCopy | undefined },
 ): ChainDefinition {
   const root = chainRootOf(task, read.getTask);
-  if (!root) return { definition: definitionFor(task.pipeline), rootId: null, source: 'fallback' };
+  if (!root) return { definition: builtinDefinitionFor(task.pipeline), rootId: null, source: 'fallback' };
   const copy = read.getCopy(root.id);
   const frozen = copy ? readPipelineCopy(copy) : null;
   if (frozen) return { definition: frozen, rootId: root.id, source: 'frozen' };
-  return { definition: definitionFor(root.pipeline), rootId: root.id, source: 'fallback' };
+  return { definition: builtinDefinitionFor(root.pipeline), rootId: root.id, source: 'fallback' };
 }

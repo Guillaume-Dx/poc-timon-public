@@ -20,7 +20,7 @@
  * duplicates" were. Hence a formatter PER `kind`.
  */
 import { parseReviewVerdict } from './review-verdict.js';
-import { definitionFor } from './pipeline-modes.js';
+import { builtinDefinitionFor } from './pipeline-modes.js';
 import { nextStep } from './pipeline-evaluator.js';
 import type { PipelineDefinition } from './pipeline-definition.js';
 import { composePrompt, type PromptPart, type PromptSegment, type ReturnCard } from './prompt-presentation.js';
@@ -421,7 +421,7 @@ export function isUrgentReturn(
       // review, read from the chain's definition so the digest agrees with
       // the verification loop. Without one (a standalone or historical
       // return), from the return's own `pipeline` (null on a review, so `full`).
-      const definition = chainDefinition ?? definitionFor(p.pipeline);
+      const definition = chainDefinition ?? builtinDefinitionFor(p.pipeline);
       const next = nextStep(definition, { taskType: 'review', outcome: 'pass', iteration: 1 });
       return !(followUpExists || next.kind !== 'ended');
     }

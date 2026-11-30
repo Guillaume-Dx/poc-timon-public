@@ -1,0 +1,502 @@
+/**
+ * Tests of the user Kanban pipelines' storage and core operations
+ * (kanban-pipelines.ts): create, update (versioned), duplicate, delete, list,
+ * get, the user-only checks, ownership and visibility, `definitionFor`
+ * reading a stored pipeline, and a chain in flight keeping its frozen copy.
+ *
+ * The database is opened in a temporary TIMON_HOME: the imports are therefore
+ * dynamic, AFTER the environment is set.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-kanban-pipelines-test-'));
+
+const { db, dbApi } = await import('./db.js');
+const { definitionFor, isSelfMergePipeline } = await import('./pipeline-modes.js');
+const {
+  KanbanPipelineError, catalogueModelCheck, createKanbanPipeline, deleteKanbanPipeline, duplicateKanbanPipeline,
+  getKanbanPipeline, listKanbanPipelines, updateKanbanPipeline, validateUserPipeline,
+} = await import('./kanban-pipelines.js');
+const { evaluateDeps } = await import('./merge-gate.js');
+const { pipelineDefinitionSchema } = await import('./pipeline-definition.js');
+const { backendCatalog, catalogClaimsModel } = await import('./backends/catalog.js');
+type Viewer = import('./db.js').DbViewer;
+
+const alice: Viewer = { id: 'alice', isSuperadmin: false, permissions: [] };
+const bob: Viewer = { id: 'bob', isSuperadmin: false, permissions: [] };
+const auditor: Viewer = { id: 'auditor', isSuperadmin: false, permissions: ['tasks:read:all'] };
+const admin: Viewer = { id: 'admin', isSuperadmin: true };
+
+/** Accepts any LLM id: the catalogue of a test home is not the point here. */
+const anyModel = () => [];
+
+/** code → review (2 rounds) → merge, no doc. */
+function steps(): unknown[] {
+  return [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } },
+    {
+      id: 'review', kind: 'review', role: 'review', maxIterations: 2,
+      output: { verdict: { type: 'enum', values: ['pass', 'changes_requested'] } },
+      proof: [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }],
+      on: { pass: 'merge', fail: 'code' },
+    },
+    {
+      id: 'merge', kind: 'merge', role: 'merge', terminal: true,
+      output: { merged_sha: { type: 'git_sha' } }, proof: [{ id: 'merged_sha', field: 'merged_sha' }],
+    },
+  ];
+}
+
+function refused(fn: () => unknown, code: string, pattern?: RegExp): InstanceType<typeof KanbanPipelineError> {
+  try { fn(); } catch (error) {
+    assert.ok(error instanceof KanbanPipelineError, String(error));
+    assert.equal(error.code, code, error.message);
+    if (pattern) assert.match(error.message, pattern);
+    return error;
+  }
+  assert.fail(`expected a ${code} refusal`);
+}
+
+function reset(): void {
+  db.exec('DELETE FROM kanban_pipelines');
+}
+
+test('list starts with the three built-ins, read-only copies', () => {
+  reset();
+  const list = listKanbanPipelines(alice);
+  assert.deepEqual(list.map((p) => [p.definition.id, p.builtin]), [['full', true], ['code-self', true], ['code-group', true]]);
+  // A copy: changing it cannot alter the shared, frozen built-in.
+  list[0]!.definition.name = 'changed';
+  assert.equal(definitionFor('full').name, 'Code, review, merge, doc');
+  assert.equal(getKanbanPipeline('code-self', bob)?.builtin, true);
+});
+
+test('create stores a version 1 owned by the creator, readable through get, list and definitionFor', () => {
+  reset();
+  const created = createKanbanPipeline({ id: 'no-doc', name: 'No doc', steps: steps() }, alice, { checkModels: anyModel, now: () => 1000 });
+  assert.equal(created.definition.version, 1);
+  assert.equal(created.definition.builtin, false);
+  assert.equal(created.owner_user_id, 'alice');
+  assert.equal(created.definition.steps[1]!.maxIterations, 2);
+  // Defaults are applied before storing.
+  assert.equal(created.definition.steps[0]!.instructions, '');
+
+  const row = dbApi.getKanbanPipeline('no-doc')!;
+  assert.deepEqual([row.name, row.version, row.owner_user_id, row.created_at, row.updated_at], ['No doc', 1, 'alice', 1000, 1000]);
+  assert.deepEqual(getKanbanPipeline('no-doc', alice)?.definition, created.definition);
+  assert.deepEqual(listKanbanPipelines(alice).map((p) => p.definition.id), ['full', 'code-self', 'code-group', 'no-doc']);
+  assert.deepEqual(definitionFor('no-doc'), created.definition);
+  assert.equal(isSelfMergePipeline('no-doc'), false);
+});
+
+test('an id is derived from the name when absent, and never reuses a taken one', () => {
+  reset();
+  const a = createKanbanPipeline({ name: 'My Flow!', steps: steps() }, alice, { checkModels: anyModel });
+  const b = createKanbanPipeline({ name: 'my flow', steps: steps() }, alice, { checkModels: anyModel });
+  assert.equal(a.definition.id, 'my-flow');
+  assert.equal(b.definition.id, 'my-flow-2');
+  // A name that would derive a built-in id gets a free one instead.
+  assert.equal(createKanbanPipeline({ name: 'Full', steps: steps() }, alice, { checkModels: anyModel }).definition.id, 'full-2');
+  refused(() => createKanbanPipeline({ id: 'my-flow', name: 'Again', steps: steps() }, bob, { checkModels: anyModel }), 'conflict', /already taken/);
+});
+
+test('the user-only checks: no built-in id, known roles, LLM ids, and the schema path is named', () => {
+  reset();
+  const builtinId = refused(() => createKanbanPipeline({ id: 'code-self', name: 'X', steps: steps() }, alice, { checkModels: anyModel }), 'invalid');
+  assert.deepEqual(builtinId.issues[0]!.path, ['id']);
+
+  const badRole = steps();
+  (badRole[1] as { role: string }).role = 'auditor';
+  const role = refused(() => createKanbanPipeline({ id: 'r', name: 'R', steps: badRole }, alice, { checkModels: anyModel }), 'invalid', /steps\.1\.role: unknown role "auditor"/);
+  assert.deepEqual(role.issues[0]!.path, ['steps', 1, 'role']);
+
+  const badShape = steps();
+  (badShape[2] as { output: unknown }).output = {};
+  refused(() => createKanbanPipeline({ id: 's', name: 'S', steps: badShape }, alice, { checkModels: anyModel }), 'invalid', /steps\.2\.proof\.0\.field: proof on a field missing/);
+
+  // The body itself is strict: a version or a built-in flag is the store's to set.
+  refused(() => createKanbanPipeline({ id: 'v', name: 'V', version: 7, steps: steps() }, alice), 'invalid', /version/);
+  refused(() => createKanbanPipeline({ id: 'Not A Slug', name: 'V', steps: steps() }, alice), 'invalid', /^invalid pipeline: id:/);
+
+  // The model check reports the step and the field.
+  const withModel = steps();
+  (withModel[1] as Record<string, unknown>).model = 'm1';
+  const model = refused(() => createKanbanPipeline({ id: 'm', name: 'M', steps: withModel }, alice, {
+    checkModels: (step) => (step.model ? [{ path: ['model'], message: 'not served' }] : []),
+  }), 'invalid', /steps\.1\.model: not served/);
+  assert.deepEqual(model.issues[0]!.path, ['steps', 1, 'model']);
+  assert.equal(dbApi.getKanbanPipeline('m'), undefined);
+});
+
+test('the catalogue check refuses an unknown backend, and leaves a model with no backend to task creation', () => {
+  const def = validateUserPipeline({ id: 'ok', name: 'Ok', version: 1, builtin: false, steps: steps() });
+  const step = { ...def.steps[0]! };
+  assert.deepEqual(catalogueModelCheck({ ...step, model: 'some-model' }), []);
+  assert.deepEqual(catalogueModelCheck({ ...step, fallbackBackend: 'none' }), []);
+  const issues = catalogueModelCheck({ ...step, backend: 'no-such-backend', model: 'x' });
+  assert.deepEqual(issues.map((i) => i.path), [['backend']]);
+  assert.deepEqual(catalogueModelCheck({ ...step, fallbackBackend: 'no-such-backend' }).map((i) => i.path), [['fallbackBackend']]);
+});
+
+test('update increments the version, keeps what is not sent, and refuses a stale version', () => {
+  reset();
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel, now: () => 1 });
+  const renamed = updateKanbanPipeline('flow', { name: 'Flow 2' }, alice, { checkModels: anyModel, now: () => 2 });
+  assert.equal(renamed.definition.version, 2);
+  assert.equal(renamed.definition.name, 'Flow 2');
+  assert.equal(renamed.definition.steps.length, 3);
+  assert.equal(renamed.created_at, 1);
+  assert.equal(renamed.updated_at, 2);
+
+  const twoSteps = [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'doc' }, terminal: true, instructions: 'Keep commits small.' },
+    { id: 'doc', kind: 'doc', role: 'doc' },
+  ];
+  const changed = updateKanbanPipeline('flow', { steps: twoSteps, version: 2 }, alice, { checkModels: anyModel });
+  assert.equal(changed.definition.version, 3);
+  assert.equal(changed.definition.name, 'Flow 2');
+  assert.equal(changed.definition.steps[0]!.instructions, 'Keep commits small.');
+  assert.equal(definitionFor('flow').version, 3);
+
+  refused(() => updateKanbanPipeline('flow', { name: 'Late', version: 2 }, alice, { checkModels: anyModel }), 'conflict', /version 3, not 2/);
+  // An invalid change leaves the stored version untouched.
+  refused(() => updateKanbanPipeline('flow', { steps: [] }, alice, { checkModels: anyModel }), 'invalid', /steps/);
+  assert.equal(dbApi.getKanbanPipeline('flow')!.version, 3);
+  refused(() => updateKanbanPipeline('flow', { id: 'other' }, alice), 'invalid');
+});
+
+test('the built-ins are read-only: update and delete are refused, duplicate is the way', () => {
+  reset();
+  refused(() => updateKanbanPipeline('full', { name: 'Mine' }, admin), 'forbidden', /duplicate it/);
+  refused(() => deleteKanbanPipeline('code-group', admin), 'forbidden');
+  const copy = duplicateKanbanPipeline('full', {}, alice, { checkModels: anyModel });
+  assert.equal(copy.definition.id, 'full-copy');
+  assert.equal(copy.definition.name, 'Code, review, merge, doc (copy)');
+  assert.equal(copy.definition.version, 1);
+  assert.equal(copy.definition.builtin, false);
+  assert.equal(copy.owner_user_id, 'alice');
+  assert.deepEqual(copy.definition.steps, definitionFor('full').steps);
+  assert.equal(duplicateKanbanPipeline('full', undefined, alice, { checkModels: anyModel }).definition.id, 'full-copy-2');
+  // The grouped built-in, with its pilot-made job step, passes the user checks as it is.
+  assert.equal(duplicateKanbanPipeline('code-group', { id: 'parts', name: 'Parts' }, bob, { checkModels: anyModel }).definition.steps.length, 2);
+});
+
+test('duplicate of a user pipeline: a new id, version 1, owned by whoever duplicates it', () => {
+  reset();
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+  updateKanbanPipeline('flow', { name: 'Flow v2' }, alice, { checkModels: anyModel });
+  const copy = duplicateKanbanPipeline('flow', { id: 'flow-b' }, admin, { checkModels: anyModel });
+  assert.equal(copy.definition.version, 1);
+  assert.equal(copy.definition.name, 'Flow v2 (copy)');
+  assert.equal(copy.owner_user_id, 'admin');
+  refused(() => duplicateKanbanPipeline('flow', { id: 'code-self' }, alice), 'invalid');
+  // A pipeline the caller cannot see cannot be duplicated either.
+  refused(() => duplicateKanbanPipeline('flow', {}, bob), 'not_found');
+});
+
+test('ownership: the owner reads and writes, another account sees nothing, tasks:read:all reads only', () => {
+  reset();
+  createKanbanPipeline({ id: 'private', name: 'Private', steps: steps() }, alice, { checkModels: anyModel });
+
+  assert.equal(getKanbanPipeline('private', bob), null);
+  assert.equal(listKanbanPipelines(bob).some((p) => p.definition.id === 'private'), false);
+  refused(() => updateKanbanPipeline('private', { name: 'Mine now' }, bob), 'not_found');
+  refused(() => deleteKanbanPipeline('private', bob), 'not_found');
+
+  assert.equal(getKanbanPipeline('private', auditor)?.owner_user_id, 'alice');
+  assert.equal(listKanbanPipelines(auditor).some((p) => p.definition.id === 'private'), true);
+  refused(() => updateKanbanPipeline('private', { name: 'Audited' }, auditor), 'forbidden', /another account/);
+  refused(() => deleteKanbanPipeline('private', auditor), 'forbidden');
+
+  // A superadmin, and an internal unscoped caller, may change it.
+  assert.equal(updateKanbanPipeline('private', { name: 'By admin' }, admin, { checkModels: anyModel }).definition.version, 2);
+  assert.equal(updateKanbanPipeline('private', { name: 'By daemon' }, null, { checkModels: anyModel }).owner_user_id, 'alice');
+
+  // A row created by an unscoped caller has no owner: only "see all" shows it.
+  createKanbanPipeline({ id: 'system', name: 'System', steps: steps() }, null, { checkModels: anyModel });
+  assert.equal(getKanbanPipeline('system', alice), null);
+  assert.equal(getKanbanPipeline('system', auditor)?.owner_user_id, null);
+  refused(() => deleteKanbanPipeline('system', auditor), 'forbidden');
+
+  deleteKanbanPipeline('private', alice);
+  assert.equal(getKanbanPipeline('private', alice), null);
+  refused(() => deleteKanbanPipeline('private', alice), 'not_found');
+});
+
+test('a stored row that no longer passes the schema is not trusted', () => {
+  reset();
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+  db.prepare(`UPDATE kanban_pipelines SET definition = ? WHERE id = 'flow'`).run('{"id":"flow","steps":[]}');
+  assert.equal(getKanbanPipeline('flow', alice), null);
+  assert.equal(listKanbanPipelines(alice).length, 3);
+  assert.equal(definitionFor('flow').id, 'full');
+  // Its owner can repair it by sending the steps again, not by renaming it.
+  refused(() => updateKanbanPipeline('flow', { name: 'Renamed' }, alice), 'invalid', /send the steps again/);
+  assert.equal(updateKanbanPipeline('flow', { steps: steps() }, alice, { checkModels: anyModel }).definition.version, 2);
+  assert.equal(definitionFor('flow').id, 'flow');
+
+  // A row claiming another id, or a built-in, never resolves.
+  const forged = { ...definitionFor('flow'), id: 'elsewhere' };
+  db.prepare(`UPDATE kanban_pipelines SET definition = ? WHERE id = 'flow'`).run(JSON.stringify(forged));
+  assert.equal(definitionFor('flow').id, 'full');
+});
+
+test('deleting or changing a pipeline leaves a started chain on its frozen copy', () => {
+  reset();
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+
+  const root = randomUUID();
+  dbApi.createTask(root, 'root', 'tester', { type: 'code', pipeline: 'flow' });
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'tester', 'kanban pipelines');
+  dbApi.assignTaskMission(root, missionId);
+  const copy = dbApi.getChainPipeline(root);
+  assert.equal(copy?.pipeline_id, 'flow');
+  assert.equal(copy?.version, 1);
+
+  updateKanbanPipeline('flow', { name: 'Flow v2', steps: steps().slice(0, 1).map((s) => ({ ...(s as object), on: {}, terminal: true })) }, alice, { checkModels: anyModel });
+  deleteKanbanPipeline('flow', alice);
+  assert.equal(definitionFor('flow').id, 'full');
+
+  const chain = dbApi.chainDefinitionOf(dbApi.getTask(root)!);
+  assert.equal(chain.source, 'frozen');
+  assert.equal(chain.definition.id, 'flow');
+  assert.equal(chain.definition.version, 1);
+  assert.deepEqual(chain.definition.steps.map((s) => s.id), ['code', 'review', 'merge']);
+  assert.equal(chain.definition.steps[1]!.maxIterations, 2);
+});
+
+test('the dependency gate keeps its built-in lookup: editing or deleting a user pipeline never moves it', () => {
+  reset();
+  const PASS = 'verdict: pass';
+  const codeDep = (pipeline: string) => ({
+    id: 'c1', type: 'code' as const, status: 'DONE' as const, done_comment: 'done', pipeline,
+    branch_name: 'timon/task/c1', worktree_path: '/wt/c1', merged_commit_sha: null, verification_root_id: null,
+  });
+  const review = { id: 'r1', type: 'review' as const, status: 'DONE' as const, done_comment: PASS, iteration: 1, verification_root_id: 'c1' };
+  const merge = { id: 'm1', type: 'merge' as const, status: 'DONE' as const, done_comment: null, deps: '["r1"]', verification_root_id: 'c1' };
+  const gate = (pipeline: string, ...chain: object[]) => {
+    const dep = codeDep(pipeline);
+    return evaluateDeps({ type: 'chore', deps: '["c1"]' }, (id) => (id === 'c1' ? dep : undefined), () => [dep, ...chain] as never);
+  };
+  const solo = () => [{ id: 'code', kind: 'code', role: 'code', terminal: true }];
+
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+  // `definitionFor` follows the live row; the gate does not.
+  assert.equal(definitionFor('flow').id, 'flow');
+  assert.equal(gate('flow').ok, false, 'waits for the merge');
+  assert.equal(gate('flow', review).ok, false, 'a passing review is not the merge');
+  assert.deepEqual(gate('flow', review, merge), { ok: true });
+
+  // Edited into a code-only pipeline: had the gate followed it, DONE alone
+  // would release the dependent before any merge.
+  updateKanbanPipeline('flow', { steps: solo() }, alice, { checkModels: anyModel });
+  assert.equal(definitionFor('flow').steps.length, 1);
+  assert.equal(gate('flow').ok, false, 'still waits after the edit');
+  assert.deepEqual(gate('flow', review, merge), { ok: true });
+
+  deleteKanbanPipeline('flow', alice);
+  assert.equal(gate('flow').ok, false, 'still waits after the delete');
+  assert.deepEqual(gate('flow', review, merge), { ok: true });
+
+  // A user pipeline created code-only is held the same way in this part.
+  createKanbanPipeline({ id: 'solo', name: 'Solo', steps: solo() }, alice, { checkModels: anyModel });
+  assert.equal(gate('solo').ok, false);
+
+  // The built-ins are unchanged: code-self and code-group release on DONE,
+  // full waits for the merge.
+  assert.deepEqual(gate('code-self'), { ok: true });
+  assert.deepEqual(gate('code-group'), { ok: true });
+  assert.equal(gate('full').ok, false);
+  assert.deepEqual(gate('full', review, merge), { ok: true });
+});
+
+/** code (self-merge, merged_sha proof) as the only step. */
+function selfMergeSteps(): unknown[] {
+  return [{
+    id: 'code', kind: 'code', role: 'code', terminal: true,
+    output: { merged_sha: { type: 'git_sha' } }, proof: [{ id: 'merged_sha', field: 'merged_sha' }],
+  }];
+}
+
+/** A root code task naming `pipeline`, started (so its copy is frozen) unless told otherwise. */
+function rootTask(pipeline: string, started = true): string {
+  const id = randomUUID();
+  dbApi.createTask(id, 'root', 'tester', { type: 'code', pipeline });
+  if (started) {
+    const missionId = randomUUID();
+    dbApi.createMission(missionId, 'tester', 'kanban pipelines');
+    dbApi.assignTaskMission(id, missionId);
+  }
+  return id;
+}
+
+test('closing a root follows its frozen copy: editing or deleting the pipeline never moves the sha guard', () => {
+  reset();
+  // A self-merging user pipeline: its started roots need their own merge sha.
+  createKanbanPipeline({ id: 'self', name: 'Self', steps: selfMergeSteps() }, alice, { checkModels: anyModel });
+  const editedAway = rootTask('self');
+  const deletedAway = rootTask('self');
+  // A pipeline that lands through a merge step: its started roots close without one.
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+  const editedInto = rootTask('flow');
+
+  // Edited after the roots started: self stops asking for the sha, flow starts.
+  updateKanbanPipeline('self', { steps: steps() }, alice, { checkModels: anyModel });
+  updateKanbanPipeline('flow', { steps: selfMergeSteps() }, alice, { checkModels: anyModel });
+
+  dbApi.updateTaskStatus(editedAway, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(editedAway)?.status, 'BLOCKED', 'the frozen self-merge still needs the sha');
+  dbApi.updateTaskStatus(editedInto, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(editedInto)?.status, 'DONE', 'the frozen flow lands through its merge step');
+
+  deleteKanbanPipeline('self', alice);
+  dbApi.updateTaskStatus(deletedAway, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(deletedAway)?.status, 'BLOCKED', 'deleting the pipeline does not drop the guard');
+  const sha = 'a'.repeat(40);
+  dbApi.updateTaskStatus(deletedAway, 'DONE', { doneComment: `merged ${sha}` });
+  assert.equal(dbApi.getTask(deletedAway)?.status, 'DONE');
+  assert.equal(dbApi.getTask(deletedAway)?.merged_commit_sha, sha);
+});
+
+test('closing a row with no frozen copy never reads a user pipeline\'s live row', () => {
+  reset();
+  createKanbanPipeline({ id: 'self', name: 'Self', steps: selfMergeSteps() }, alice, { checkModels: anyModel });
+  // Not started: no copy. The legacy guard reads the built-ins only, so a
+  // user id is held like `full` (no own sha), whatever its row says now.
+  assert.equal(isSelfMergePipeline('self'), false);
+  const notStarted = rootTask('self', false);
+  assert.equal(dbApi.getChainPipeline(notStarted), undefined);
+  dbApi.updateTaskStatus(notStarted, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(notStarted)?.status, 'DONE');
+  const chain = dbApi.chainDefinitionOf(dbApi.getTask(notStarted)!);
+  assert.deepEqual([chain.source, chain.definition.id], ['fallback', 'full']);
+});
+
+test('a user pipeline is a line: divergent or skipping forward targets are refused, built-ins still parse', () => {
+  reset();
+  const opts = { checkModels: anyModel };
+  // review: pass → merge but timeout → doc, two forward targets.
+  const divergent = [...steps(), { id: 'doc', kind: 'doc', role: 'doc' }];
+  (divergent[2] as Record<string, unknown>).on = { pass: 'doc' };
+  (divergent[1] as { on: Record<string, string> }).on.timeout = 'doc';
+  const split = refused(() => createKanbanPipeline({ id: 'split', name: 'Split', steps: divergent }, alice, opts), 'invalid',
+    /steps\.1\.on\.timeout: a timeout transition must lead to the next step "merge"/);
+  assert.deepEqual(split.issues.map((i) => i.path), [['steps', 1, 'on', 'timeout']]);
+
+  // code: pass skips the review straight to the merge.
+  const skipping = steps();
+  (skipping[0] as { on: Record<string, string> }).on = { pass: 'merge' };
+  refused(() => createKanbanPipeline({ id: 'skip', name: 'Skip', steps: skipping }, alice, opts), 'invalid',
+    /steps\.0\.on\.pass: a pass transition must lead to the next step "review"/);
+
+  // review: fail goes forward instead of looping back.
+  const failForward = [...steps(), { id: 'doc', kind: 'doc', role: 'doc' }];
+  (failForward[2] as Record<string, unknown>).on = { pass: 'doc' };
+  (failForward[1] as { on: Record<string, string> }).on = { pass: 'merge', fail: 'doc' };
+  refused(() => createKanbanPipeline({ id: 'ff', name: 'FF', steps: failForward }, alice, opts), 'invalid',
+    /steps\.1\.on\.fail: a fail transition can only go back/);
+  assert.equal(dbApi.listKanbanPipelines().length, 0);
+
+  // The same forward-skipping shape is not a schema error: built-in parsing is
+  // unchanged, the rule belongs to the user checks.
+  assert.equal(pipelineDefinitionSchema.safeParse({ id: 'skip', name: 'Skip', version: 1, builtin: true, steps: skipping }).success, true);
+  for (const id of ['full', 'code-self', 'code-group']) {
+    assert.equal(pipelineDefinitionSchema.safeParse(definitionFor(id)).success, true, id);
+    // Every built-in is a line too: duplicating one passes the user checks.
+    assert.equal(duplicateKanbanPipeline(id, {}, alice, opts).builtin, false, id);
+  }
+  // A line with a fail loop back, a timeout to the next step, and an early end passes.
+  const ok = steps();
+  (ok[1] as { on: Record<string, string> }).on.timeout = 'merge';
+  createKanbanPipeline({ id: 'ok', name: 'Ok', steps: ok }, alice, opts);
+});
+
+test('a user pipeline line is walkable: a missing pass before the next step and a repeated kind are refused', () => {
+  reset();
+  const opts = { checkModels: anyModel };
+  // code has no pass: the chain would stop at code, the terminal merge unreached.
+  const stalled = steps();
+  (stalled[0] as Record<string, unknown>).on = {};
+  const missing = refused(() => createKanbanPipeline({ id: 'stall', name: 'Stall', steps: stalled }, alice, opts), 'invalid',
+    /steps\.0\.on\.pass: a pass transition to the next step "review" is required/);
+  assert.deepEqual(missing.issues.map((i) => i.path), [['steps', 0, 'on', 'pass']]);
+
+  // Two reviews in a row: the evaluator finds a review task by its kind, both
+  // resolve to the first one and the merge is never reached.
+  const twoReviews = (): unknown[] => {
+    const [code, review, merge] = steps() as Record<string, unknown>[];
+    return [
+      code,
+      { ...review, id: 'review-a', on: { pass: 'review-b', fail: 'code' } },
+      { ...review, id: 'review-b', on: { pass: 'merge', fail: 'code' } },
+      merge,
+    ];
+  };
+  const repeatedSteps = twoReviews();
+  (repeatedSteps[0] as Record<string, unknown>).on = { pass: 'review-a' };
+  const repeated = refused(() => createKanbanPipeline({ id: 'twice', name: 'Twice', steps: repeatedSteps }, alice, opts), 'invalid',
+    /steps\.2\.kind: step "review-a" is already a review step/);
+  assert.deepEqual(repeated.issues.map((i) => i.path), [['steps', 2, 'kind']]);
+  assert.equal(dbApi.listKanbanPipelines().length, 0);
+
+  // The same refusals on update, which leaves the stored version untouched.
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, opts);
+  refused(() => updateKanbanPipeline('flow', { steps: stalled }, alice, opts), 'invalid', /steps\.0\.on\.pass: /);
+  refused(() => updateKanbanPipeline('flow', { steps: repeatedSteps }, alice, opts), 'invalid', /steps\.2\.kind: /);
+  assert.equal(dbApi.getKanbanPipeline('flow')!.version, 1);
+
+  // The last part step needs no pass, and a job step after the line is not a
+  // repeated kind: code-group's grouped merge duplicates as it is.
+  const grouped = duplicateKanbanPipeline('code-group', {}, alice, opts);
+  assert.deepEqual(grouped.definition.steps.map((s) => [s.kind, s.scope]), [['code', 'part'], ['merge', 'job']]);
+  createKanbanPipeline({ id: 'group', name: 'Group', steps: [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } },
+    { ...(steps()[1] as object), terminal: true, on: { fail: 'code' } },
+    { id: 'group-merge', kind: 'merge', role: 'merge', scope: 'job', createdBy: 'pilot' },
+  ] }, alice, opts);
+});
+
+test('backend and model refusals name the field but never echo the value', () => {
+  const secret = 'sk-ant-api03-DUMMYCREDENTIAL0123456789';
+  const leaks = (error: InstanceType<typeof KanbanPipelineError>) =>
+    error.message.includes(secret) || JSON.stringify(error.issues).includes(secret) || String(error.stack).includes('DUMMYCREDENTIAL');
+
+  const asBackend = steps();
+  Object.assign(asBackend[1] as object, { backend: secret });
+  const asFallback = steps();
+  Object.assign(asFallback[2] as object, { fallbackBackend: secret });
+  for (const [list, path] of [[asBackend, ['steps', 1, 'backend']], [asFallback, ['steps', 2, 'fallbackBackend']]] as const) {
+    const error = refused(() => createKanbanPipeline({ id: 'leak', name: 'Leak', steps: list }, alice), 'invalid', /unknown backend/);
+    assert.deepEqual(error.issues.map((i) => i.path), [path]);
+    assert.equal(leaks(error), false, error.message);
+  }
+
+  // A value that is not one token fails the schema: same rule.
+  const spaced = steps();
+  Object.assign(spaced[1] as object, { model: `${secret} extra` });
+  const schemaError = refused(() => createKanbanPipeline({ id: 'leak', name: 'Leak', steps: spaced }, alice), 'invalid');
+  assert.deepEqual(schemaError.issues.map((i) => i.path), [['steps', 1, 'model']]);
+  assert.equal(leaks(schemaError), false, schemaError.message);
+
+  // A model a catalogued backend does not serve, when this home has one with a model list.
+  const listed = backendCatalog().find((b) => b.models.length > 0 && !catalogClaimsModel(b.id, secret));
+  if (listed) {
+    const asModel = steps();
+    Object.assign(asModel[1] as object, { backend: listed.id, model: secret });
+    const error = refused(() => createKanbanPipeline({ id: 'leak', name: 'Leak', steps: asModel }, alice), 'invalid', /model not served/);
+    assert.deepEqual(error.issues.map((i) => i.path), [['steps', 1, 'model']]);
+    assert.equal(leaks(error), false, error.message);
+  }
+  // The check itself, with no catalogue dependency.
+  const step = validateUserPipeline({ id: 'ok', name: 'Ok', version: 1, builtin: false, steps: steps() }).steps[0]!;
+  for (const issue of catalogueModelCheck({ ...step, backend: secret, fallbackBackend: secret })) {
+    assert.equal(issue.message.includes(secret), false);
+  }
+  assert.equal(dbApi.getKanbanPipeline('leak'), undefined);
+});

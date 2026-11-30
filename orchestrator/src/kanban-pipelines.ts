@@ -1,0 +1,410 @@
+/**
+ * Kanban pipelines written by an account: storage and the core operations
+ * (list, get, create, update, duplicate, delete) the routes, the MCP tools and
+ * the CLI share.
+ *
+ * The built-ins (`full`, `code-self`, `code-group`) live in code
+ * (`pipeline-modes.ts`): they are listed and readable here, never stored, never
+ * written; duplicating one is how an account starts from it. A user pipeline
+ * is a row of `kanban_pipelines`, owned by the account that created it.
+ *
+ * A chain follows the frozen copy its root took when it started
+ * (`pipeline-chain.ts`), never the row: updating or deleting a pipeline
+ * changes nothing for a chain in flight. A root that names a deleted pipeline
+ * and has not started yet falls back to `full` when it does (`definitionFor`),
+ * like any old row naming an unknown id.
+ *
+ * Visibility follows the tasks a pipeline is named by: its owner sees it, and
+ * an account that sees every task (`tasks:read:all`, a superadmin) sees every
+ * pipeline those tasks may name. Writing is its owner's or a superadmin's:
+ * seeing everything does not grant changing it. No viewer = an internal,
+ * unscoped caller (the daemon, a single-user install with no accounts).
+ */
+import { z } from 'zod';
+import { dbApi, TASK_TYPES, viewerSeesAll, type DbViewer, type KanbanPipelineRow } from './db.js';
+import { catalogBackend, catalogClaimsModel } from './backends/catalog.js';
+import { installedProfiles } from './backends/registry.js';
+import { baseBackendId } from './backends/instance-id.js';
+import { pipelineDefinitionSchema, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
+import { BUILTIN_PIPELINES, isBuiltinPipelineId, PIPELINES } from './pipeline-modes.js';
+import { readPipelineCopy } from './pipeline-chain.js';
+
+/** A pipeline as the operations return it. */
+export type KanbanPipeline = {
+  definition: PipelineDefinition;
+  builtin: boolean;
+  /** Null for a built-in, and for a row an unscoped caller created. */
+  owner_user_id: string | null;
+  /** Null for a built-in. */
+  created_at: number | null;
+  updated_at: number | null;
+};
+
+export type KanbanPipelineIssue = { path: (string | number)[]; message: string };
+
+/**
+ * `invalid` (400): the body or the definition is refused, `issues` names each
+ * faulty field by its path. `not_found` (404): unknown, or not visible to the
+ * caller (the two are not told apart, so an id cannot be probed). `forbidden`
+ * (403): visible but not the caller's to change, a built-in included.
+ * `conflict` (409): the id is taken, or the pipeline changed meanwhile.
+ */
+export class KanbanPipelineError extends Error {
+  constructor(
+    readonly code: 'invalid' | 'not_found' | 'forbidden' | 'conflict',
+    message: string,
+    readonly issues: KanbanPipelineIssue[] = [],
+  ) {
+    super(message);
+    this.name = 'KanbanPipelineError';
+  }
+}
+
+/** Judges the LLM ids of a step; returns the problems, empty when fine. */
+export type StepModelCheck = (step: PipelineStep) => KanbanPipelineIssue[];
+
+export type KanbanPipelineWriteOptions = {
+  /** Replaces the catalogue check (tests, or a caller with its own catalogue). */
+  checkModels?: StepModelCheck;
+  /** Clock, for the tests. */
+  now?: () => number;
+};
+
+/** A user pipeline may only run on agents of a project role, which are named
+ *  after the task types (`timon project roles`). */
+const KNOWN_ROLES: readonly string[] = TASK_TYPES;
+
+/** A backend the catalogue serves now, or one installed but inactive right
+ *  now (no credentials yet, CLI missing): the pipeline outlives that state. */
+function backendKnown(backend: string): boolean {
+  if (catalogBackend(backend)) return true;
+  const base = baseBackendId(backend);
+  return installedProfiles().some((p) => p.id === base);
+}
+
+/**
+ * The catalogue check of a step's LLM ids, with no network call: an unknown
+ * backend is refused, and a model is refused only when its backend is in the
+ * catalogue with a model list that does not claim it. A model with no backend,
+ * or on a backend whose list is not known (a blank custom profile, an inactive
+ * one), is accepted here and judged when the step's task is created.
+ */
+export const catalogueModelCheck: StepModelCheck = (step) => {
+  const issues: KanbanPipelineIssue[] = [];
+  const pairs = [
+    { backend: step.backend, model: step.model, backendKey: 'backend', modelKey: 'model' },
+    { backend: step.fallbackBackend, model: step.fallbackModel, backendKey: 'fallbackBackend', modelKey: 'fallbackModel' },
+  ] as const;
+  for (const pair of pairs) {
+    if (!pair.backend || pair.backend === 'none' && pair.backendKey === 'fallbackBackend') continue;
+    // The messages never repeat the value: a credential pasted into the wrong
+    // field would otherwise travel back in the error, its issues and any log
+    // of them. The path names the field; the caller knows what it sent.
+    if (!backendKnown(pair.backend)) {
+      issues.push({ path: [pair.backendKey], message: 'unknown backend (see timon backends)' });
+      continue;
+    }
+    const entry = catalogBackend(pair.backend);
+    if (pair.model && entry && entry.models.length > 0 && !catalogClaimsModel(pair.backend, pair.model)) {
+      issues.push({ path: [pair.modelKey], message: 'model not served by this backend (see timon backends)' });
+    }
+  }
+  return issues;
+};
+
+function issuesOf(error: z.ZodError, prefix: (string | number)[] = []): KanbanPipelineIssue[] {
+  return error.issues.map((i) => ({ path: [...prefix, ...i.path.map((p) => (typeof p === 'symbol' ? String(p) : p))], message: i.message }));
+}
+
+function describe(issues: KanbanPipelineIssue[]): string {
+  return issues.map((i) => (i.path.length ? `${i.path.join('.')}: ${i.message}` : i.message)).join('; ');
+}
+
+function invalid(issues: KanbanPipelineIssue[]): KanbanPipelineError {
+  return new KanbanPipelineError('invalid', `invalid pipeline: ${describe(issues)}`, issues);
+}
+
+/**
+ * A user pipeline is a line: its part steps run in the order they are written,
+ * and the only way off that line is a `fail` loop back to an earlier step.
+ * The slice 1 schema already refuses a forward transition that goes back; it
+ * still lets one step send `pass` and `timeout` to two different steps, or
+ * skip ahead, which is a branch. Checked here rather than in the schema, so
+ * the built-ins (and every frozen copy already stored) parse exactly as
+ * before. Job steps sit outside the line and carry no transition (schema).
+ *
+ * The line must also be walkable: a step followed by another part step leads
+ * to it on `pass`, otherwise the chain ends there (`no_transition`) and the
+ * steps after it, the terminal one included, are never reached, so the chain's
+ * dependents are never released. And the evaluator identifies a finished task
+ * by its kind alone (`partStepOf`): two daemon part steps of the same kind
+ * would both resolve to the first one, and the line after it would loop or
+ * stall. Until the evaluator identifies a task by its step, a kind appears
+ * once on the line.
+ */
+function lineIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
+  const issues: KanbanPipelineIssue[] = [];
+  const line = def.steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => step.scope === 'part');
+  const firstOfKind = new Map<string, string>();
+  line.forEach(({ step, index }, position) => {
+    if (step.createdBy === 'daemon') {
+      const first = firstOfKind.get(step.kind);
+      if (first === undefined) firstOfKind.set(step.kind, step.id);
+      else {
+        issues.push({
+          path: ['steps', index, 'kind'],
+          message: `step "${first}" is already a ${step.kind} step: a pipeline has one step per kind`,
+        });
+      }
+    }
+    const next = line[position + 1]?.step.id;
+    if (next !== undefined && step.on.pass === undefined) {
+      issues.push({
+        path: ['steps', index, 'on', 'pass'],
+        message: `a pass transition to the next step "${next}" is required: without it the chain stops here`,
+      });
+    }
+    for (const event of ['pass', 'timeout'] as const) {
+      const target = step.on[event];
+      if (target === undefined || target === next) continue;
+      // Backward targets are the schema's refusal; only a forward one that is
+      // not the next step is a branch (so `next` exists here).
+      if (line.findIndex((l) => l.step.id === target) <= position) continue;
+      issues.push({
+        path: ['steps', index, 'on', event],
+        message: `a ${event} transition must lead to the next step "${next}": a pipeline has no branches`,
+      });
+    }
+    const fail = step.on.fail;
+    if (fail !== undefined && line.findIndex((l) => l.step.id === fail) > position) {
+      issues.push({ path: ['steps', index, 'on', 'fail'], message: 'a fail transition can only go back to an earlier step' });
+    }
+  });
+  return issues;
+}
+
+/**
+ * Checks a definition that is about to be stored: the slice 1 schema, then
+ * what only matters for a user pipeline (not a built-in id, roles that exist,
+ * LLM ids the catalogue knows). Returns the parsed definition, every default
+ * applied.
+ */
+export function validateUserPipeline(input: unknown, checkModels: StepModelCheck = catalogueModelCheck): PipelineDefinition {
+  const parsed = pipelineDefinitionSchema.safeParse(input);
+  if (!parsed.success) throw invalid(issuesOf(parsed.error));
+  const def = parsed.data;
+  const issues: KanbanPipelineIssue[] = [];
+  // `id` is checked against the built-ins by the callers too, but a stored
+  // definition must never claim a built-in id: `definitionFor` would never
+  // reach it, and a chain could not tell the two apart.
+  if (isBuiltinPipelineId(def.id)) issues.push({ path: ['id'], message: `"${def.id}" is a built-in pipeline id` });
+  if (def.builtin) issues.push({ path: ['builtin'], message: 'a user pipeline is never built-in' });
+  def.steps.forEach((step, i) => {
+    if (!KNOWN_ROLES.includes(step.role)) {
+      issues.push({ path: ['steps', i, 'role'], message: `unknown role "${step.role}" (expected: ${KNOWN_ROLES.join(' | ')})` });
+    }
+    for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
+  });
+  issues.push(...lineIssues(def));
+  if (issues.length) throw invalid(issues);
+  return def;
+}
+
+// ── Visibility and ownership ────────────────────────────────────────────────
+
+export function kanbanPipelineVisibleTo(row: Pick<KanbanPipelineRow, 'owner_user_id'>, viewer: DbViewer | null | undefined): boolean {
+  if (!viewer || viewerSeesAll(viewer, 'tasks')) return true;
+  return row.owner_user_id !== null && row.owner_user_id === viewer.id;
+}
+
+export function kanbanPipelineWritableBy(row: Pick<KanbanPipelineRow, 'owner_user_id'>, viewer: DbViewer | null | undefined): boolean {
+  if (!viewer || viewer.isSuperadmin) return true;
+  return row.owner_user_id !== null && row.owner_user_id === viewer.id;
+}
+
+// ── Reading ─────────────────────────────────────────────────────────────────
+
+function fromBuiltin(def: PipelineDefinition): KanbanPipeline {
+  // A copy: the built-ins are frozen and shared by every caller.
+  return { definition: structuredClone(def), builtin: true, owner_user_id: null, created_at: null, updated_at: null };
+}
+
+/** A row as a pipeline; null when its definition can no longer be trusted. */
+function fromRow(row: KanbanPipelineRow): KanbanPipeline | null {
+  const def = readPipelineCopy({ pipeline_id: row.id, version: row.version, definition: row.definition });
+  if (!def || def.id !== row.id || def.builtin) return null;
+  return { definition: def, builtin: false, owner_user_id: row.owner_user_id, created_at: row.created_at, updated_at: row.updated_at };
+}
+
+/** Built-ins first (in their usual order), then the user pipelines the viewer
+ *  sees, oldest first. A stored row that no longer passes the schema is left
+ *  out rather than shown as something it cannot run. */
+export function listKanbanPipelines(viewer: DbViewer | null | undefined): KanbanPipeline[] {
+  const users = dbApi.listKanbanPipelines()
+    .filter((row) => kanbanPipelineVisibleTo(row, viewer))
+    .map(fromRow)
+    .filter((p): p is KanbanPipeline => p !== null);
+  return [...BUILTIN_PIPELINES.map(fromBuiltin), ...users];
+}
+
+/** A pipeline by id, null when unknown or not visible to the viewer. */
+export function getKanbanPipeline(id: string, viewer: DbViewer | null | undefined): KanbanPipeline | null {
+  if (isBuiltinPipelineId(id)) return fromBuiltin(BUILTIN_PIPELINES.find((d) => d.id === id)!);
+  const row = dbApi.getKanbanPipeline(id);
+  if (!row || !kanbanPipelineVisibleTo(row, viewer)) return null;
+  return fromRow(row);
+}
+
+/** The visible row, or why the viewer may not write it. */
+function writableRow(id: string, viewer: DbViewer | null | undefined): KanbanPipelineRow {
+  if (isBuiltinPipelineId(id)) throw new KanbanPipelineError('forbidden', `"${id}" is a built-in pipeline: duplicate it to change it`);
+  const row = dbApi.getKanbanPipeline(id);
+  if (!row || !kanbanPipelineVisibleTo(row, viewer)) throw new KanbanPipelineError('not_found', `unknown pipeline "${id}"`);
+  if (!kanbanPipelineWritableBy(row, viewer)) throw new KanbanPipelineError('forbidden', `pipeline "${id}" belongs to another account`);
+  return row;
+}
+
+// ── Writing ─────────────────────────────────────────────────────────────────
+
+const idSchema = pipelineDefinitionSchema.shape.id;
+const nameSchema = pipelineDefinitionSchema.shape.name;
+
+/** What a caller sends to create a pipeline: the id is derived from the name
+ *  when absent; version and `builtin` are the store's to set. */
+export const kanbanPipelineCreateSchema = z.strictObject({
+  id: idSchema.optional(),
+  name: nameSchema,
+  steps: z.array(z.unknown()),
+});
+
+/** What a caller sends to change a pipeline. `version`, when sent, is the
+ *  version the change was made from: a newer stored one is a conflict
+ *  instead of a silent overwrite. */
+export const kanbanPipelineUpdateSchema = z.strictObject({
+  name: nameSchema.optional(),
+  steps: z.array(z.unknown()).optional(),
+  version: z.number().int().min(1).optional(),
+});
+
+export const kanbanPipelineDuplicateSchema = z.strictObject({
+  id: idSchema.optional(),
+  name: nameSchema.optional(),
+});
+
+function parseBody<S extends z.ZodType>(schema: S, input: unknown): z.output<S> {
+  const parsed = schema.safeParse(input);
+  if (!parsed.success) throw invalid(issuesOf(parsed.error));
+  return parsed.data;
+}
+
+/** A free id from a name: `My flow!` → `my-flow`, then `my-flow-2`… when taken. */
+function freeIdFrom(base: string): string {
+  let stem = base.toLowerCase().normalize('NFKD').replace(/[^a-z0-9_-]+/g, '-').replace(/^[^a-z]+/, '').replace(/-+$/, '').slice(0, 32);
+  if (!stem) stem = 'pipeline';
+  const taken = (id: string) => isBuiltinPipelineId(id) || dbApi.getKanbanPipeline(id) !== undefined;
+  if (!taken(stem)) return stem;
+  for (let n = 2; n < 1000; n++) {
+    const candidate = `${stem}-${n}`;
+    if (!taken(candidate)) return candidate;
+  }
+  throw new KanbanPipelineError('conflict', `no free id left for "${stem}": choose one`);
+}
+
+function claimedId(id: string): void {
+  if (isBuiltinPipelineId(id)) {
+    throw new KanbanPipelineError('invalid', `"${id}" is a built-in pipeline id`, [{ path: ['id'], message: `reserved for the built-in pipelines (${PIPELINES.join(', ')})` }]);
+  }
+}
+
+function store(def: PipelineDefinition, ownerUserId: string | null, now: number): KanbanPipeline {
+  const row: KanbanPipelineRow = {
+    id: def.id, name: def.name, owner_user_id: ownerUserId, definition: JSON.stringify(def),
+    version: def.version, created_at: now, updated_at: now,
+  };
+  if (!dbApi.insertKanbanPipeline(row)) throw new KanbanPipelineError('conflict', `the pipeline id "${def.id}" is already taken`);
+  return { definition: def, builtin: false, owner_user_id: ownerUserId, created_at: now, updated_at: now };
+}
+
+/** Creates a user pipeline owned by the viewer, at version 1. */
+export function createKanbanPipeline(
+  input: unknown,
+  viewer: DbViewer | null | undefined,
+  opts: KanbanPipelineWriteOptions = {},
+): KanbanPipeline {
+  const body = parseBody(kanbanPipelineCreateSchema, input);
+  if (body.id !== undefined) claimedId(body.id);
+  const id = body.id ?? freeIdFrom(body.name);
+  const def = validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels);
+  return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
+}
+
+/**
+ * Changes the name and/or the steps of a user pipeline and increments its
+ * version. A chain already started keeps the version it froze; the new one
+ * applies to the roots that start from now on.
+ */
+export function updateKanbanPipeline(
+  id: string,
+  input: unknown,
+  viewer: DbViewer | null | undefined,
+  opts: KanbanPipelineWriteOptions = {},
+): KanbanPipeline {
+  const body = parseBody(kanbanPipelineUpdateSchema, input);
+  const row = writableRow(id, viewer);
+  const current = fromRow(row);
+  // A stored row that no longer passes the schema can still be repaired by
+  // sending its steps again; without them there is nothing valid to keep.
+  if (!current && body.steps === undefined) {
+    throw invalid([{ path: ['steps'], message: 'the stored definition is no longer valid: send the steps again' }]);
+  }
+  if (body.version !== undefined && body.version !== row.version) {
+    throw new KanbanPipelineError('conflict', `pipeline "${id}" is at version ${row.version}, not ${body.version}: reload it`);
+  }
+  const def = validateUserPipeline({
+    id,
+    name: body.name ?? row.name,
+    version: row.version + 1,
+    builtin: false,
+    steps: body.steps ?? current!.definition.steps,
+  }, opts.checkModels);
+  const now = (opts.now ?? Date.now)();
+  if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
+    throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
+  }
+  return { definition: def, builtin: false, owner_user_id: row.owner_user_id, created_at: row.created_at, updated_at: now };
+}
+
+/**
+ * A new user pipeline, owned by the viewer, from a built-in or from a user
+ * pipeline the viewer sees: same steps, a new id, version 1. The copy goes
+ * through the user checks like any creation (a built-in's roles and kinds
+ * pass them as they are).
+ */
+export function duplicateKanbanPipeline(
+  sourceId: string,
+  input: unknown,
+  viewer: DbViewer | null | undefined,
+  opts: KanbanPipelineWriteOptions = {},
+): KanbanPipeline {
+  const body = parseBody(kanbanPipelineDuplicateSchema, input ?? {});
+  const source = getKanbanPipeline(sourceId, viewer);
+  if (!source) throw new KanbanPipelineError('not_found', `unknown pipeline "${sourceId}"`);
+  if (body.id !== undefined) claimedId(body.id);
+  const name = body.name ?? `${source.definition.name} (copy)`.slice(0, 120);
+  const id = body.id ?? freeIdFrom(`${source.definition.id}-copy`);
+  const steps: unknown[] = structuredClone(source.definition.steps);
+  const def = validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels);
+  return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
+}
+
+/**
+ * Deletes a user pipeline. Never refused because a chain uses it: every
+ * started chain carries its own frozen copy (`chain_pipelines`), which this
+ * does not touch, so it runs to its end on the definition it started with.
+ */
+export function deleteKanbanPipeline(id: string, viewer: DbViewer | null | undefined): void {
+  writableRow(id, viewer);
+  dbApi.deleteKanbanPipeline(id);
+}

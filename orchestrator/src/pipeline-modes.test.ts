@@ -123,3 +123,33 @@ test('code-group: a terminal code step, the grouped merge read-only for the pilo
   assert.equal(hasDaemonStep(def, 'doc'), false);
   assert.equal(hasDaemonStep(def, 'code'), true);
 });
+
+test('definitionFor reads a user pipeline through the registered resolver, built-ins first', async () => {
+  const { setUserPipelineResolver, isBuiltinPipelineId } = await import('./pipeline-modes.js');
+  const mine = structuredClone(definitionFor('code-self')) as unknown as Record<string, unknown>;
+  Object.assign(mine, { id: 'mine', name: 'Mine', builtin: false });
+  const asked: string[] = [];
+  setUserPipelineResolver((id) => {
+    asked.push(id);
+    if (id === 'broken') throw new Error('database closed');
+    return id === 'mine' ? mine as unknown as ReturnType<typeof definitionFor> : undefined;
+  });
+  try {
+    assert.equal(definitionFor('mine').id, 'mine');
+    // The legacy predicates read the built-ins only: a user id is held like
+    // `full`, its chain judged from its frozen copy.
+    assert.equal(isSelfMergePipeline('mine'), false);
+    assert.equal(isCodeOnlyPipeline('mine'), false);
+    // A built-in id never reaches the storage, so no row can shadow it.
+    assert.equal(definitionFor('full').builtin, true);
+    assert.equal(asked.includes('full'), false);
+    // Unknown, throwing and non-string values still fall back to full.
+    for (const value of ['gone', 'broken', null, 42]) assert.equal(definitionFor(value), definitionFor('full'), String(value));
+    assert.equal(asked.includes('42'), false);
+    assert.equal(isBuiltinPipelineId('code-group'), true);
+    assert.equal(isBuiltinPipelineId('mine'), false);
+  } finally {
+    setUserPipelineResolver(null);
+  }
+  assert.equal(definitionFor('mine').id, 'full');
+});

@@ -91,6 +91,11 @@ const proofSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('merged_sha'), field: slug }),
 ]);
 
+/** A backend or model id as the catalogue spells it (`claude`, `gpt-5.5`,
+ *  `vendor/model:tag`…): free text, but one token. Whether the catalogue knows
+ *  it is judged by the caller, never here: the schema stays pure. */
+const llmId = z.string().max(255).regex(/^[^\s\x00-\x1f\x7f]+$/, 'one token, no spaces or control characters');
+
 const transitionsSchema = z.strictObject({
   pass: slug.optional(),
   fail: slug.optional(),
@@ -117,6 +122,15 @@ export const pipelineStepSchema = z.strictObject({
    *  read-only step created by the pilot may use it today. */
   scope: z.enum(['part', 'job']).default('part'),
   createdBy: z.enum(['daemon', 'pilot']).default('daemon'),
+  /** LLM of the step's task, used only when the agent running it sets none
+   *  (the series plan override still wins over both). Absent on built-ins:
+   *  optional rather than defaulted, so their parsed form is unchanged. */
+  backend: llmId.optional(),
+  model: llmId.optional(),
+  /** What the step's task falls back on when its backend runs out of quota;
+   *  `none` forbids the switch, as `--fallback-backend none` does on a task. */
+  fallbackBackend: llmId.optional(),
+  fallbackModel: llmId.optional(),
 });
 
 export const pipelineDefinitionSchema = z.strictObject({
@@ -171,6 +185,9 @@ export const pipelineDefinitionSchema = z.strictObject({
     }
     if (step.createdBy === 'pilot' && step.scope !== 'job') {
       ctx.addIssue({ code: 'custom', path: at('createdBy'), message: 'only a job step may be created by the pilot' });
+    }
+    if (step.fallbackBackend === 'none' && step.fallbackModel !== undefined) {
+      ctx.addIssue({ code: 'custom', path: at('fallbackModel'), message: 'no fallback model when the fallback backend is "none"' });
     }
     if (step.terminal && step.scope === 'part') terminals++;
   });
