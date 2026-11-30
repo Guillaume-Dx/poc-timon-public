@@ -81,6 +81,24 @@ test('a transition to a missing step, or to itself, is refused', () => {
   assert.match(refusal(loop), /cannot transition to itself/);
 });
 
+test('a pass or timeout transition back to an earlier step is refused', () => {
+  const backPass = fullCopy();
+  backPass.steps[2]!.on = { pass: 'review' };
+  assert.match(refusal(backPass), /steps\.2\.on\.pass: a pass transition cannot go back to an earlier step "review"/);
+
+  const backTimeout = fullCopy();
+  backTimeout.steps[1]!.on = { fail: 'code', timeout: 'code' };
+  assert.match(refusal(backTimeout), /steps\.1\.on\.timeout: a timeout transition cannot go back to an earlier step "code"/);
+});
+
+test('a fail transition from review back to code, and forward pass and timeout, are accepted', () => {
+  const def = fullCopy();
+  assert.equal((def.steps[1]!.on as { fail?: string }).fail, 'code');
+  def.steps[1]!.on = { pass: 'merge', fail: 'code', timeout: 'doc' };
+  const parsed = pipelineDefinitionSchema.safeParse(def);
+  assert.ok(parsed.success, parsed.error?.message);
+});
+
 test('more than the maximum number of steps is refused', () => {
   const steps = Array.from({ length: MAX_STEPS + 1 }, (_, i) => ({
     id: `s${i}`, kind: i === 0 ? 'code' : 'doc', role: 'doc', terminal: i === 0,

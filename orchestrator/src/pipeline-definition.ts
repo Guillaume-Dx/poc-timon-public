@@ -126,10 +126,11 @@ export const pipelineDefinitionSchema = z.strictObject({
   builtin: z.boolean(),
   steps: z.array(pipelineStepSchema).min(1).max(MAX_STEPS),
 }).superRefine((def, ctx) => {
-  const ids = new Set<string>();
+  // Position of each step id (first occurrence), to check the transitions' order.
+  const indexOf = new Map<string, number>();
   def.steps.forEach((step, i) => {
-    if (ids.has(step.id)) ctx.addIssue({ code: 'custom', path: ['steps', i, 'id'], message: `duplicate step id "${step.id}"` });
-    ids.add(step.id);
+    if (indexOf.has(step.id)) ctx.addIssue({ code: 'custom', path: ['steps', i, 'id'], message: `duplicate step id "${step.id}"` });
+    else indexOf.set(step.id, i);
   });
 
   let terminals = 0;
@@ -137,8 +138,14 @@ export const pipelineDefinitionSchema = z.strictObject({
     const at = (...rest: (string | number)[]) => ['steps', i, ...rest];
     for (const [event, target] of Object.entries(step.on)) {
       if (target === undefined) continue;
-      if (!ids.has(target)) ctx.addIssue({ code: 'custom', path: at('on', event), message: `transition to an unknown step "${target}"` });
+      const targetIndex = indexOf.get(target);
+      if (targetIndex === undefined) ctx.addIssue({ code: 'custom', path: at('on', event), message: `transition to an unknown step "${target}"` });
       else if (target === step.id) ctx.addIssue({ code: 'custom', path: at('on', event), message: 'a step cannot transition to itself' });
+      // Only `fail` may go back: it is the loop bounded by `maxIterations`.
+      // A backward `pass` or `timeout` would be an unbounded loop.
+      else if (event !== 'fail' && targetIndex < i) {
+        ctx.addIssue({ code: 'custom', path: at('on', event), message: `a ${event} transition cannot go back to an earlier step "${target}"` });
+      }
     }
     step.proof.forEach((proof, p) => {
       const field = step.output[proof.field];
