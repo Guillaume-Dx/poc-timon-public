@@ -825,16 +825,16 @@ usage: timon task pipeline update <id> [--name TEXT] [--file PATH] [--version N]
        (--file: the new steps, a steps array or { "steps": [...] }; --version: the version you started from)
 ```
 
-### timon task pipeline get id
-
-```text
-usage: timon task pipeline get <id>
-```
-
 ### timon task pipeline duplicate id [--id NEW_ID] [--name TEXT]
 
 ```text
 usage: timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]
+```
+
+### timon task pipeline get id
+
+```text
+usage: timon task pipeline get <id>
 ```
 
 ### timon task pipeline delete id
