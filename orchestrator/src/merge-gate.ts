@@ -20,7 +20,8 @@
  */
 import type { TaskRow } from './db.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
-import { isCodeOnlyPipeline } from './pipeline-modes.js';
+import { definitionFor } from './pipeline-modes.js';
+import { reachedTerminal } from './pipeline-evaluator.js';
 import { parseReviewVerdict } from './review-verdict.js';
 
 /** Result of the evaluation of a task's deps.
@@ -198,7 +199,8 @@ function latestMerge(chainTasks: DepTask[], reviews: DepTask[]): DepTask | undef
  * repair iteration unblocks it, and the reason is logged.
  *
  * Exceptions, where no chain can (or must) exist:
- *  - code-self / code-group pipeline: the coder, or a group merge, integrates;
+ *  - code-self / code-group pipeline: the code step is the terminal step of
+ *    their definition (the coder, or a group merge, integrates);
  *  - `review`, `merge` or `doc` dependent: it is the chain itself (the review
  *    depends on the code, the merge on the review, the doc on the merge) — waiting for it here
  *    would be a deadlock. Not the `merge` that ends a job on its branch
@@ -218,7 +220,13 @@ function codeChainGate(
   if (dep.type !== 'code') return null;
   if (task.type === 'review' || task.type === 'doc') return null;
   if (task.type === 'merge' && !task.landing) return null;
-  if (isCodeOnlyPipeline(dep.pipeline)) return null;
+  // The dependency's OWN pipeline, not its chain root's frozen copy: an
+  // iteration carries the root's value, and this gate has always read it
+  // from the row it is handed (pipeline-chain.ts resolves the rest).
+  const definition = definitionFor(dep.pipeline);
+  // The dependency is DONE: a pipeline whose terminal step is the code step
+  // itself (code-self, code-group) has reached it.
+  if (reachedTerminal(definition, (kind) => kind === 'code')) return null;
   if (!dep.branch_name && !dep.worktree_path) return null;
   // Marked merged (TIM-0109): the branch landed outside the chain — a PR
   // merged on GitHub, a merge by hand — and no merge task will ever say so.
@@ -239,7 +247,12 @@ function codeChainGate(
     latest.length > 0 &&
     latest.every((t) => t.status === 'DONE' && parseReviewVerdict(t.done_comment).verdict === 'pass');
   const merge = approved ? latestMerge(chainTasks, latest) : undefined;
-  if (merge?.status === 'DONE') return null;
+  // Released once the chain reached its terminal step, not merely ended: a
+  // code task with no changes ends its chain without a merge, and its
+  // dependents keep waiting (as they always have).
+  const done = (kind: string): boolean =>
+    kind === 'code' || (kind === 'review' && approved) || (kind === 'merge' && merge?.status === 'DONE');
+  if (reachedTerminal(definition, done)) return null;
 
   const wait = chainWait(dep, chainTasks);
   return {
