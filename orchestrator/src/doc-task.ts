@@ -23,6 +23,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dbApi, type TaskRow } from './db.js';
 import { isCodeOnlyPipeline } from './pipeline-modes.js';
+import type { ChainDefinition } from './pipeline-chain.js';
+import { documentsStep } from './pipeline-evaluator.js';
 import { listAgents, loadConfig } from './agent.js';
 import { taskProjectSlug } from './task-project.js';
 import { agentDir } from './paths.js';
@@ -119,11 +121,23 @@ function buildDocDescription(task: TaskRow, projectSlug: string | null): string 
 }
 
 /**
+ * Does the task's chain document it? A task of a code chain asks the
+ * evaluator: its definition must have a doc step, unless the task is not one
+ * of the definition's part steps (a grouped merge, a review made by hand),
+ * which keeps its doc. A task outside any code chain (`chore`, `research`, a
+ * root since deleted) keeps the rule it always had on its own `pipeline`.
+ */
+function chainDocuments(task: TaskRow, chain: ChainDefinition): boolean {
+  if (chain.rootId === null) return !isCodeOnlyPipeline(task.pipeline);
+  return documentsStep(chain.definition, task.type);
+}
+
+/**
  * Creates the `doc` task of a freshly closed terminal task. Called by
  * `task-chain.ts` AFTER the verification-loop, so that terminality is
  * evaluated on a Kanban where the follow-up review/merge already exists.
  */
-export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
+export async function maybeCreateDocTask(task: TaskRow, chain?: ChainDefinition): Promise<void> {
   // The `doc` task never generates a doc (no recursion).
   if (task.type === 'doc') return;
 
@@ -149,7 +163,7 @@ export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
 
   // "Code only" pipelines: day mode explicitly chosen by the user to
   // go fast, the doc does not have to slot in.
-  if (isCodeOnlyPipeline(task.pipeline)) return;
+  if (!chainDocuments(task, chain ?? dbApi.chainDefinitionOf(task))) return;
 
   // Only create a doc if the task is terminal: no non-doc task depends on it.
   // Covers every pipeline: code→review→merge, code→review (without git), code only, chore, research.
