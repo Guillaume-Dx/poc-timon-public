@@ -2478,9 +2478,66 @@ function usageTaskPipelineUpdate() {
   process.exit(64);
 }
 
-/** The JSON of `--file` (or stdin): a steps array, or `{ id?, name?, steps }`. */
-async function readKanbanPipelineFile(argv, usage) {
-  const raw = await readContent(argv, 'pipeline JSON');
+function usageTaskPipelineDuplicate() {
+  process.stderr.write('usage: timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]\n');
+  process.exit(64);
+}
+
+/**
+ * A flag that takes a value, strictly: unlike `takeFlag`, the next argument
+ * is never taken as the value when it is itself an option (`--name --version
+ * 2` would otherwise send `--version` as the name and drop the guard), and an
+ * empty or repeated value is a usage error. Everything is checked before any
+ * request goes out. The value is never repeated in a message.
+ */
+function takeValueFlag(argv, name, usage) {
+  const flag = `--${name}`;
+  const at = argv.findIndex((a) => a === flag || a.startsWith(`${flag}=`));
+  if (at < 0) return undefined;
+  let value;
+  if (argv[at] === flag) {
+    value = argv[at + 1];
+    if (value === undefined || value.startsWith('--')) argv.splice(at, 1);
+    else argv.splice(at, 2);
+  } else {
+    value = argv.splice(at, 1)[0].slice(flag.length + 1);
+  }
+  if (value === undefined || value === '' || value.startsWith('--')) {
+    process.stderr.write(`timon task pipeline: ${flag} needs a value\n`);
+    usage();
+  }
+  if (argv.some((a) => a === flag || a.startsWith(`${flag}=`))) {
+    process.stderr.write(`timon task pipeline: ${flag} is given twice\n`);
+    usage();
+  }
+  return value;
+}
+
+/** Whatever no flag took is a mistake (a misspelt option, a stray value):
+ *  refused before any request, so nothing half-meant is sent. Only an
+ *  option's name is repeated, never a free value. */
+function refuseLeftovers(argv, usage) {
+  if (argv.length === 0) return;
+  const option = argv.find((a) => /^--[a-z][a-z-]*$/.test(a));
+  process.stderr.write(option
+    ? `timon task pipeline: unknown or misplaced option ${option}\n`
+    : 'timon task pipeline: unexpected argument\n');
+  usage();
+}
+
+/** The JSON of `--file` (or stdin when no file is given): a steps array, or
+ *  `{ id?, name?, steps }`. */
+async function readKanbanPipelineFile(file, usage) {
+  let raw;
+  if (file !== undefined) {
+    raw = fs.readFileSync(file, 'utf8');
+  } else {
+    if (process.stdin.isTTY) {
+      process.stderr.write('timon: pipe the pipeline JSON on stdin or pass --file PATH\n');
+      process.exit(64);
+    }
+    raw = await readAll(process.stdin);
+  }
   let parsed;
   try {
     parsed = JSON.parse(raw);
@@ -2514,50 +2571,51 @@ async function cmdTaskPipelineGet(argv) {
 }
 
 async function cmdTaskPipelineCreate(argv) {
-  const name = takeFlag(argv, 'name');
-  const id = takeFlag(argv, 'id');
-  const fromFile = await readKanbanPipelineFile(argv, usageTaskPipelineCreate);
+  const usage = usageTaskPipelineCreate;
+  const name = takeValueFlag(argv, 'name', usage);
+  const id = takeValueFlag(argv, 'id', usage);
+  const file = takeValueFlag(argv, 'file', usage);
+  refuseLeftovers(argv, usage);
+  const fromFile = await readKanbanPipelineFile(file, usage);
   const body = { ...fromFile };
-  if (name) body.name = name;
-  if (id) body.id = id;
-  if (!body.name) usageTaskPipelineCreate();
+  if (name !== undefined) body.name = name;
+  if (id !== undefined) body.id = id;
+  if (!body.name) usage();
   const j = await http('POST', '/api/kanban/pipelines', body);
   process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
 }
 
 async function cmdTaskPipelineUpdate(argv) {
+  const usage = usageTaskPipelineUpdate;
   const id = argv.shift();
-  const name = takeFlag(argv, 'name');
-  // Looked for before it is taken: `--version` given last, with no value,
-  // reads as absent to `takeFlag`, and the PATCH would then go out without
-  // the guard the caller asked for.
-  const versionGiven = argv.some((a) => a === '--version' || a.startsWith('--version='));
-  const version = takeFlag(argv, 'version');
-  if (versionGiven && (typeof version !== 'string' || !/^[1-9]\d*$/.test(version))) {
+  if (!id || id.startsWith('--')) usage();
+  const name = takeValueFlag(argv, 'name', usage);
+  const version = takeValueFlag(argv, 'version', usage);
+  const file = takeValueFlag(argv, 'file', usage);
+  refuseLeftovers(argv, usage);
+  if (version !== undefined && !/^[1-9]\d*$/.test(version)) {
     process.stderr.write('timon task pipeline update: --version needs a version number\n');
-    usageTaskPipelineUpdate();
+    usage();
   }
-  const hasFile = argv.some((a) => a === '--file' || a.startsWith('--file='));
-  if (!id || id.startsWith('--') || (!name && !hasFile)) usageTaskPipelineUpdate();
+  if (name === undefined && file === undefined) usage();
   const body = {};
-  if (name) body.name = name;
-  if (hasFile) body.steps = (await readKanbanPipelineFile(argv, usageTaskPipelineUpdate)).steps;
-  if (versionGiven) body.version = Number(version);
+  if (name !== undefined) body.name = name;
+  if (file !== undefined) body.steps = (await readKanbanPipelineFile(file, usage)).steps;
+  if (version !== undefined) body.version = Number(version);
   const j = await http('PATCH', `/api/kanban/pipelines/${encodeURIComponent(id)}`, body);
   process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
 }
 
 async function cmdTaskPipelineDuplicate(argv) {
+  const usage = usageTaskPipelineDuplicate;
   const id = argv.shift();
-  const newId = takeFlag(argv, 'id');
-  const name = takeFlag(argv, 'name');
-  if (!id || id.startsWith('--')) {
-    process.stderr.write('usage: timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]\n');
-    process.exit(64);
-  }
+  if (!id || id.startsWith('--')) usage();
+  const newId = takeValueFlag(argv, 'id', usage);
+  const name = takeValueFlag(argv, 'name', usage);
+  refuseLeftovers(argv, usage);
   const body = {};
-  if (newId) body.id = newId;
-  if (name) body.name = name;
+  if (newId !== undefined) body.id = newId;
+  if (name !== undefined) body.name = name;
   const j = await http('POST', `/api/kanban/pipelines/${encodeURIComponent(id)}/duplicate`, body);
   process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
 }
