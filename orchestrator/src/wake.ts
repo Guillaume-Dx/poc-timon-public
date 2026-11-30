@@ -838,14 +838,15 @@ async function deliverViaFallbackIfExhausted(
  * passing review agrees with the verification loop (which reads the chain
  * root's frozen copy, not the review's own `pipeline`). Only a review the
  * daemon created for a chain (`verification_root_id`): any other return keeps
- * its payload's `pipeline`, as before.
+ * its payload's `pipeline`, as before, and so does a chain with no frozen copy
+ * (started before copies existed), so a historical chain classifies as it did.
  */
 export function reviewChainDefinition(ret: ReturnPayload): PipelineDefinition | undefined {
   if (ret.task_type !== 'review' || !ret.task_id) return undefined;
   const task = dbApi.getTask(ret.task_id);
   if (!task?.verification_root_id) return undefined;
   const chain = dbApi.chainDefinitionOf(task);
-  return chain.rootId ? chain.definition : undefined;
+  return chain.source === 'frozen' ? chain.definition : undefined;
 }
 
 /**

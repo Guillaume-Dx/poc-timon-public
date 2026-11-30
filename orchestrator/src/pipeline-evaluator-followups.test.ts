@@ -167,3 +167,61 @@ test('catch-up: the same code step on a built-in definition gets its review', as
   await reconcileMissingReviews();
   assert.equal(childrenOf(root, 'review').length, 1);
 });
+
+/** A root closed without ever starting through the dispatcher: like a chain
+ *  started before copies existed, it carries no frozen copy. */
+function historicalRoot(pipeline: string): string {
+  const root = mkTask('code', { pipeline });
+  dbApi.updateTaskStatus(root, 'DONE', { doneComment: 'code done' });
+  assert.equal(dbApi.chainDefinitionOf(dbApi.getTask(root)!).source, 'fallback');
+  return root;
+}
+
+function editPipeline(taskId: string, pipeline: string): void {
+  db.prepare('UPDATE tasks SET pipeline = ? WHERE id = ?').run(pipeline, taskId);
+}
+
+const CHANGES = 'verdict: changes_requested\n{"suggested_fixes":"fix it"}';
+
+test('historical chain: a full root edited to code-self still merges after a passing review', async () => {
+  const root = historicalRoot('full');
+  editPipeline(root, 'code-self');
+  const review = chainReview(root, 'verdict: pass');
+  await runTaskChain(review);
+  assert.equal(childrenOf(review, 'merge').length, 1);
+});
+
+test('historical chain: a full root edited to code-self still loops on changes requested', async () => {
+  const root = historicalRoot('full');
+  editPipeline(root, 'code-self');
+  const review = chainReview(root, CHANGES);
+  await runTaskChain(review);
+  const iterations = childrenOf(review, 'code');
+  assert.equal(iterations.length, 1);
+  // The iteration carries the root's pipeline, as it always did.
+  assert.equal(iterations[0]!.pipeline, 'code-self');
+});
+
+test('historical chain: the catch-up merges a passing review of a root edited to code-self', async () => {
+  const root = historicalRoot('full');
+  editPipeline(root, 'code-self');
+  const review = chainReview(root, 'verdict: pass');
+  await reconcileMissingMerges();
+  assert.equal(childrenOf(review, 'merge').length, 1);
+});
+
+test('historical chain: the catch-up repairs changes requested on a root edited to code-self', async () => {
+  const root = historicalRoot('full');
+  editPipeline(root, 'code-self');
+  const review = chainReview(root, CHANGES);
+  await reconcileMissingChangesRequested();
+  assert.equal(childrenOf(review, 'code').length, 1);
+});
+
+test('historical chain: wake classifies a passing review with its payload pipeline', () => {
+  const root = historicalRoot('code-self');
+  const review = chainReview(root, 'verdict: pass');
+  const ret = { kind: 'task_closed' as const, task_id: review, task_status: 'DONE', task_type: 'review', pipeline: null, done_comment: 'verdict: pass' };
+  assert.equal(reviewChainDefinition(ret), undefined);
+});
+

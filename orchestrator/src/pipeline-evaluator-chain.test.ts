@@ -5,8 +5,9 @@
  * chain the daemon builds the copy equals what the root names. The one
  * observable difference is accepted on purpose: a root whose `pipeline` is
  * changed after it started (here by hand in SQL) keeps the definition its
- * chain started with. A root that never started has no copy and still
- * follows its `pipeline`, as before.
+ * chain started with. A chain with no copy (started before copies existed)
+ * keeps the rule each entry point always had: a chain review read no
+ * pipeline, so it merges on `pass` whatever its root names.
  *
  * The database is opened in a temporary TIMON_HOME: the imports are therefore
  * dynamic, AFTER the environment is set.
@@ -64,10 +65,10 @@ test('a started code-self root edited to full keeps its frozen code-self: no mer
   assert.equal(mergesAfter(review), 0);
 });
 
-test('a root that never started has no copy and follows its pipeline as edited', async () => {
+test('a root with no copy keeps the historical rule: a chain review merges whatever the root names', async () => {
   const { root, review } = rootWithPassedReview('full', false);
   editPipeline(root, 'code-self');
   assert.equal(dbApi.chainDefinitionOf(dbApi.getTask(review)!).source, 'fallback');
   await runVerificationChain(dbApi.getTask(review)!);
-  assert.equal(mergesAfter(review), 0);
+  assert.equal(mergesAfter(review), 1);
 });

@@ -138,11 +138,14 @@ function isDaemonChainStep(task: TaskRow, rootId: string): boolean {
  * Does the task's chain document it? A step the daemon created for a code
  * chain asks the evaluator: its definition must have a doc step. Any other
  * task (a `chore`, a follow-up created by hand, a job's grouped or landing
- * merge, a root since deleted) keeps the rule it always had on its own
+ * merge, a root since deleted) and every step of a chain with no frozen copy
+ * (started before copies existed) keep the rule they always had on their own
  * `pipeline`: those rows name their mode themselves.
  */
 function chainDocuments(task: TaskRow, chain: ChainDefinition): boolean {
-  if (chain.rootId === null || !isDaemonChainStep(task, chain.rootId)) return !isCodeOnlyPipeline(task.pipeline);
+  if (chain.source !== 'frozen' || chain.rootId === null || !isDaemonChainStep(task, chain.rootId)) {
+    return !isCodeOnlyPipeline(task.pipeline);
+  }
   return documentsStep(chain.definition, task.type);
 }
 
