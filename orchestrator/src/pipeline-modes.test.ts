@@ -1,5 +1,6 @@
 /**
- * Tests of the pipeline mode predicates (pipeline-modes.ts).
+ * Tests of the built-in pipeline definitions and the mode predicates
+ * (pipeline-modes.ts).
  *
  * The predicates are fail-safe: only an explicitly recognised value may turn
  * a guard off. These cases pin that down, so a new mode or a loosened
@@ -10,7 +11,9 @@ import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PIPELINES, isCodeOnlyPipeline, isSelfMergePipeline } from './pipeline-modes.js';
+import {
+  BUILTIN_PIPELINES, DEFAULT_PIPELINE, PIPELINES, definitionFor, hasDaemonStep, isCodeOnlyPipeline, isSelfMergePipeline,
+} from './pipeline-modes.js';
 
 test('PIPELINES lists the three modes, full first', () => {
   assert.deepEqual([...PIPELINES], ['full', 'code-self', 'code-group']);
@@ -49,4 +52,74 @@ test('null, undefined and unknown values fall back to the full pipeline', () => 
     assert.equal(isCodeOnlyPipeline(value), false, String(value));
     assert.equal(isSelfMergePipeline(value), false, String(value));
   }
+});
+
+test('definitionFor returns the built-in of each mode', () => {
+  for (const mode of PIPELINES) {
+    const def = definitionFor(mode);
+    assert.equal(def.id, mode);
+    assert.equal(def.builtin, true);
+  }
+  assert.deepEqual(BUILTIN_PIPELINES.map((d) => d.id), [...PIPELINES]);
+  assert.equal(DEFAULT_PIPELINE, 'full');
+});
+
+test('definitionFor falls back to full on null, undefined and any unknown value', () => {
+  const full = definitionFor('full');
+  const unknown: unknown[] = [
+    null, undefined, '', 'none', 'Code-Self', 'code-self ', 'code_self', 'custom',
+    '__proto__', 'constructor', 'toString', 42, {}, ['code-self'],
+  ];
+  for (const value of unknown) assert.equal(definitionFor(value), full, String(value));
+});
+
+test('the built-ins are frozen, nested objects included', () => {
+  const full = definitionFor('full');
+  assert.throws(() => { (full as { name: string }).name = 'x'; }, TypeError);
+  assert.throws(() => { full.steps.push(full.steps[0]!); }, TypeError);
+  assert.throws(() => { full.steps[1]!.on.fail = 'merge'; }, TypeError);
+  assert.throws(() => { full.steps[1]!.proof.length = 0; }, TypeError);
+});
+
+test('full: code → review (loops back to code, 3 rounds) → merge (terminal, merged_sha) → doc', () => {
+  const { steps } = definitionFor('full');
+  assert.deepEqual(steps.map((s) => [s.id, s.kind, s.role]), [
+    ['code', 'code', 'code'], ['review', 'review', 'review'], ['merge', 'merge', 'merge'], ['doc', 'doc', 'doc'],
+  ]);
+  const [code, review, merge, doc] = steps;
+  assert.deepEqual(code!.on, { pass: 'review' });
+  assert.deepEqual(review!.on, { pass: 'merge', fail: 'code' });
+  assert.equal(review!.maxIterations, 3);
+  assert.deepEqual(Object.keys(review!.output), ['verdict', 'findings', 'suggested_fixes']);
+  assert.deepEqual(review!.output.verdict, { type: 'enum', values: ['pass', 'changes_requested'], required: true });
+  assert.deepEqual(review!.proof, [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }]);
+  assert.deepEqual(merge!.proof, [{ id: 'merged_sha', field: 'merged_sha' }]);
+  assert.deepEqual(merge!.on, { pass: 'doc' });
+  assert.deepEqual(steps.filter((s) => s.terminal).map((s) => s.id), ['merge']);
+  assert.deepEqual(doc!.on, {});
+  assert.ok(steps.every((s) => s.instructions === '' && s.scope === 'part' && s.createdBy === 'daemon'));
+});
+
+test('code-self: one terminal code step that proves its merged sha', () => {
+  const { steps } = definitionFor('code-self');
+  assert.equal(steps.length, 1);
+  assert.equal(steps[0]!.kind, 'code');
+  assert.equal(steps[0]!.terminal, true);
+  assert.deepEqual(steps[0]!.proof, [{ id: 'merged_sha', field: 'merged_sha' }]);
+});
+
+test('code-group: a terminal code step, the grouped merge read-only for the pilot', () => {
+  const def = definitionFor('code-group');
+  const [code, merge] = def.steps;
+  assert.equal(code!.terminal, true);
+  assert.deepEqual(code!.proof, []);
+  assert.equal(merge!.kind, 'merge');
+  assert.equal(merge!.scope, 'job');
+  assert.equal(merge!.createdBy, 'pilot');
+  assert.equal(merge!.terminal, false);
+  // The daemon never creates the grouped merge, nor a review or a doc.
+  assert.equal(hasDaemonStep(def, 'merge'), false);
+  assert.equal(hasDaemonStep(def, 'review'), false);
+  assert.equal(hasDaemonStep(def, 'doc'), false);
+  assert.equal(hasDaemonStep(def, 'code'), true);
 });
