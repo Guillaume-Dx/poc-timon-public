@@ -124,14 +124,16 @@ function buildDocDescription(task: TaskRow, projectSlug: string | null): string 
  * Is the task a step the daemon created for its chain? The root itself, a
  * review or repair iteration it tagged with `verification_root_id`, or the
  * merge it chained after one of those reviews (`parent_task_id`, never a
- * landing merge). Anything else hanging under the chain (a review or merge
+ * landing merge), or, in a user pipeline with no review, after the code step. Anything else hanging under the chain (a review or merge
  * created by hand, the grouped merge, the merge that lands a job) is not.
  */
-function isDaemonChainStep(task: TaskRow, rootId: string): boolean {
+function isDaemonChainStep(task: TaskRow, rootId: string, mergesAfterCode: boolean): boolean {
   if (task.id === rootId || task.verification_root_id === rootId) return true;
   if (task.type !== 'merge' || task.landing || !task.parent_task_id) return false;
   const parent = dbApi.getTask(task.parent_task_id);
-  return parent?.type === 'review' && parent.verification_root_id === rootId;
+  if (parent?.type === 'review') return parent.verification_root_id === rootId;
+  // A user pipeline with no review chains its merge after the code step.
+  return mergesAfterCode && parent?.type === 'code' && (parent.id === rootId || parent.verification_root_id === rootId);
 }
 
 /**
@@ -143,7 +145,7 @@ function isDaemonChainStep(task: TaskRow, rootId: string): boolean {
  * `pipeline`: those rows name their mode themselves.
  */
 function chainDocuments(task: TaskRow, chain: ChainDefinition): boolean {
-  if (chain.source !== 'frozen' || chain.rootId === null || !isDaemonChainStep(task, chain.rootId)) {
+  if (chain.source !== 'frozen' || chain.rootId === null || !isDaemonChainStep(task, chain.rootId, !chain.definition.builtin)) {
     return !isCodeOnlyPipeline(task.pipeline);
   }
   return documentsStep(chain.definition, task.type);
