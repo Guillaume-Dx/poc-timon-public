@@ -136,15 +136,15 @@ export function hasDaemonStep(def: PipelineDefinition, kind: ImplementedStepKind
 }
 
 /** "Code-only" pipelines: no auto review, no auto doc. Any other value —
- *  including null, 'full' and any typo — falls back to the full pipeline.
- *  Fail-safe: a guard is only disabled on an explicitly recognised value. */
+ *  including null, 'full' and any typo — falls back to the full pipeline. */
 export function isCodeOnlyPipeline(pipeline: string | null | undefined): boolean {
-  return pipeline === 'code-self' || pipeline === 'code-group';
+  return !hasDaemonStep(definitionFor(pipeline), 'review');
 }
 
 /** The coder integrates their own branch: the `merged_commit_sha` guard applies
  *  to the `code` task itself (otherwise nothing detects a never-merged branch —
  *  see incident 2026-05-25). */
 export function isSelfMergePipeline(pipeline: string | null | undefined): boolean {
-  return pipeline === 'code-self';
+  const code = definitionFor(pipeline).steps.find((s) => s.kind === 'code' && s.scope === 'part');
+  return code?.proof.some((p) => p.id === 'merged_sha') ?? false;
 }
