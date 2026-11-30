@@ -1,9 +1,9 @@
 /**
  * Formatting and prioritising of the returns delivered to the orchestrator.
  *
- * Module WITHOUT runtime imports (only `review-verdict.ts`, itself pure):
- * it is consumed by the wake-loop but must stay testable without opening the
- * SQLite database or the bus.
+ * Module WITHOUT runtime imports beyond pure ones (`review-verdict.ts`,
+ * `pipeline-modes.ts`): it is consumed by the wake-loop but must stay testable
+ * without opening the SQLite database or the bus.
  *
  * Why it exists (incident of 2026-08-21, series `e6893b9e`) — the old
  * formatter only read `payload.title` and `payload.body`, two fields a
@@ -20,6 +20,7 @@
  * duplicates" were. Hence a formatter PER `kind`.
  */
 import { parseReviewVerdict } from './review-verdict.js';
+import { isCodeOnlyPipeline } from './pipeline-modes.js';
 import { composePrompt, type PromptPart, type PromptSegment, type ReturnCard } from './prompt-presentation.js';
 
 /** What the digest needs from an inbox message. A deliberate subset of
@@ -401,7 +402,7 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
   // same rule as "no task_blocked on a system requeue".
   if (p.task_status !== 'DONE') return false;
 
-  const chainContinues = followUpExists || !isCodeOnly(p.pipeline);
+  const chainContinues = followUpExists || !isCodeOnlyPipeline(p.pipeline);
   switch (p.task_type) {
     case 'review': {
       // Only a verdict that is NOT `pass` calls for an arbitration: on `pass`
@@ -411,7 +412,7 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
     }
     case 'code':
       // The review is required to REALLY be present, never the pipeline alone.
-      // Before: `!isCodeOnly(pipeline)` was enough to conclude "the chain
+      // Before: `!isCodeOnlyPipeline(pipeline)` was enough to conclude "the chain
       // goes on", so in the `full` pipeline the return was always classified as non
       // urgent — even when no review had been created. Combined with
       // the absence, at the time, of a "code DONE without review" invariant, a
@@ -436,8 +437,4 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
       // follow-up has already been created.
       return !followUpExists;
   }
-}
-
-function isCodeOnly(pipeline: string | null | undefined): boolean {
-  return pipeline === 'code-self' || pipeline === 'code-group';
 }
