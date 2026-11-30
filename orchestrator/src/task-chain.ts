@@ -151,8 +151,11 @@ export async function runTaskChain(taskId: string): Promise<void> {
   inFlight.add(taskId);
   dbApi.setTaskChainState(taskId, CHAIN_RUNNING);
   try {
-    await runVerificationChain(task);
-    await maybeCreateDocTask(task);
+    // One definition for the whole run: the chain root's frozen copy, else
+    // its pipeline. The verification loop and the doc read the same one.
+    const chain = dbApi.chainDefinitionOf(task);
+    await runVerificationChain(task, chain);
+    await maybeCreateDocTask(task, chain);
     // Last task of the batch? The consolidated recap leaves now, not at the reap of
     // the last mission. Evaluated AFTER the chaining: the group is only "finished"
     // if the chain created nothing new.

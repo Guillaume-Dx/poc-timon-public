@@ -74,6 +74,7 @@ import { CRASH_LOOP_HARD_CEILING, MAX_SYSTEM_REQUEUES, dbApi, type TaskRow, type
 import { diedOfSystemCause } from './crash-loop.js';
 import { isRequeueableInterruption, requeueBackoffMs, toInterruptionReason } from './interruption.js';
 import { presentInboxDigest, isUrgentReturn, returnPayloadOf, type ReturnPayload } from './wake-digest.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { planTodoClosure } from './todo-closure.js';
 import { originOfDigest, type UserEventOrigin } from './user-origin.js';
 import { completeRequestReplies, latestRequestMission, reconcileRequestReplies, requestDeliveryBatch } from './agent-request-replies.js';
@@ -833,6 +834,22 @@ async function deliverViaFallbackIfExhausted(
 }
 
 /**
+ * The definition a returned review's code chain follows, so the urgency of a
+ * passing review agrees with the verification loop (which reads the chain
+ * root's frozen copy, not the review's own `pipeline`). Only a review the
+ * daemon created for a chain (`verification_root_id`): any other return keeps
+ * its payload's `pipeline`, as before, and so does a chain with no frozen copy
+ * (started before copies existed), so a historical chain classifies as it did.
+ */
+export function reviewChainDefinition(ret: ReturnPayload): PipelineDefinition | undefined {
+  if (ret.task_type !== 'review' || !ret.task_id) return undefined;
+  const task = dbApi.getTask(ret.task_id);
+  if (!task?.verification_root_id) return undefined;
+  const chain = dbApi.chainDefinitionOf(task);
+  return chain.source === 'frozen' ? chain.definition : undefined;
+}
+
+/**
  * A wake = one orchestrator turn. Split pending messages into those that
  * justify a turn RIGHT NOW and those that can ride along with the next one.
  *
@@ -857,7 +874,7 @@ function splitByUrgency(messages: AgentMessageRow[]): {
     const ret = returnPayloadOf(m);
     if (!ret) { urgent.push(m); continue; }
     const followUp = ret.task_id ? dbApi.hasFollowUpTask(ret.task_id) : false;
-    if (!isUrgentReturn(ret, followUp)) { held.push(m); continue; }
+    if (!isUrgentReturn(ret, followUp, reviewChainDefinition(ret))) { held.push(m); continue; }
     // Task of a BATCH still in progress: the wake-loop will send a
     // consolidated recap anyway when the whole group is finished (evaluateGroupComplete).
     // Waking on top of that for every slice is N turns for a batch of N — the

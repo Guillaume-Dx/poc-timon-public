@@ -23,6 +23,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dbApi, type TaskRow } from './db.js';
 import { isCodeOnlyPipeline } from './pipeline-modes.js';
+import type { ChainDefinition } from './pipeline-chain.js';
+import { documentsStep } from './pipeline-evaluator.js';
 import { listAgents, loadConfig } from './agent.js';
 import { taskProjectSlug } from './task-project.js';
 import { agentDir } from './paths.js';
@@ -119,11 +121,40 @@ function buildDocDescription(task: TaskRow, projectSlug: string | null): string 
 }
 
 /**
+ * Is the task a step the daemon created for its chain? The root itself, a
+ * review or repair iteration it tagged with `verification_root_id`, or the
+ * merge it chained after one of those reviews (`parent_task_id`, never a
+ * landing merge). Anything else hanging under the chain (a review or merge
+ * created by hand, the grouped merge, the merge that lands a job) is not.
+ */
+function isDaemonChainStep(task: TaskRow, rootId: string): boolean {
+  if (task.id === rootId || task.verification_root_id === rootId) return true;
+  if (task.type !== 'merge' || task.landing || !task.parent_task_id) return false;
+  const parent = dbApi.getTask(task.parent_task_id);
+  return parent?.type === 'review' && parent.verification_root_id === rootId;
+}
+
+/**
+ * Does the task's chain document it? A step the daemon created for a code
+ * chain asks the evaluator: its definition must have a doc step. Any other
+ * task (a `chore`, a follow-up created by hand, a job's grouped or landing
+ * merge, a root since deleted) and every step of a chain with no frozen copy
+ * (started before copies existed) keep the rule they always had on their own
+ * `pipeline`: those rows name their mode themselves.
+ */
+function chainDocuments(task: TaskRow, chain: ChainDefinition): boolean {
+  if (chain.source !== 'frozen' || chain.rootId === null || !isDaemonChainStep(task, chain.rootId)) {
+    return !isCodeOnlyPipeline(task.pipeline);
+  }
+  return documentsStep(chain.definition, task.type);
+}
+
+/**
  * Creates the `doc` task of a freshly closed terminal task. Called by
  * `task-chain.ts` AFTER the verification-loop, so that terminality is
  * evaluated on a Kanban where the follow-up review/merge already exists.
  */
-export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
+export async function maybeCreateDocTask(task: TaskRow, chain?: ChainDefinition): Promise<void> {
   // The `doc` task never generates a doc (no recursion).
   if (task.type === 'doc') return;
 
@@ -149,7 +180,7 @@ export async function maybeCreateDocTask(task: TaskRow): Promise<void> {
 
   // "Code only" pipelines: day mode explicitly chosen by the user to
   // go fast, the doc does not have to slot in.
-  if (isCodeOnlyPipeline(task.pipeline)) return;
+  if (!chainDocuments(task, chain ?? dbApi.chainDefinitionOf(task))) return;
 
   // Only create a doc if the task is terminal: no non-doc task depends on it.
   // Covers every pipeline: code→review→merge, code→review (without git), code only, chore, research.

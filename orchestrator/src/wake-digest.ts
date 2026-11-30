@@ -2,7 +2,7 @@
  * Formatting and prioritising of the returns delivered to the orchestrator.
  *
  * Module WITHOUT runtime imports beyond pure ones (`review-verdict.ts`,
- * `pipeline-modes.ts`): it is consumed by the wake-loop but must stay testable
+ * `pipeline-modes.ts`, `pipeline-evaluator.ts`): it is consumed by the wake-loop but must stay testable
  * without opening the SQLite database or the bus.
  *
  * Why it exists (incident of 2026-08-21, series `e6893b9e`) — the old
@@ -20,7 +20,9 @@
  * duplicates" were. Hence a formatter PER `kind`.
  */
 import { parseReviewVerdict } from './review-verdict.js';
-import { isCodeOnlyPipeline } from './pipeline-modes.js';
+import { definitionFor } from './pipeline-modes.js';
+import { nextStep } from './pipeline-evaluator.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { composePrompt, type PromptPart, type PromptSegment, type ReturnCard } from './prompt-presentation.js';
 
 /** What the digest needs from an inbox message. A deliberate subset of
@@ -386,8 +388,16 @@ export function presentInboxDigest(messages: DigestMessage[], options: DigestOpt
  *
  * @param followUpExists a follow-up task (non-doc) depending on this one
  *   already exists — so the chain has already resumed without the pilot.
+ * @param chainDefinition the definition the returned task's code chain
+ *   follows (its root's frozen copy), resolved by the caller, which has the
+ *   database. Absent for a return outside a code chain or one the caller
+ *   could not resolve: the return's own `pipeline` stands in, as before.
  */
-export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boolean {
+export function isUrgentReturn(
+  p: ReturnPayload,
+  followUpExists: boolean,
+  chainDefinition?: PipelineDefinition,
+): boolean {
   // Mission without a task = free sub-mission (`timon spawn`): the pilot is explicitly
   // waiting for its result, nobody else will chain it.
   if (!p.task_id) return true;
@@ -402,17 +412,22 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
   // same rule as "no task_blocked on a system requeue".
   if (p.task_status !== 'DONE') return false;
 
-  const chainContinues = followUpExists || !isCodeOnlyPipeline(p.pipeline);
   switch (p.task_type) {
     case 'review': {
       // Only a verdict that is NOT `pass` calls for an arbitration: on `pass`
       // the merge task is created automatically.
       if (parseReviewVerdict(p.done_comment ?? null).verdict !== 'pass') return true;
-      return !chainContinues;
+      // The chain goes on when the evaluator spawns a step after a passing
+      // review, read from the chain's definition so the digest agrees with
+      // the verification loop. Without one (a standalone or historical
+      // return), from the return's own `pipeline` (null on a review, so `full`).
+      const definition = chainDefinition ?? definitionFor(p.pipeline);
+      const next = nextStep(definition, { taskType: 'review', outcome: 'pass', iteration: 1 });
+      return !(followUpExists || next.kind !== 'ended');
     }
     case 'code':
       // The review is required to REALLY be present, never the pipeline alone.
-      // Before: `!isCodeOnlyPipeline(pipeline)` was enough to conclude "the chain
+      // Before: a pipeline that was not code-only was enough to conclude "the chain
       // goes on", so in the `full` pipeline the return was always classified as non
       // urgent — even when no review had been created. Combined with
       // the absence, at the time, of a "code DONE without review" invariant, a
