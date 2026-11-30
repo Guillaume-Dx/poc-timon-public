@@ -351,13 +351,74 @@ Each step has these fields:
 
 A pipeline is a line: it starts with a `code` step, each step leads to the next
 one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
-is terminal. A backend or a model the catalogue does not know (`timon
-backends`) is refused when you save. When something is wrong, the refusal names
-the step and the field, for example `step "review" (steps.1.maxIterations)`.
+is terminal. The kinds come in the order code, review, merge, doc (leave out
+the ones you do not want); a doc step is never terminal, since it documents the
+chain once it has ended; a review proves its verdict (a `review_verdict`
+proof), a merge proves its commit (a `merged_sha` proof), and only a review
+has a `fail` transition. A backend or a model the catalogue does not know
+(`timon backends`) is refused when you save. When something is wrong, the
+refusal names the step and the field, for example `step "review"
+(steps.1.maxIterations)`.
 
 Changing a pipeline increments its version. A chain already started keeps the
 version it started with until its end, and deleting a pipeline does not stop
 the chains that use it.
+
+#### Run a task through your pipeline
+
+Name the pipeline when you create the `code` task:
+
+```bash
+timon task create --type code --agent shop.coder --pipeline careful \
+  --title "Add the cart" --description "..."
+```
+
+`kanban_add` takes the same `pipeline`, and so does the promotion of an idea.
+A pipeline you cannot see is refused like one that does not exist. In the
+Kanban planner's commands, an answer may name your pipeline for a
+`kanban-full` job: each part's `timon task create` then carries it instead of
+`full` (the choice on the planner's card comes later).
+
+The task then runs through your steps: Timon creates the next step when one
+ends, loops back on a review's `fail` up to the step's `maxIterations` (past
+it, the first task of the chain is blocked for you to decide), and releases the
+tasks that wait on it when the terminal step is done. What each kind always
+does stays true in any pipeline: a review only when the branch has changes,
+no review or merge outside Git, a doc only when the project has a librarian.
+
+Each agent step's task carries, in this order, the task's brief, then the
+step's `instructions`, then what the step hands over and how to close it, then
+the rules of its worktree. What the earlier steps handed over stays in the
+brief, as information.
+
+The agent of a step closes it with its `output`: `kanban_mark_as_done` with an
+`output` object, or `timon task done <id> --comment-file report.md
+--output-file output.json`. Each field is checked against the step's contract:
+a required field missing, a value of the wrong type or a field the step does
+not declare refuses the closing, with the field named (for example
+`output.decision: expected one of: approve, rework`), and the agent closes
+again. `verdict`, `--merged-sha` and the comment still fill the fields your
+proofs read and a `summary` field, so a pipeline duplicated from a built-in
+closes as before. The three built-ins never check an output.
+
+Some closings have no agent behind them:
+
+- a mission that ends without closing its task (an agent on a backend without
+  Timon's tools included) cannot hand over a required field: the task is
+  blocked with the fields it lacks; with nothing required, it closes as before;
+- **Merged outside Timon?** records the commit you give, without the contract;
+- a task you close yourself on the board is your decision: the contract is
+  not checked, and a review needs a `verdict: pass` or `verdict:
+  changes_requested` line in its comment, as in a built-in pipeline.
+
+The `backend` and `model` of a step apply only when nothing else chooses: the
+task's own override, the Kanban planner's choice (per group, then per role),
+the project's role and the agent's own settings all win over them. A step's
+`fallbackBackend` stands in for a task that sets none.
+
+If a step goes missing (Timon stopped between two steps), Timon recreates it
+within six hours, as it does for the built-ins; never past a loop's last round,
+and never when the chain's first task is blocked.
 
 A pipeline belongs to the account that created it. An account that reads every
 user's Kanban tasks sees every pipeline, but only its owner or a superadmin

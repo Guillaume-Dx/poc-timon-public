@@ -755,7 +755,7 @@ usage: timon task get <id>
 ```text
 usage: timon task create --title TEXT --agent NAME [--description D] [--priority 1-5]
        [--type code|review|merge|research|doc|chore] [--project SLUG] [--base BRANCH]
-       [--pipeline full|code-self|code-group] [--group-id ID] [--plan-group NAME] [--todo ID] [--landing pr|local]
+       [--pipeline full|code-self|code-group|ID] [--group-id ID] [--plan-group NAME] [--todo ID] [--landing pr|local]
        [--backend NAME] [--model SLUG] [--permission-mode default|acceptEdits|bypassPermissions]
        [--fallback-backend NAME|none] [--fallback-model SLUG]
        [--deps id1,id2] [--scheduled ISO] [--extra-skills s1,s2] [--extra-mcp m1,m2]
@@ -765,7 +765,7 @@ usage: timon task create --title TEXT --agent NAME [--description D] [--priority
 ### timon task done id [--comment TEXT | --comment-file PATH | --comment-stdin] …
 
 ```text
-usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]
+usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT] [--output-file PATH]
 ```
 
 ### timon task mark-merged id --sha SHA [--comment TEXT]
@@ -831,16 +831,16 @@ usage: timon task pipeline update <id> [--name TEXT] [--file PATH] [--version N]
 usage: timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]
 ```
 
-### timon task pipeline get id
-
-```text
-usage: timon task pipeline get <id>
-```
-
 ### timon task pipeline delete id
 
 ```text
 usage: timon task pipeline delete <id>
+```
+
+### timon task pipeline get id
+
+```text
+usage: timon task pipeline get <id>
 ```
 
 ### timon task pipeline list|get|create|update|duplicate|delete …
