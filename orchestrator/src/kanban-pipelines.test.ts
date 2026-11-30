@@ -23,6 +23,8 @@ const {
   getKanbanPipeline, listKanbanPipelines, updateKanbanPipeline, validateUserPipeline,
 } = await import('./kanban-pipelines.js');
 const { evaluateDeps } = await import('./merge-gate.js');
+const { pipelineDefinitionSchema } = await import('./pipeline-definition.js');
+const { backendCatalog, catalogClaimsModel } = await import('./backends/catalog.js');
 type Viewer = import('./db.js').DbViewer;
 
 const alice: Viewer = { id: 'alice', isSuperadmin: false, permissions: [] };
@@ -374,4 +376,82 @@ test('closing a row with no frozen copy never reads a user pipeline\'s live row'
   assert.equal(dbApi.getTask(notStarted)?.status, 'DONE');
   const chain = dbApi.chainDefinitionOf(dbApi.getTask(notStarted)!);
   assert.deepEqual([chain.source, chain.definition.id], ['fallback', 'full']);
+});
+
+test('a user pipeline is a line: divergent or skipping forward targets are refused, built-ins still parse', () => {
+  reset();
+  const opts = { checkModels: anyModel };
+  // review: pass → merge but timeout → doc, two forward targets.
+  const divergent = [...steps(), { id: 'doc', kind: 'doc', role: 'doc' }];
+  (divergent[2] as Record<string, unknown>).on = { pass: 'doc' };
+  (divergent[1] as { on: Record<string, string> }).on.timeout = 'doc';
+  const split = refused(() => createKanbanPipeline({ id: 'split', name: 'Split', steps: divergent }, alice, opts), 'invalid',
+    /steps\.1\.on\.timeout: a timeout transition must lead to the next step "merge"/);
+  assert.deepEqual(split.issues.map((i) => i.path), [['steps', 1, 'on', 'timeout']]);
+
+  // code: pass skips the review straight to the merge.
+  const skipping = steps();
+  (skipping[0] as { on: Record<string, string> }).on = { pass: 'merge' };
+  refused(() => createKanbanPipeline({ id: 'skip', name: 'Skip', steps: skipping }, alice, opts), 'invalid',
+    /steps\.0\.on\.pass: a pass transition must lead to the next step "review"/);
+
+  // review: fail goes forward instead of looping back.
+  const failForward = [...steps(), { id: 'doc', kind: 'doc', role: 'doc' }];
+  (failForward[2] as Record<string, unknown>).on = { pass: 'doc' };
+  (failForward[1] as { on: Record<string, string> }).on = { pass: 'merge', fail: 'doc' };
+  refused(() => createKanbanPipeline({ id: 'ff', name: 'FF', steps: failForward }, alice, opts), 'invalid',
+    /steps\.1\.on\.fail: a fail transition can only go back/);
+  assert.equal(dbApi.listKanbanPipelines().length, 0);
+
+  // The same forward-skipping shape is not a schema error: built-in parsing is
+  // unchanged, the rule belongs to the user checks.
+  assert.equal(pipelineDefinitionSchema.safeParse({ id: 'skip', name: 'Skip', version: 1, builtin: true, steps: skipping }).success, true);
+  for (const id of ['full', 'code-self', 'code-group']) {
+    assert.equal(pipelineDefinitionSchema.safeParse(definitionFor(id)).success, true, id);
+    // Every built-in is a line too: duplicating one passes the user checks.
+    assert.equal(duplicateKanbanPipeline(id, {}, alice, opts).builtin, false, id);
+  }
+  // A line with a fail loop back, a timeout to the next step, and an early end passes.
+  const ok = steps();
+  (ok[1] as { on: Record<string, string> }).on.timeout = 'merge';
+  createKanbanPipeline({ id: 'ok', name: 'Ok', steps: ok }, alice, opts);
+});
+
+test('backend and model refusals name the field but never echo the value', () => {
+  const secret = 'sk-ant-api03-DUMMYCREDENTIAL0123456789';
+  const leaks = (error: InstanceType<typeof KanbanPipelineError>) =>
+    error.message.includes(secret) || JSON.stringify(error.issues).includes(secret) || String(error.stack).includes('DUMMYCREDENTIAL');
+
+  const asBackend = steps();
+  Object.assign(asBackend[1] as object, { backend: secret });
+  const asFallback = steps();
+  Object.assign(asFallback[2] as object, { fallbackBackend: secret });
+  for (const [list, path] of [[asBackend, ['steps', 1, 'backend']], [asFallback, ['steps', 2, 'fallbackBackend']]] as const) {
+    const error = refused(() => createKanbanPipeline({ id: 'leak', name: 'Leak', steps: list }, alice), 'invalid', /unknown backend/);
+    assert.deepEqual(error.issues.map((i) => i.path), [path]);
+    assert.equal(leaks(error), false, error.message);
+  }
+
+  // A value that is not one token fails the schema: same rule.
+  const spaced = steps();
+  Object.assign(spaced[1] as object, { model: `${secret} extra` });
+  const schemaError = refused(() => createKanbanPipeline({ id: 'leak', name: 'Leak', steps: spaced }, alice), 'invalid');
+  assert.deepEqual(schemaError.issues.map((i) => i.path), [['steps', 1, 'model']]);
+  assert.equal(leaks(schemaError), false, schemaError.message);
+
+  // A model a catalogued backend does not serve, when this home has one with a model list.
+  const listed = backendCatalog().find((b) => b.models.length > 0 && !catalogClaimsModel(b.id, secret));
+  if (listed) {
+    const asModel = steps();
+    Object.assign(asModel[1] as object, { backend: listed.id, model: secret });
+    const error = refused(() => createKanbanPipeline({ id: 'leak', name: 'Leak', steps: asModel }, alice), 'invalid', /model not served/);
+    assert.deepEqual(error.issues.map((i) => i.path), [['steps', 1, 'model']]);
+    assert.equal(leaks(error), false, error.message);
+  }
+  // The check itself, with no catalogue dependency.
+  const step = validateUserPipeline({ id: 'ok', name: 'Ok', version: 1, builtin: false, steps: steps() }).steps[0]!;
+  for (const issue of catalogueModelCheck({ ...step, backend: secret, fallbackBackend: secret })) {
+    assert.equal(issue.message.includes(secret), false);
+  }
+  assert.equal(dbApi.getKanbanPipeline('leak'), undefined);
 });

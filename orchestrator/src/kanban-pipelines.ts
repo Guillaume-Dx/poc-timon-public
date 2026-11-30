@@ -97,13 +97,16 @@ export const catalogueModelCheck: StepModelCheck = (step) => {
   ] as const;
   for (const pair of pairs) {
     if (!pair.backend || pair.backend === 'none' && pair.backendKey === 'fallbackBackend') continue;
+    // The messages never repeat the value: a credential pasted into the wrong
+    // field would otherwise travel back in the error, its issues and any log
+    // of them. The path names the field; the caller knows what it sent.
     if (!backendKnown(pair.backend)) {
-      issues.push({ path: [pair.backendKey], message: `unknown backend "${pair.backend}" (see timon backends)` });
+      issues.push({ path: [pair.backendKey], message: 'unknown backend (see timon backends)' });
       continue;
     }
     const entry = catalogBackend(pair.backend);
     if (pair.model && entry && entry.models.length > 0 && !catalogClaimsModel(pair.backend, pair.model)) {
-      issues.push({ path: [pair.modelKey], message: `model "${pair.model}" is not served by backend "${pair.backend}"` });
+      issues.push({ path: [pair.modelKey], message: 'model not served by this backend (see timon backends)' });
     }
   }
   return issues;
@@ -119,6 +122,41 @@ function describe(issues: KanbanPipelineIssue[]): string {
 
 function invalid(issues: KanbanPipelineIssue[]): KanbanPipelineError {
   return new KanbanPipelineError('invalid', `invalid pipeline: ${describe(issues)}`, issues);
+}
+
+/**
+ * A user pipeline is a line: its part steps run in the order they are written,
+ * and the only way off that line is a `fail` loop back to an earlier step.
+ * The slice 1 schema already refuses a forward transition that goes back; it
+ * still lets one step send `pass` and `timeout` to two different steps, or
+ * skip ahead, which is a branch. Checked here rather than in the schema, so
+ * the built-ins (and every frozen copy already stored) parse exactly as
+ * before. Job steps sit outside the line and carry no transition (schema).
+ */
+function branchIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
+  const issues: KanbanPipelineIssue[] = [];
+  const line = def.steps
+    .map((step, index) => ({ step, index }))
+    .filter(({ step }) => step.scope === 'part');
+  line.forEach(({ step, index }, position) => {
+    const next = line[position + 1]?.step.id;
+    for (const event of ['pass', 'timeout'] as const) {
+      const target = step.on[event];
+      if (target === undefined || target === next) continue;
+      // Backward targets are the schema's refusal; only a forward one that is
+      // not the next step is a branch (so `next` exists here).
+      if (line.findIndex((l) => l.step.id === target) <= position) continue;
+      issues.push({
+        path: ['steps', index, 'on', event],
+        message: `a ${event} transition must lead to the next step "${next}": a pipeline has no branches`,
+      });
+    }
+    const fail = step.on.fail;
+    if (fail !== undefined && line.findIndex((l) => l.step.id === fail) > position) {
+      issues.push({ path: ['steps', index, 'on', 'fail'], message: 'a fail transition can only go back to an earlier step' });
+    }
+  });
+  return issues;
 }
 
 /**
@@ -143,6 +181,7 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });
+  issues.push(...branchIssues(def));
   if (issues.length) throw invalid(issues);
   return def;
 }
