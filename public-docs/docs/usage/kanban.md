@@ -364,8 +364,10 @@ user's Kanban tasks sees every pipeline, but only its owner or a superadmin
 changes it. Reading pipelines needs **Read the Kanban**; creating, changing,
 duplicating and deleting one needs **Create, update and delete Kanban
 pipelines** (`kanban-pipelines:manage`), which a superadmin holds and which you
-can give through a role. An agent never writes a pipeline: inside a mission,
-every write is refused, whatever the account that started it holds.
+can give through a role. Your own `timon` CLI on the machine that runs Timon
+holds it, so `timon task pipeline create` works for you as it is. An agent
+never writes a pipeline: inside a mission, every write is refused, whatever the
+account that started it holds.
 
 A project can also land its jobs through a pull request instead of a local merge: see [Land a job through a pull request](pull-requests.md).
 
