@@ -1,0 +1,289 @@
+/**
+ * The routes of the Kanban pipelines (`kanban-pipeline-routes.ts`), behind the
+ * real authentication middleware: anonymous 401 on every route, a mission
+ * token reads but never writes (a superadmin's mission included), an account
+ * without `kanban-pipelines:manage` reads but never writes, the rights come
+ * before the body, the built-ins are read-only, someone else's pipeline is a
+ * 404, and a refused definition names the step and the field without
+ * repeating what was sent.
+ */
+import assert from 'node:assert/strict';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { mkdtempSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { after, test } from 'node:test';
+import express from 'express';
+
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-kanban-pipeline-routes-'));
+await import('../../../tests/helpers/paid-license.js');
+const { createTestAccount, grantTestPermissions } = await import('../../../tests/helpers/accounts.js');
+const { dbApi } = await import('../../db.js');
+const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('../http/auth.js');
+const { issueMissionApiToken } = await import('../../users/api-tokens.js');
+const { hashSessionToken, SESSION_COOKIE } = await import('../../users/session.js');
+const { MISSION_TOKEN_PERMISSIONS } = await import('../../users/permissions.js');
+const { registerKanbanPipelineRoutes, KANBAN_PIPELINES_MANAGE } = await import('./kanban-pipeline-routes.js');
+
+const boss = createTestAccount(dbApi, { email: 'boss@example.test', name: 'Boss', passwordHash: 'x', isSuperadmin: true });
+const editor = createTestAccount(dbApi, { email: 'editor@example.test', name: 'Editor', passwordHash: 'x' });
+const reader = createTestAccount(dbApi, { email: 'reader@example.test', name: 'Reader', passwordHash: 'x' });
+grantTestPermissions(dbApi, editor.id, ['kanban:read', 'kanban:write', KANBAN_PIPELINES_MANAGE]);
+grantTestPermissions(dbApi, reader.id, ['kanban:read', 'kanban:write']);
+
+function sessionOf(userId: string): string {
+  const raw = randomBytes(32).toString('hex');
+  dbApi.createSession({ tokenHash: hashSessionToken(raw), userId, expiresAt: Date.now() + 3_600_000 });
+  return `${SESSION_COOKIE}=${encodeURIComponent(raw)}`;
+}
+
+function missionTokenOf(userId: string): string {
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'witness.agent', 'brief', undefined, userId);
+  return issueMissionApiToken(missionId);
+}
+
+const daemonToken = ensureDaemonToken();
+const CALLERS = {
+  anonymous: {} as Record<string, string>,
+  daemon: { authorization: `Bearer ${daemonToken}` },
+  boss: { cookie: sessionOf(boss.id) },
+  editor: { cookie: sessionOf(editor.id) },
+  reader: { cookie: sessionOf(reader.id) },
+  // A superadmin's mission: the widest a mission token gets.
+  bossMission: { authorization: `Bearer ${missionTokenOf(boss.id)}` },
+  editorMission: { authorization: `Bearer ${missionTokenOf(editor.id)}` },
+};
+type Caller = keyof typeof CALLERS;
+
+const app = express();
+app.use(createDaemonAuthMiddleware({ token: daemonToken, required: false }));
+app.use(express.json());
+registerKanbanPipelineRoutes(app);
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+after(() => server.close());
+const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+type Json = Record<string, unknown> & {
+  pipeline?: Record<string, unknown>; pipelines?: Record<string, unknown>[];
+  code?: string; error?: string; permission?: unknown; issues?: { path: unknown[]; message: string; step?: string }[];
+};
+
+async function call(method: string, path: string, as: Caller, body?: unknown): Promise<{ status: number; json: Json; text: string }> {
+  const headers: Record<string, string> = { ...CALLERS[as] };
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  const r = await fetch(`${base}${path}`, { method, headers, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) });
+  const text = await r.text();
+  let json: Json = {};
+  try { json = JSON.parse(text) as Json; } catch { /* a non-JSON answer keeps an empty body */ }
+  return { status: r.status, json, text };
+}
+
+/** code → review (2 rounds) → merge, no doc. */
+function steps(): unknown[] {
+  return [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } },
+    {
+      id: 'review', kind: 'review', role: 'review', maxIterations: 2,
+      output: { verdict: { type: 'enum', values: ['pass', 'changes_requested'] } },
+      proof: [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }],
+      on: { pass: 'merge', fail: 'code' },
+    },
+    {
+      id: 'merge', kind: 'merge', role: 'merge', terminal: true,
+      output: { merged_sha: { type: 'git_sha' } }, proof: [{ id: 'merged_sha', field: 'merged_sha' }],
+    },
+  ];
+}
+
+/** A user pipeline the editor owns, created straight through the route. */
+async function seed(name = `Flow ${randomUUID().slice(0, 8)}`): Promise<string> {
+  const r = await call('POST', '/api/kanban/pipelines', 'editor', { name, steps: steps() });
+  assert.equal(r.status, 201, r.text);
+  return String(r.json.pipeline?.id);
+}
+
+const stored = (id: string) => dbApi.getKanbanPipeline(id);
+
+/** Every route, with a body that would succeed for the editor. */
+function routes(id: string) {
+  return [
+    { name: 'list', method: 'GET', path: '/api/kanban/pipelines', body: undefined, write: false },
+    { name: 'get', method: 'GET', path: `/api/kanban/pipelines/${id}`, body: undefined, write: false },
+    { name: 'create', method: 'POST', path: '/api/kanban/pipelines', body: { name: 'Refused flow', steps: steps() }, write: true },
+    { name: 'update', method: 'PATCH', path: `/api/kanban/pipelines/${id}`, body: { name: 'Renamed' }, write: true },
+    { name: 'duplicate', method: 'POST', path: `/api/kanban/pipelines/${id}/duplicate`, body: { name: 'Copied' }, write: true },
+    { name: 'delete', method: 'DELETE', path: `/api/kanban/pipelines/${id}`, body: undefined, write: true },
+  ] as const;
+}
+
+const ROUTE_NAMES = routes('x').map((r) => r.name);
+
+for (const name of ROUTE_NAMES) {
+  test(`${name}: an anonymous request is refused with 401, nothing written`, async () => {
+    const id = await seed();
+    const before = { row: stored(id), count: dbApi.listKanbanPipelines().length };
+    const route = routes(id).find((r) => r.name === name)!;
+    const r = await call(route.method, route.path, 'anonymous', route.body);
+    assert.equal(r.status, 401);
+    assert.equal(r.text.includes('steps'), false, 'nothing of the pipeline answers an anonymous caller');
+    assert.deepEqual({ row: stored(id), count: dbApi.listKanbanPipelines().length }, before);
+  });
+}
+
+for (const name of ROUTE_NAMES.filter((n) => routes('x').find((r) => r.name === n)!.write)) {
+  test(`${name}: a mission token cannot write, not even a superadmin's mission`, async () => {
+    const id = await seed();
+    const before = { row: stored(id), count: dbApi.listKanbanPipelines().length };
+    const route = routes(id).find((r) => r.name === name)!;
+    for (const as of ['bossMission', 'editorMission'] as const) {
+      const r = await call(route.method, route.path, as, route.body);
+      assert.equal(r.status, 403, `${as}: ${r.text}`);
+      assert.equal(r.json.permission, KANBAN_PIPELINES_MANAGE);
+    }
+    assert.deepEqual({ row: stored(id), count: dbApi.listKanbanPipelines().length }, before);
+  });
+
+  test(`${name}: an account without ${KANBAN_PIPELINES_MANAGE} cannot write, and learns nothing of the body`, async () => {
+    const id = await seed();
+    const before = { row: stored(id), count: dbApi.listKanbanPipelines().length };
+    const route = routes(id).find((r) => r.name === name)!;
+    const r = await call(route.method, route.path, 'reader', route.body);
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.permission, KANBAN_PIPELINES_MANAGE);
+    if (route.body !== undefined) {
+      // The rights come before the shape: a stray field is still a 403.
+      const stray = await call(route.method, route.path, 'reader', { ...route.body, escalate: true });
+      assert.equal(stray.status, 403);
+    }
+    assert.deepEqual({ row: stored(id), count: dbApi.listKanbanPipelines().length }, before);
+  });
+}
+
+test('the permission is outside the mission token cap', () => {
+  assert.equal((MISSION_TOKEN_PERMISSIONS as readonly string[]).includes(KANBAN_PIPELINES_MANAGE), false);
+});
+
+test('a mission token and a reader read the built-ins and what their account owns', async () => {
+  const id = await seed();
+  for (const as of ['bossMission', 'editorMission', 'reader', 'daemon'] as const) {
+    const list = await call('GET', '/api/kanban/pipelines', as);
+    assert.equal(list.status, 200, `${as}: ${list.text}`);
+    assert.deepEqual(list.json.pipelines!.slice(0, 3).map((p) => p.id), ['full', 'code-self', 'code-group']);
+    assert.equal(list.json.pipelines![0]!.builtin, true);
+    const one = await call('GET', '/api/kanban/pipelines/full', as);
+    assert.equal(one.status, 200);
+    assert.equal(one.json.pipeline?.id, 'full');
+  }
+  // The editor's mission reads the editor's pipeline; the reader does not see it.
+  assert.equal((await call('GET', `/api/kanban/pipelines/${id}`, 'editorMission')).status, 200);
+  const hidden = await call('GET', `/api/kanban/pipelines/${id}`, 'reader');
+  assert.equal(hidden.status, 404);
+  assert.equal(hidden.json.code, 'kanban_pipeline_not_found');
+  const readerList = await call('GET', '/api/kanban/pipelines', 'reader');
+  assert.equal(readerList.json.pipelines!.some((p) => p.id === id), false);
+});
+
+test('an account holding the permission creates, updates, duplicates and deletes its pipeline', async () => {
+  const created = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Review twice', steps: steps() });
+  assert.equal(created.status, 201, created.text);
+  const id = String(created.json.pipeline?.id);
+  assert.equal(id, 'review-twice');
+  assert.equal(created.json.pipeline?.version, 1);
+  assert.equal(created.json.pipeline?.builtin, false);
+  assert.equal(created.json.pipeline?.owner_user_id, editor.id);
+
+  const renamed = await call('PATCH', `/api/kanban/pipelines/${id}`, 'editor', { name: 'Review twice, renamed', version: 1 });
+  assert.equal(renamed.status, 200, renamed.text);
+  assert.equal(renamed.json.pipeline?.version, 2);
+  assert.equal(renamed.json.pipeline?.name, 'Review twice, renamed');
+  const stale = await call('PATCH', `/api/kanban/pipelines/${id}`, 'editor', { name: 'Late', version: 1 });
+  assert.equal(stale.status, 409);
+  assert.equal(stale.json.code, 'kanban_pipeline_conflict');
+
+  const copy = await call('POST', `/api/kanban/pipelines/${id}/duplicate`, 'editor', { id: 'review-copy' });
+  assert.equal(copy.status, 201, copy.text);
+  assert.equal(copy.json.pipeline?.id, 'review-copy');
+  assert.equal(copy.json.pipeline?.version, 1);
+
+  const gone = await call('DELETE', `/api/kanban/pipelines/${id}`, 'editor');
+  assert.equal(gone.status, 200);
+  assert.equal(stored(id), undefined);
+  assert.equal((await call('GET', `/api/kanban/pipelines/${id}`, 'editor')).status, 404);
+});
+
+test('the daemon token is the operator: it writes', async () => {
+  const created = await call('POST', '/api/kanban/pipelines', 'daemon', { name: 'Operator flow', steps: steps() });
+  assert.equal(created.status, 201, created.text);
+  assert.equal((await call('DELETE', `/api/kanban/pipelines/${String(created.json.pipeline?.id)}`, 'daemon')).status, 200);
+});
+
+test('a built-in is read-only: duplicate it to start from it', async () => {
+  for (const [method, path, body] of [
+    ['PATCH', '/api/kanban/pipelines/full', { name: 'Mine' }],
+    ['DELETE', '/api/kanban/pipelines/code-self', undefined],
+  ] as const) {
+    const r = await call(method, path, 'boss', body);
+    assert.equal(r.status, 403, r.text);
+    assert.equal(r.json.code, 'kanban_pipeline_read_only');
+  }
+  const copy = await call('POST', '/api/kanban/pipelines/full/duplicate', 'editor', {});
+  assert.equal(copy.status, 201, copy.text);
+  assert.equal(copy.json.pipeline?.id, 'full-copy');
+  assert.equal(copy.json.pipeline?.builtin, false);
+  const claimed = await call('POST', '/api/kanban/pipelines', 'editor', { id: 'full', name: 'Fake', steps: steps() });
+  assert.equal(claimed.status, 400);
+  assert.equal(claimed.json.code, 'kanban_pipeline_invalid');
+});
+
+test('someone else\'s pipeline answers 404 to a writer, and stays as it was', async () => {
+  const id = await seed();
+  grantTestPermissions(dbApi, reader.id, ['kanban:read', 'kanban:write', KANBAN_PIPELINES_MANAGE]);
+  try {
+    const before = stored(id);
+    for (const [method, path, body] of [
+      ['PATCH', `/api/kanban/pipelines/${id}`, { name: 'Taken' }],
+      ['POST', `/api/kanban/pipelines/${id}/duplicate`, {}],
+      ['DELETE', `/api/kanban/pipelines/${id}`, undefined],
+    ] as const) {
+      assert.equal((await call(method, path, 'reader', body)).status, 404);
+    }
+    assert.deepEqual(stored(id), before);
+  } finally {
+    grantTestPermissions(dbApi, reader.id, ['kanban:read', 'kanban:write']);
+  }
+});
+
+test('a refused body names the faulty step and field', async () => {
+  const stray = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Stray', steps: steps(), owner: 'someone' });
+  assert.equal(stray.status, 400);
+  assert.equal(stray.json.code, 'kanban_pipeline_invalid');
+  assert.match(String(stray.json.error), /owner/);
+
+  const bad = steps() as Record<string, unknown>[];
+  bad[1] = { ...bad[1], maxIterations: 99 };
+  const r = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Too many rounds', steps: bad });
+  assert.equal(r.status, 400, r.text);
+  const issue = r.json.issues!.find((i) => i.path.join('.') === 'steps.1.maxIterations');
+  assert.ok(issue, r.text);
+  assert.equal(issue.step, 'review');
+  assert.match(String(r.json.error), /step "review" \(steps\.1\.maxIterations\)/);
+  assert.equal(dbApi.listKanbanPipelines().some((p) => p.name === 'Too many rounds'), false);
+
+  const patch = await call('PATCH', `/api/kanban/pipelines/${await seed()}`, 'editor', { steps: bad });
+  assert.equal(patch.status, 400);
+  assert.equal(patch.json.issues!.some((i) => i.step === 'review'), true);
+});
+
+test('a refusal never repeats a value pasted into a model field', async () => {
+  const secret = 'sk-live-0123456789abcdefSECRET';
+  const leaky = steps() as Record<string, unknown>[];
+  leaky[0] = { ...leaky[0], backend: secret, model: secret };
+  const r = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Leaky', steps: leaky });
+  assert.equal(r.status, 400, r.text);
+  assert.equal(r.text.includes(secret), false, r.text);
+  assert.equal(r.json.issues!.some((i) => i.step === 'code' && i.path.join('.') === 'steps.0.backend'), true, r.text);
+});
