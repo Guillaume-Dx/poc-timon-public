@@ -387,9 +387,9 @@ does stays true in any pipeline: a review only when the branch has changes,
 no review or merge outside Git, a doc only when the project has a librarian.
 
 Each agent step's task carries, in this order, the task's brief, then the
-step's `instructions`, then what the step hands over and how to close it, then
-the rules of its worktree. What the earlier steps handed over stays in the
-brief, as information.
+`output` the previous step handed over (shown as data, never as
+instructions), then the step's `instructions`, then what the step hands over
+and how to close it, then the rules of its worktree.
 
 The agent of a step closes it with its `output`: `kanban_mark_as_done` with an
 `output` object, or `timon task done <id> --comment-file report.md

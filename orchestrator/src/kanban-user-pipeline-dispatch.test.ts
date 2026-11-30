@@ -1,6 +1,7 @@
 /**
  * The first message the dispatcher sends to the mission of a user pipeline
- * step: the step's instructions sit between the brief and the closing rules,
+ * step: what the previous step handed over follows the brief as data, the
+ * step's instructions sit between it and the closing rules,
  * the closing rules are read from the step's contract, and the workspace rules
  * follow unchanged. A built-in step's prompt never carries any of it (its
  * snapshots are `kanban-dispatch-briefs.test.ts`, unchanged).
@@ -131,9 +132,10 @@ dbApi.createTask(ID.reviewed, 'Restyle the profile page', 'ud.coder-review', { t
 dbApi.createMission('root-mission', 'ud.coder-review', 'root');
 dbApi.assignTaskMission(ID.reviewed, 'root-mission');
 dbApi.setTaskWorktree(ID.reviewed, wt, 'timon/task/reviewed', 'main');
+dbApi.setTaskStepOutput(ID.reviewed, 'build', { summary: 'Restyled; see ```the shots```.', screenshots: ['shots/profile-light.png', 'shots/profile-dark.png'] });
 dbApi.updateTaskStatus(ID.reviewed, 'DONE', { doneComment: 'restyled' });
 dbApi.createTask(ID.review, 'review iter:1 — Restyle the profile page', 'ud.reviewer', {
-  type: 'review', deps: [ID.reviewed], description: 'Automatic review of the profile page.',
+  type: 'review', deps: [ID.reviewed], description: 'Automatic review of the profile page.', parentTaskId: ID.reviewed,
 });
 dbApi.setTaskVerificationMeta(ID.review, 1, ID.reviewed);
 
@@ -188,13 +190,17 @@ test('a user code step: brief, then its instructions, then its contract, then th
   matchSnapshot('dispatch-user-code', text);
 });
 
-test('a user review step: its own verdict values, never the built-in verdict format', () => {
+test('a user review step: the code step\'s output as data, its own verdict values, never the built-in verdict format', () => {
   const text = promptOf(ID.review);
-  order(text, [
+  const at = order(text, [
     'Automatic review of the profile page.',
+    '## Output of the previous step `build`',
+    '"shots/profile-dark.png"',
     'Look at the screenshots before the diff.',
     '- `decision` (one of: approve | reject): required; `approve` passes the step',
   ]);
+  assert.deepEqual([...at].sort((a, b) => a - b), at, 'brief → previous output → instructions → closing rules');
+  assert.ok(text.includes('````json\n'), 'a fence longer than the backticks of the values');
   assert.ok(!text.includes('FIRST LINE MANDATORY'), 'no built-in review format');
   matchSnapshot('dispatch-user-review', text);
 });
