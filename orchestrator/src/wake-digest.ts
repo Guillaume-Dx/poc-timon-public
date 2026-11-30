@@ -22,6 +22,7 @@
 import { parseReviewVerdict } from './review-verdict.js';
 import { definitionFor } from './pipeline-modes.js';
 import { nextStep } from './pipeline-evaluator.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { composePrompt, type PromptPart, type PromptSegment, type ReturnCard } from './prompt-presentation.js';
 
 /** What the digest needs from an inbox message. A deliberate subset of
@@ -387,8 +388,16 @@ export function presentInboxDigest(messages: DigestMessage[], options: DigestOpt
  *
  * @param followUpExists a follow-up task (non-doc) depending on this one
  *   already exists — so the chain has already resumed without the pilot.
+ * @param chainDefinition the definition the returned task's code chain
+ *   follows (its root's frozen copy), resolved by the caller, which has the
+ *   database. Absent for a return outside a code chain or one the caller
+ *   could not resolve: the return's own `pipeline` stands in, as before.
  */
-export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boolean {
+export function isUrgentReturn(
+  p: ReturnPayload,
+  followUpExists: boolean,
+  chainDefinition?: PipelineDefinition,
+): boolean {
   // Mission without a task = free sub-mission (`timon spawn`): the pilot is explicitly
   // waiting for its result, nobody else will chain it.
   if (!p.task_id) return true;
@@ -409,9 +418,11 @@ export function isUrgentReturn(p: ReturnPayload, followUpExists: boolean): boole
       // the merge task is created automatically.
       if (parseReviewVerdict(p.done_comment ?? null).verdict !== 'pass') return true;
       // The chain goes on when the evaluator spawns a step after a passing
-      // review. Read from the return's own `pipeline` (null on a review, so
-      // `full`): this module has no database to reach the chain root.
-      const next = nextStep(definitionFor(p.pipeline), { taskType: 'review', outcome: 'pass', iteration: 1 });
+      // review, read from the chain's definition so the digest agrees with
+      // the verification loop. Without one (a standalone or historical
+      // return), from the return's own `pipeline` (null on a review, so `full`).
+      const definition = chainDefinition ?? definitionFor(p.pipeline);
+      const next = nextStep(definition, { taskType: 'review', outcome: 'pass', iteration: 1 });
       return !(followUpExists || next.kind !== 'ended');
     }
     case 'code':
