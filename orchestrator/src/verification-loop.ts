@@ -50,7 +50,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { dbApi, type TaskRow } from './db.js';
-import { definitionFor, DEFAULT_PIPELINE } from './pipeline-modes.js';
+import { builtinDefinitionFor, definitionFor, DEFAULT_PIPELINE } from './pipeline-modes.js';
 import type { ChainDefinition } from './pipeline-chain.js';
 import type { PipelineDefinition } from './pipeline-definition.js';
 import { maxIterationsOf, nextStep, spawnsNext, stepOutcome } from './pipeline-evaluator.js';
@@ -83,7 +83,7 @@ function chainOf(task: TaskRow, chain?: ChainDefinition): ChainDefinition {
  * whose root's `pipeline` changed since behaves exactly as before.
  */
 function definitionOf(chain: ChainDefinition, legacy: string | null): PipelineDefinition {
-  return chain.source === 'frozen' ? chain.definition : definitionFor(legacy);
+  return chain.source === 'frozen' ? chain.definition : builtinDefinitionFor(legacy);
 }
 
 /**
@@ -95,7 +95,7 @@ function definitionOf(chain: ChainDefinition, legacy: string | null): PipelineDe
  */
 function iterationPipeline(root: TaskRow, chain: ChainDefinition): string | null {
   if (chain.source !== 'frozen') return root.pipeline;
-  return definitionFor(root.pipeline).id === chain.definition.id ? root.pipeline : chain.definition.id;
+  return builtinDefinitionFor(root.pipeline).id === chain.definition.id ? root.pipeline : chain.definition.id;
 }
 
 /** The chain of a task the catch-up rules may repair: only a built-in

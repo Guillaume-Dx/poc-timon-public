@@ -136,7 +136,10 @@ test('definitionFor reads a user pipeline through the registered resolver, built
   });
   try {
     assert.equal(definitionFor('mine').id, 'mine');
-    assert.equal(isSelfMergePipeline('mine'), true);
+    // The legacy predicates read the built-ins only: a user id is held like
+    // `full`, its chain judged from its frozen copy.
+    assert.equal(isSelfMergePipeline('mine'), false);
+    assert.equal(isCodeOnlyPipeline('mine'), false);
     // A built-in id never reaches the storage, so no row can shadow it.
     assert.equal(definitionFor('full').builtin, true);
     assert.equal(asked.includes('full'), false);

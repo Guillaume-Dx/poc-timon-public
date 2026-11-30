@@ -142,10 +142,13 @@ export function setUserPipelineResolver(resolver: UserPipelineResolver | null): 
 }
 
 /** The built-in definition of a `tasks.pipeline` value, never a stored one:
- *  any other value, a user pipeline id included, falls back to `full`. For a
- *  reader that must not follow a user pipeline's live row, which its owner
- *  can edit or delete while a chain runs (the dependency gate, until it reads
- *  the root's frozen copy). */
+ *  any other value, a user pipeline id included, falls back to `full`. Every
+ *  gate that decides from a row rather than from a chain's frozen copy reads
+ *  this one (the dependency gate, the code-only and self-merge predicates, the
+ *  fallbacks of `chainDefinitionOf`): a user pipeline's live row can be edited
+ *  or deleted while its chain runs, and a gate must not move with it. Only the
+ *  root's first start reads the stored definition, to freeze it (`db.ts`); the
+ *  gates that resolve the chain then follow that copy. */
 export function builtinDefinitionFor(pipeline: unknown): PipelineDefinition {
   return BUILTIN_DEFINITIONS[isBuiltinPipelineId(pipeline) ? pipeline : DEFAULT_PIPELINE];
 }
@@ -155,7 +158,8 @@ export function builtinDefinitionFor(pipeline: unknown): PipelineDefinition {
  *  another case, an inherited prototype key, a user pipeline deleted since)
  *  fall back to `full`: a guard is only disabled on an explicitly recognised
  *  value. Only old rows reach that fallback; creating a task with an unknown
- *  id is refused at the API. */
+ *  id is refused at the API. It reads the LIVE row: only the freezing of a
+ *  root's copy may use it, never a gate (`builtinDefinitionFor`). */
 export function definitionFor(pipeline: unknown): PipelineDefinition {
   if (isBuiltinPipelineId(pipeline)) return BUILTIN_DEFINITIONS[pipeline];
   if (typeof pipeline === 'string' && userPipelineResolver) {
@@ -174,15 +178,16 @@ export function hasDaemonStep(def: PipelineDefinition, kind: ImplementedStepKind
 }
 
 /** "Code-only" pipelines: no auto review, no auto doc. Any other value —
- *  including null, 'full' and any typo — falls back to the full pipeline. */
+ *  including null, 'full', any typo and a user pipeline id — falls back to
+ *  the full pipeline: a user chain is judged from its frozen copy. */
 export function isCodeOnlyPipeline(pipeline: string | null | undefined): boolean {
-  return !hasDaemonStep(definitionFor(pipeline), 'review');
+  return !hasDaemonStep(builtinDefinitionFor(pipeline), 'review');
 }
 
 /** The coder integrates their own branch: the `merged_commit_sha` guard applies
  *  to the `code` task itself (otherwise nothing detects a never-merged branch —
  *  see incident 2026-05-25). */
 export function isSelfMergePipeline(pipeline: string | null | undefined): boolean {
-  const code = definitionFor(pipeline).steps.find((s) => s.kind === 'code' && s.scope === 'part');
+  const code = builtinDefinitionFor(pipeline).steps.find((s) => s.kind === 'code' && s.scope === 'part');
   return code?.proof.some((p) => p.id === 'merged_sha') ?? false;
 }

@@ -313,3 +313,65 @@ test('the dependency gate keeps its built-in lookup: editing or deleting a user 
   assert.equal(gate('full').ok, false);
   assert.deepEqual(gate('full', review, merge), { ok: true });
 });
+
+/** code (self-merge, merged_sha proof) as the only step. */
+function selfMergeSteps(): unknown[] {
+  return [{
+    id: 'code', kind: 'code', role: 'code', terminal: true,
+    output: { merged_sha: { type: 'git_sha' } }, proof: [{ id: 'merged_sha', field: 'merged_sha' }],
+  }];
+}
+
+/** A root code task naming `pipeline`, started (so its copy is frozen) unless told otherwise. */
+function rootTask(pipeline: string, started = true): string {
+  const id = randomUUID();
+  dbApi.createTask(id, 'root', 'tester', { type: 'code', pipeline });
+  if (started) {
+    const missionId = randomUUID();
+    dbApi.createMission(missionId, 'tester', 'kanban pipelines');
+    dbApi.assignTaskMission(id, missionId);
+  }
+  return id;
+}
+
+test('closing a root follows its frozen copy: editing or deleting the pipeline never moves the sha guard', () => {
+  reset();
+  // A self-merging user pipeline: its started roots need their own merge sha.
+  createKanbanPipeline({ id: 'self', name: 'Self', steps: selfMergeSteps() }, alice, { checkModels: anyModel });
+  const editedAway = rootTask('self');
+  const deletedAway = rootTask('self');
+  // A pipeline that lands through a merge step: its started roots close without one.
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+  const editedInto = rootTask('flow');
+
+  // Edited after the roots started: self stops asking for the sha, flow starts.
+  updateKanbanPipeline('self', { steps: steps() }, alice, { checkModels: anyModel });
+  updateKanbanPipeline('flow', { steps: selfMergeSteps() }, alice, { checkModels: anyModel });
+
+  dbApi.updateTaskStatus(editedAway, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(editedAway)?.status, 'BLOCKED', 'the frozen self-merge still needs the sha');
+  dbApi.updateTaskStatus(editedInto, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(editedInto)?.status, 'DONE', 'the frozen flow lands through its merge step');
+
+  deleteKanbanPipeline('self', alice);
+  dbApi.updateTaskStatus(deletedAway, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(deletedAway)?.status, 'BLOCKED', 'deleting the pipeline does not drop the guard');
+  const sha = 'a'.repeat(40);
+  dbApi.updateTaskStatus(deletedAway, 'DONE', { doneComment: `merged ${sha}` });
+  assert.equal(dbApi.getTask(deletedAway)?.status, 'DONE');
+  assert.equal(dbApi.getTask(deletedAway)?.merged_commit_sha, sha);
+});
+
+test('closing a row with no frozen copy never reads a user pipeline\'s live row', () => {
+  reset();
+  createKanbanPipeline({ id: 'self', name: 'Self', steps: selfMergeSteps() }, alice, { checkModels: anyModel });
+  // Not started: no copy. The legacy guard reads the built-ins only, so a
+  // user id is held like `full` (no own sha), whatever its row says now.
+  assert.equal(isSelfMergePipeline('self'), false);
+  const notStarted = rootTask('self', false);
+  assert.equal(dbApi.getChainPipeline(notStarted), undefined);
+  dbApi.updateTaskStatus(notStarted, 'DONE', { doneComment: 'done' });
+  assert.equal(dbApi.getTask(notStarted)?.status, 'DONE');
+  const chain = dbApi.chainDefinitionOf(dbApi.getTask(notStarted)!);
+  assert.deepEqual([chain.source, chain.definition.id], ['fallback', 'full']);
+});
