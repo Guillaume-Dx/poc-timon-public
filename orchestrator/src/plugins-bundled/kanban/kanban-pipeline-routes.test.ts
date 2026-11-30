@@ -274,7 +274,9 @@ test('a refused body names the faulty step and field', async () => {
   const stray = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Stray', steps: steps(), owner: 'someone' });
   assert.equal(stray.status, 400);
   assert.equal(stray.json.code, 'kanban_pipeline_invalid');
-  assert.match(String(stray.json.error), /owner/);
+  // A key the schema does not declare is counted, not repeated.
+  assert.match(String(stray.json.error), /unknown field: one other/);
+  assert.equal(stray.text.includes('someone'), false);
 
   const bad = steps() as Record<string, unknown>[];
   bad[1] = { ...bad[1], maxIterations: 99 };
@@ -328,8 +330,39 @@ test('a refusal never repeats a refused value or an unusual key, and still names
     assert.ok(issue, `${c.label}: no issue at ${c.path}: ${r.text}`);
     assert.equal(issue.step, c.step, `${c.label}: ${r.text}`);
   }
-  // An unknown field that reads as a field name is still named.
-  const named = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Named', steps: steps(), owner: keyLike });
-  assert.match(String(named.json.error), /unknown field: owner/);
+  // A field the pipeline answers with, sent back unchanged, is still named.
+  const named = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Named', steps: steps(), owner_user_id: keyLike });
+  assert.match(String(named.json.error), /unknown field: owner_user_id/);
   assert.equal(named.text.includes(keyLike), false);
+});
+
+test('a short key the caller chose never travels back, even when it reads as a field name', async () => {
+  // Short enough, and with the characters, of a real field name: only the
+  // schema's own field names are repeated, never a key the caller made up.
+  const short = 'sk_zq7x9k';
+  const cases: { label: string; body: Record<string, unknown>; path: string; step?: string }[] = [
+    { label: 'unknown top-level field', path: '', body: { name: 'Short', steps: steps(), [short]: 1 } },
+    { label: 'unknown step field', path: 'steps.0', step: 'code',
+      body: { name: 'Short', steps: steps().map((s, i) => (i === 0 ? { ...(s as object), [short]: 1 } : s)) } },
+    { label: 'output key with a bad type', path: 'steps.2.output', step: 'merge',
+      body: { name: 'Short', steps: steps().map((s, i) => (i === 2
+        ? { ...(s as object), output: { merged_sha: { type: 'git_sha' }, [short]: { type: 'nope' } } } : s)) } },
+  ];
+  for (const c of cases) {
+    const r = await call('POST', '/api/kanban/pipelines', 'editor', c.body);
+    assert.equal(r.status, 400, `${c.label}: ${r.text}`);
+    assert.equal(r.text.includes(short), false, `${c.label} leaked: ${r.text}`);
+    const issue = r.json.issues!.find((i) => i.path.join('.').startsWith(c.path));
+    assert.ok(issue, `${c.label}: no issue at ${c.path}: ${r.text}`);
+    assert.equal(issue.step, c.step, `${c.label}: ${r.text}`);
+  }
+  // A refused step id is located by its index, never repeated as the step.
+  const dup = steps() as Record<string, unknown>[];
+  dup[2] = { ...dup[2], id: 'review' };
+  const r = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Dup', steps: dup });
+  assert.equal(r.status, 400, r.text);
+  const idIssue = r.json.issues!.find((i) => i.path.join('.') === 'steps.2.id');
+  assert.ok(idIssue, r.text);
+  assert.equal(idIssue.step, undefined, r.text);
+  assert.doesNotMatch(idIssue.message, /review/);
 });

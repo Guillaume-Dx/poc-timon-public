@@ -143,7 +143,7 @@ export const pipelineDefinitionSchema = z.strictObject({
   // Position of each step id (first occurrence), to check the transitions' order.
   const indexOf = new Map<string, number>();
   def.steps.forEach((step, i) => {
-    if (indexOf.has(step.id)) ctx.addIssue({ code: 'custom', path: ['steps', i, 'id'], message: `duplicate step id "${step.id}"` });
+    if (indexOf.has(step.id)) ctx.addIssue({ code: 'custom', path: ['steps', i, 'id'], message: 'duplicate step id: an earlier step already has it' });
     else indexOf.set(step.id, i);
   });
 
@@ -181,7 +181,7 @@ export const pipelineDefinitionSchema = z.strictObject({
       if (field.type !== PROOF_FIELD_TYPE[proof.id]) {
         ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: `proof ${proof.id} needs a ${PROOF_FIELD_TYPE[proof.id]} field` });
       } else if (proof.id === 'review_verdict' && field.type === 'enum' && !field.values.includes(proof.equals)) {
-        ctx.addIssue({ code: 'custom', path: at('proof', p, 'equals'), message: `not a value of the enum field ${proof.field}` });
+        ctx.addIssue({ code: 'custom', path: at('proof', p, 'equals'), message: 'not a value of the enum output field this proof names' });
       }
     });
     if (step.scope === 'job' && step.createdBy !== 'pilot') {

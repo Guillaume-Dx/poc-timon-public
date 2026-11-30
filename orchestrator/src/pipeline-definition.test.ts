@@ -68,7 +68,7 @@ test('a proof on a field of the wrong type, or an impossible value, is refused',
 
   const wrongValue = fullCopy();
   wrongValue.steps[1]!.proof = [{ id: 'review_verdict', field: 'verdict', equals: 'approved' }];
-  assert.match(refusal(wrongValue), /steps\.1\.proof\.0\.equals: not a value of the enum field verdict/);
+  assert.match(refusal(wrongValue), /steps\.1\.proof\.0\.equals: not a value of the enum output field this proof names/);
   assert.doesNotMatch(refusal(wrongValue), /approved/, 'the refused value is never repeated');
 });
 
@@ -113,7 +113,7 @@ test('more than the maximum number of steps is refused', () => {
 test('duplicate step ids, no terminal step or two of them are refused', () => {
   const dup = fullCopy();
   dup.steps[3]!.id = 'merge';
-  assert.match(refusal(dup), /duplicate step id "merge"/);
+  assert.match(refusal(dup), /steps\.\d+\.id: duplicate step id: an earlier step already has it/);
 
   const none = fullCopy();
   none.steps[2]!.terminal = false;

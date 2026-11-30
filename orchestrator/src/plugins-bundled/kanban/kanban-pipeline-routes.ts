@@ -20,9 +20,10 @@
  *
  * The body is checked after the rights, so a refused caller learns nothing of
  * its shape. A refused definition answers 400 with every issue, each naming
- * its field by path and, for a step, the step's id; no message repeats a
- * value the caller sent beyond an id or a name, so a credential pasted into
- * the wrong field never travels back.
+ * its field by path and, for a step, the step's id (its index alone when the
+ * id is what is refused); no message repeats a value or a key the caller
+ * chose beyond an accepted id or a name, so a credential pasted into the
+ * wrong field, an output key or an unknown property never travels back.
  */
 import type { Request, Response, Router } from 'express';
 import { apiError } from '../../api-error.js';
@@ -76,7 +77,9 @@ function stepIdAt(steps: unknown, index: unknown): string | undefined {
 
 function located(issues: KanbanPipelineIssue[], steps: unknown): RouteIssue[] {
   return issues.map((issue) => {
-    const step = issue.path[0] === 'steps' ? stepIdAt(steps, issue.path[1]) : undefined;
+    // When the id itself is what is refused (a duplicate, a reserved one),
+    // the path's index locates the step: the id is not repeated.
+    const step = issue.path[0] === 'steps' && issue.path[2] !== 'id' ? stepIdAt(steps, issue.path[1]) : undefined;
     return step ? { ...issue, step } : issue;
   });
 }
