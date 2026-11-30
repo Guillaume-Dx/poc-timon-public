@@ -8,9 +8,9 @@
  * Timon tools), so this slice reads those fields with one parser per step
  * kind and never refuses a closing: strict validation is for user pipelines.
  *
- * Pure: no SQLite, no I/O; only the review verdict parser, itself pure.
+ * Pure: no SQLite, no I/O; only the review comment parsers, themselves pure.
  */
-import { parseReviewVerdict } from './review-verdict.js';
+import { parsePlainSuggestedFixes, parseReviewJsonDetails, parseReviewVerdict } from './review-verdict.js';
 import type { ImplementedStepKind } from './pipeline-definition.js';
 
 /** The task fields a built-in contract is read from. */
@@ -38,26 +38,16 @@ function text(value: string | null): string | null {
   return trimmed ? trimmed : null;
 }
 
-/** The optional JSON details of a review (`findings`, `suggested_fixes`),
- *  read only when the JSON block parses as it is: they inform, they never
- *  decide, so no repair is attempted here. */
-function reviewDetails(comment: string): Pick<ReviewOutput, 'findings' | 'suggested_fixes'> {
-  const start = comment.indexOf('{');
-  const end = comment.lastIndexOf('}');
-  if (start < 0 || end <= start) return { findings: null, suggested_fixes: null };
-  try {
-    const json: unknown = JSON.parse(comment.slice(start, end + 1));
-    if (!json || typeof json !== 'object') return { findings: null, suggested_fixes: null };
-    const { findings, suggested_fixes: fixes } = json as { findings?: unknown; suggested_fixes?: unknown };
-    return {
-      findings: Array.isArray(findings)
-        ? findings.map((f) => (typeof f === 'string' ? f : JSON.stringify(f)))
-        : null,
-      suggested_fixes: typeof fixes === 'string' && fixes.trim() ? fixes.trim() : null,
-    };
-  } catch {
-    return { findings: null, suggested_fixes: null };
-  }
+/** The details of a review, read as the coder's feedback is read today:
+ *  the JSON block (repaired when truncated), then the plain-text
+ *  `suggested_fixes:` paragraph, then, for changes requested with nothing
+ *  structured, the whole comment, so a negative verdict always hands over
+ *  something to act on. They inform, they never decide. */
+function reviewDetails(comment: string, verdict: ReviewOutput['verdict']): Pick<ReviewOutput, 'findings' | 'suggested_fixes'> {
+  const json = parseReviewJsonDetails(comment);
+  const findings = json.findings && json.findings.length > 0 ? json.findings : null;
+  const fallback = verdict === 'changes_requested' && findings === null ? text(comment) : null;
+  return { findings, suggested_fixes: json.suggested_fixes ?? parsePlainSuggestedFixes(comment) ?? fallback };
 }
 
 export function readCodeOutput(task: ContractSource): ContractReading<CodeOutput> {
@@ -67,7 +57,7 @@ export function readCodeOutput(task: ContractSource): ContractReading<CodeOutput
 export function readReviewOutput(task: ContractSource): ContractReading<ReviewOutput> {
   const { verdict } = parseReviewVerdict(task.done_comment);
   if (verdict === 'unknown') return { ok: false, reason: 'unreadable_verdict' };
-  return { ok: true, output: { verdict, ...reviewDetails(task.done_comment ?? '') } };
+  return { ok: true, output: { verdict, ...reviewDetails(task.done_comment ?? '', verdict) } };
 }
 
 export function readMergeOutput(task: ContractSource): ContractReading<MergeOutput> {

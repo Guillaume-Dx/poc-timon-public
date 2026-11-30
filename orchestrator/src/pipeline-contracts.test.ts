@@ -10,6 +10,7 @@ import {
 } from './pipeline-contracts.js';
 import { IMPLEMENTED_STEP_KINDS } from './pipeline-definition.js';
 import { BUILTIN_PIPELINES } from './pipeline-modes.js';
+import { parseReviewVerdict } from './review-verdict.js';
 
 const task = (done_comment: string | null, merged_commit_sha: string | null = null): ContractSource =>
   ({ done_comment, merged_commit_sha });
@@ -41,9 +42,32 @@ test('review: the verdict line decides, the JSON details are informative', () =>
   assert.deepEqual(readReviewOutput(task('verdict: lgtm')), {
     ok: true, output: { verdict: 'pass', findings: null, suggested_fixes: null },
   });
-  // A truncated JSON leaves the details empty, the verdict still stands.
-  const truncated = readReviewOutput(task('verdict: changes_requested\n{"findings":["a"'));
-  assert.deepEqual(truncated, { ok: true, output: { verdict: 'changes_requested', findings: null, suggested_fixes: null } });
+  // A truncated JSON is repaired as the coder's feedback is today: the
+  // recoverable details survive the cut.
+  assert.deepEqual(readReviewOutput(task('verdict: changes_requested\n{"findings":["a","b')), {
+    ok: true, output: { verdict: 'changes_requested', findings: ['a', 'b'], suggested_fixes: null },
+  });
+  assert.deepEqual(readReviewOutput(task('verdict: changes_requested\n{"findings":["a"],"suggested_fixes":"fix the te')), {
+    ok: true, output: { verdict: 'changes_requested', findings: ['a'], suggested_fixes: 'fix the te' },
+  });
+});
+
+test('review: changes requested always hands over the feedback today\'s parser gives the coder', () => {
+  // The plain-text paragraph, when there is no usable JSON.
+  assert.deepEqual(readReviewOutput(task('verdict: changes_requested\nsuggested_fixes: rename x\n\nThanks.')), {
+    ok: true, output: { verdict: 'changes_requested', findings: null, suggested_fixes: 'rename x' },
+  });
+  // Nothing structured: the whole comment, as the coder receives it.
+  const bare = 'verdict: changes_requested\nThe tests do not run.';
+  assert.deepEqual(readReviewOutput(task(bare)), {
+    ok: true, output: { verdict: 'changes_requested', findings: null, suggested_fixes: bare },
+  });
+  const { feedback } = parseReviewVerdict(bare);
+  assert.equal(feedback, bare);
+  // A pass hands over no invented feedback.
+  assert.deepEqual(readReviewOutput(task('verdict: pass\nThe tests do not run.')), {
+    ok: true, output: { verdict: 'pass', findings: null, suggested_fixes: null },
+  });
 });
 
 test('review: an unreadable verdict is reported, never guessed', () => {
