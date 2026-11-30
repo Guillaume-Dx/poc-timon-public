@@ -1753,8 +1753,11 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
           // A checked review states the verdict its proof read; its output is
           // stored before the status, like the sha.
           if (nextStatus === 'DONE' && accepted) dbApi.setTaskStepOutput(req.params.id, accepted.stepId, accepted.output);
-          const doneComment = nextStatus === 'DONE' && accepted && body.done_comment != null
-            ? withVerdictLine(body.done_comment, accepted.verdict)
+          // Whatever the call carries a comment or not (`timon task done
+          // --output-file` with none): the evaluator and the dependency gate
+          // read the verdict from the comment alone.
+          const doneComment = nextStatus === 'DONE' && accepted
+            ? withVerdictLine(body.done_comment ?? task.done_comment ?? '', accepted.verdict) || undefined
             : body.done_comment ?? undefined;
           closeTask(req.params.id, task, nextStatus, {
             doneComment,

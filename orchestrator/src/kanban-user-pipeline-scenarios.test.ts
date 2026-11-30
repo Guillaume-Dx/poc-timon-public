@@ -304,8 +304,27 @@ test('a malformed output is refused with the field named, the task untouched, th
     body: JSON.stringify({ status: 'DONE', done_comment: 'looks right', output: { decision: 'approve' } }),
   });
   assert.equal(r.status, 200);
-  await chained(review.id);
+  const closed = await chained(review.id);
+  assert.match(closed.done_comment ?? '', /^verdict: pass\n\nlooks right/);
   only(childrenOf(review.id, 'merge'), 'merge after the fixed closing');
+});
+
+test('a review closed by PUT with its typed verdict and no comment states the verdict', async () => {
+  const code = mkCode('Add the gift card', REVIEWED);
+  commitWork(code.wt, 'gift card');
+  await close(code.id, { comment: 'gift card added' });
+  const review = only(childrenOf(code.id, 'review'), 'review');
+
+  const r = await fetch(`${api}/api/tasks/${review.id}`, {
+    method: 'PUT',
+    headers: { 'content-type': 'application/json', Authorization: 'Bearer user-flow-test' },
+    body: JSON.stringify({ status: 'DONE', output: { decision: 'approve' } }),
+  });
+  assert.equal(r.status, 200);
+  const closed = await chained(review.id);
+  assert.equal(closed.status, 'DONE', 'an accepted approval never blocks');
+  assert.equal(closed.done_comment, 'verdict: pass');
+  only(childrenOf(review.id, 'merge'), 'merge after an approval with no comment');
 });
 
 test('a built-in task refuses an output: built-in closings are unchanged', async () => {

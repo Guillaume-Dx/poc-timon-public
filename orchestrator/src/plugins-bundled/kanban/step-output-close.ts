@@ -111,11 +111,13 @@ function commentVerdict(step: PipelineStep, output: unknown, comment: string | n
  * the verdict the step's proof read, in the plain form every reader of a
  * review parses (`parseReviewVerdict`), whatever enum values the pipeline
  * chose. The rest of the daemon (the dependency gate, the wake digest, the
- * catch-up rules) then reads a user review as it reads a built-in one.
+ * catch-up rules) then reads a user review as it reads a built-in one. A
+ * closing with no comment at all is stored with the verdict line alone.
  */
 export function withVerdictLine(comment: string, verdict: 'pass' | 'changes_requested' | null): string {
   if (!verdict) return comment;
   const line = `verdict: ${verdict}`;
+  if (!comment.trim()) return line;
   return comment.startsWith(`${line}\n`) || comment === line ? comment : `${line}\n\n${comment}`;
 }
 
