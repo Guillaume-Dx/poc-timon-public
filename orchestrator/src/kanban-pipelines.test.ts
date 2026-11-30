@@ -116,6 +116,15 @@ test('the user-only checks: no built-in id, known roles, LLM ids, and the schema
   assert.deepEqual(role.issues[0]!.path, ['steps', 1, 'role']);
   assert.doesNotMatch(role.message, /auditor/, 'the refused role is never repeated');
 
+  // A doc runs on the librarian, and only a doc does.
+  const docRole = steps();
+  (docRole[1] as { role: string }).role = 'doc';
+  refused(() => createKanbanPipeline({ id: 'd', name: 'D', steps: docRole }, alice, { checkModels: anyModel }), 'invalid', /steps\.1\.role: only a doc step has the doc role/);
+  // Another task type's role is fine on any non-doc step.
+  const research = steps();
+  (research[1] as { role: string }).role = 'research';
+  assert.equal(createKanbanPipeline({ id: 'audited', name: 'Audited', steps: research }, alice, { checkModels: anyModel }).definition.steps[1]!.role, 'research');
+
   const badShape = steps();
   (badShape[2] as { output: unknown }).output = {};
   refused(() => createKanbanPipeline({ id: 's', name: 'S', steps: badShape }, alice, { checkModels: anyModel }), 'invalid', /steps\.2\.proof\.0\.field: proof on a field missing/);

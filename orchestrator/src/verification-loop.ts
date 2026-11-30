@@ -49,7 +49,7 @@
  *   - `chore`/`doc`/`research` tasks are ignored (code/review only).
  */
 import { randomUUID } from 'node:crypto';
-import { dbApi, type TaskRow } from './db.js';
+import { dbApi, type TaskRow, type TaskType } from './db.js';
 import { builtinDefinitionFor, definitionFor, DEFAULT_PIPELINE } from './pipeline-modes.js';
 import type { ChainDefinition } from './pipeline-chain.js';
 import type { PipelineDefinition } from './pipeline-definition.js';
@@ -57,7 +57,8 @@ import { maxIterationsOf, nextStep, spawnsNext, stepOutcome } from './pipeline-e
 import { loadConfig } from './agent.js';
 import { taskProjectSlug } from './task-project.js';
 import { readRoles } from './projects.js';
-import { inheritedLlm, resolveRoleAgent } from './agent-seed.js';
+import { inheritedLlm, resolveRoleAgent, roleForTaskType } from './agent-seed.js';
+import { stepRoleOf } from './user-pipeline-step.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
@@ -197,11 +198,11 @@ function cwdOfTask(task: TaskRow): string | null {
 export function roleAgentForProject(
   slug: string | null,
   cwd: string | null,
-  taskType: 'review' | 'merge',
+  taskType: TaskType,
   root: TaskRow | null = null,
 ): string | null {
   if (!slug) return null;
-  const role = taskType === 'review' ? 'reviewer' : 'merger';
+  const role = roleForTaskType(taskType);
   let spec;
   try {
     spec = readRoles(slug.toLowerCase())[taskType];
@@ -300,7 +301,8 @@ async function handleCodeDone(task: TaskRow, resolved?: ChainDefinition): Promis
   }
 
   const project = projectOfTask(task);
-  const reviewer = roleAgentForProject(project, cwdOfTask(task), 'review', task);
+  // The project role the pipeline's review step declares (`review` for a built-in).
+  const reviewer = roleAgentForProject(project, cwdOfTask(task), stepRoleOf(definition, 'review'), task);
   if (!reviewer) {
     console.warn(`[verification] code ${task.id}: project slug not found (agent=${task.agent_name}) — skip review`);
     return;
@@ -427,7 +429,9 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
   // Sane default: the project's merge role (roles.json) or the {slug}.merger
   // convention seeded on the fly; falls back on the root's agent only if the
   // slug cannot be found (the root's cwd is the project root for the seed).
-  const merger = roleAgentForProject(project, cwdOfTask(root), 'merge', root) ?? root.agent_name;
+  // The project role the pipeline's merge step declares (`merge` for a built-in).
+  const mergeRole = stepRoleOf(definitionOf(chainOf(review), root.pipeline), 'merge');
+  const merger = roleAgentForProject(project, cwdOfTask(root), mergeRole, root) ?? root.agent_name;
 
   const branch = root.branch_name ?? review.branch_name ?? '?';
   // Known base only: a null stays null so the dispatcher's fallback is the one

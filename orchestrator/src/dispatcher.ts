@@ -52,7 +52,7 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
-import { taskFallbackOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
+import { taskFallbackOf, taskRoleOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
 import type { OutputField, PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
@@ -180,10 +180,13 @@ function routeTask(task: TaskRow, seed: boolean): TaskRouting {
   const cfg = loadConfig(task.agent_name);
   const slug = taskProjectSlug(task, cfg);
   if (!slug) return asNamed;
-  const role = roleFromTaskType(task.type);
+  // A user pipeline step runs on the project role it declares; any other
+  // task on the role of its type.
+  const roleType = taskRoleOf(task);
+  const role = roleFromTaskType(roleType);
   if (!CONVENTION_ROLES.has(role)) return asNamed;
 
-  const spec = readRoleSpec(slug, task.type);
+  const spec = readRoleSpec(slug, roleType);
   const creator = task.creator_mission_id ? dbApi.getMission(task.creator_mission_id) : undefined;
   // The named agent may not exist (nothing to read a cwd from): the project's
   // own root is where the seeded role agent works then.
@@ -762,8 +765,8 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
  *  rather than copied onto the tasks: the tasks the verification loop and
  *  doc-task create later inherit it through their `series_id` and
  *  `plan_group` alone. */
-function readSeriesRole(task: TaskRow): SeriesLlmChoice | undefined {
-  return seriesLlmChoice(task.series_id, task.type, task.plan_group);
+function readSeriesRole(task: TaskRow, roleType: string = task.type): SeriesLlmChoice | undefined {
+  return seriesLlmChoice(task.series_id, roleType, task.plan_group);
 }
 
 /** What `readSeriesRole` resolves: the group's row over the series' one. */
@@ -798,8 +801,10 @@ export function resolveRoleSpec(
 ): { backend: BackendName | null; model: string | null; permissionMode: string | null; roleMcpServers: string[] } {
   const cfg = loadConfig(task.agent_name);
   const slug = taskProjectSlug(task, cfg);
-  const spec = slug ? readRoleSpec(slug, task.type) : undefined;
-  const series = readSeriesRole(task);
+  // The role a user pipeline step declares, else the task's type.
+  const roleType = taskRoleOf(task);
+  const spec = slug ? readRoleSpec(slug, roleType) : undefined;
+  const series = readSeriesRole(task, roleType);
   // A user pipeline step's LLM pre-fills the choice: over the project role
   // and the agent's own config, under the series plan and the task's own
   // override, which the person picks at launch (`userStepLlmOf`).
@@ -911,20 +916,21 @@ export function resolveTaskLlm(
   const named = cachedConfig(task.agent_name, cache);
   const cfg = runner && runner !== task.agent_name ? cachedConfig(runner, cache) : named;
   const slug = taskProjectSlug(task, named);
-  const roleKey = `${slug ?? ''}:${task.type}`;
+  const roleType = taskRoleOf(task, cache ? (cache.steps ??= {}) : undefined);
+  const roleKey = `${slug ?? ''}:${roleType}`;
   let spec: RoleSpec | undefined;
   if (cache?.roles.has(roleKey)) {
     spec = cache.roles.get(roleKey);
   } else {
-    spec = slug ? readRoleSpec(slug, task.type) : undefined;
+    spec = slug ? readRoleSpec(slug, roleType) : undefined;
     cache?.roles.set(roleKey, spec);
   }
-  const seriesKey = `${task.series_id ?? ''}:${task.type}:${task.plan_group ?? ''}`;
+  const seriesKey = `${task.series_id ?? ''}:${roleType}:${task.plan_group ?? ''}`;
   let series: SeriesLlmChoice | undefined;
   if (cache?.series?.has(seriesKey)) {
     series = cache.series.get(seriesKey);
   } else {
-    series = readSeriesRole(task);
+    series = readSeriesRole(task, roleType);
     cache?.series?.set(seriesKey, series);
   }
 

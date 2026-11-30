@@ -341,7 +341,7 @@ Each step has these fields:
 | --- | --- |
 | `id` | The step's name in the pipeline, in lowercase letters, digits, `-` or `_` |
 | `kind` | `code`, `review`, `merge` or `doc` |
-| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `doc`, `chore`; see `timon project roles`) |
+| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `chore`; see `timon project roles`): that role's agent, settings and planner models run it, and its `kind` still decides what the step does. A `doc` step has the `doc` role and runs on the agent that holds the librarian role; no other step can have it |
 | `on` | Where the chain goes next: `pass` (and `timeout`) to the next step, `fail` back to an earlier one |
 | `maxIterations` | How many times a `fail` may send the chain back, from 1 to 10 (3 by default) |
 | `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |

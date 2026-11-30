@@ -6,7 +6,7 @@
  * Built-in steps are never returned: their prompts, models and closings stay
  * exactly as they were, and nothing here may change them.
  */
-import { dbApi, type TaskRow } from './db.js';
+import { dbApi, isTaskType, type TaskRow, type TaskType } from './db.js';
 import type { PipelineDefinition, PipelineStep } from './pipeline-definition.js';
 import { definitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
@@ -49,11 +49,48 @@ export function userPipelineStepOf(task: TaskRow): UserPipelineStep | null {
   return step ? { definition, step } : null;
 }
 
-/** The LLM fields a user pipeline step may set (`pipeline-definition.ts`). */
-export type StepLlm = Pick<PipelineStep, 'backend' | 'model' | 'fallbackBackend' | 'fallbackModel'>;
+/**
+ * The project role (named after a task type, `timon project roles`) whose
+ * agent runs the `kind` step of `definition`: the role a user pipeline step
+ * declares, the kind itself for a built-in or a kind the definition has no
+ * step for. The kind's own behaviours (a review only with changes, a merge
+ * only in Git, a doc only with a librarian) follow the kind, never the role.
+ */
+export function stepRoleOf(definition: PipelineDefinition, kind: TaskType): TaskType {
+  if (definition.builtin) return kind;
+  const role = partStepOf(definition, kind)?.role;
+  return role && isTaskType(role) ? role : kind;
+}
 
 /** Memo for a batch of tasks (the board): the user chain roots, read once. */
 export type StepLlmCache = { userRoots?: ReadonlySet<string> };
+
+/**
+ * The user pipeline step of `task`, resolved only when one can exist: a user
+ * chain was started at all (one query, memoised in `cache`), or the task
+ * names a user pipeline itself (a root that has not started yet). Keeps a
+ * board of built-in chains as cheap as it was.
+ */
+function cheapUserStepOf(task: TaskRow, cache?: StepLlmCache): UserPipelineStep | null {
+  if (!['code', 'review', 'merge', 'doc'].includes(task.type)) return null;
+  const roots = cache?.userRoots ?? dbApi.listUserChainRoots();
+  if (cache && !cache.userRoots) cache.userRoots = roots;
+  const namesUser = task.pipeline != null && !isBuiltinPipelineId(task.pipeline);
+  if (roots.size === 0 && !namesUser) return null;
+  return userPipelineStepOf(task);
+}
+
+/**
+ * The project role whose agent, role settings and series choice a task runs
+ * on: the role its user pipeline step declares, else its own type, as always.
+ */
+export function taskRoleOf(task: TaskRow, cache?: StepLlmCache): TaskType {
+  const role = cheapUserStepOf(task, cache)?.step.role;
+  return role && isTaskType(role) ? role : task.type as TaskType;
+}
+
+/** The LLM fields a user pipeline step may set (`pipeline-definition.ts`). */
+export type StepLlm = Pick<PipelineStep, 'backend' | 'model' | 'fallbackBackend' | 'fallbackModel'>;
 
 /**
  * The LLM a user pipeline step asks for, for `task`, or null. Where it sits
@@ -69,12 +106,7 @@ export type StepLlmCache = { userRoots?: ReadonlySet<string> };
  * user pipeline itself (a root that has not started yet).
  */
 export function userStepLlmOf(task: TaskRow, cache?: StepLlmCache): StepLlm | null {
-  if (!['code', 'review', 'merge', 'doc'].includes(task.type)) return null;
-  const roots = cache?.userRoots ?? dbApi.listUserChainRoots();
-  if (cache && !cache.userRoots) cache.userRoots = roots;
-  const namesUser = task.pipeline != null && !isBuiltinPipelineId(task.pipeline);
-  if (roots.size === 0 && !namesUser) return null;
-  const step = userPipelineStepOf(task)?.step;
+  const step = cheapUserStepOf(task, cache)?.step;
   if (!step) return null;
   const { backend, model, fallbackBackend, fallbackModel } = step;
   if (!backend && !model && !fallbackBackend && !fallbackModel) return null;

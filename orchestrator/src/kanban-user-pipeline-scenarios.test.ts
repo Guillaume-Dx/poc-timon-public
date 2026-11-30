@@ -34,7 +34,7 @@ import { startTaskChain } from './task-chain.js';
 import { reconcileMissingUserSteps } from './verification-loop.js';
 import { decodeDaemonMessage } from './daemon-message.js';
 import { bus } from './bus.js';
-import { watchMissionComplete } from './dispatcher.js';
+import { resolveTaskRouting, watchMissionComplete } from './dispatcher.js';
 import { createKanbanPipeline } from './kanban-pipelines.js';
 import { evaluateDeps } from './merge-gate.js';
 import { registerRoutes } from './plugins-bundled/kanban/routes.js';
@@ -54,10 +54,12 @@ git(REPO, 'checkout', '-q', '--detach');
 writeRoles(PROJECT, {
   review: { agent: 'shop.reviewer', backend: 'claude', model: 'sonnet' },
   merge: { agent: 'shop.merger', backend: 'claude', model: 'sonnet' },
+  research: { agent: 'shop.auditor', backend: 'claude', model: 'sonnet' },
 });
 mkAgent('shop.coder', REPO, 'coder', PROJECT);
 mkAgent('shop.reviewer', REPO, 'reviewer', PROJECT);
 mkAgent('shop.merger', REPO, 'merger', PROJECT);
+mkAgent('shop.auditor', REPO, 'researcher', PROJECT);
 // A librarian exists: a doc would be created if the pipeline had a doc step.
 mkAgent('shop.librarian', REPO, 'librarian', PROJECT);
 
@@ -90,6 +92,22 @@ const DIRECT = createKanbanPipeline({
   name: 'Straight to merge',
   steps: [
     { id: 'code', kind: 'code', role: 'code', on: { pass: 'merge' } },
+    { id: 'merge', kind: 'merge', role: 'merge', terminal: true, output: merged, proof: mergedProof },
+  ],
+}, null, noCatalogue).definition.id;
+
+// code → review run by the project's research role → merge.
+const AUDITED = createKanbanPipeline({
+  id: 'audited',
+  name: 'Audited by research',
+  steps: [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'audit' } },
+    {
+      id: 'audit', kind: 'review', role: 'research',
+      output: { decision: { type: 'enum', values: ['approve', 'rework'] } },
+      proof: [{ id: 'review_verdict', field: 'decision', equals: 'approve' }],
+      on: { pass: 'merge', fail: 'code' },
+    },
     { id: 'merge', kind: 'merge', role: 'merge', terminal: true, output: merged, proof: mergedProof },
   ],
 }, null, noCatalogue).definition.id;
@@ -211,6 +229,27 @@ test('code → review (2 rounds) → merge with no doc step runs to the end, and
   assert.equal(childrenOf(merge.id, 'doc').length, 0, 'no doc step: no doc, librarian or not');
   assert.deepEqual(descendants(code.id).map((t) => t.type).sort(), ['merge', 'review']);
   assert.deepEqual(descendants(code.id).map((t) => t.status), ['DONE', 'DONE']);
+});
+
+test('a step runs on the project role it declares, with its kind\'s behaviour', async () => {
+  const code = mkCode('Add the audit log', AUDITED);
+  commitWork(code.wt, 'audit');
+  await close(code.id, { comment: 'audit log added' });
+
+  const review = only(childrenOf(code.id, 'review'), 'review');
+  assert.equal(review.type, 'review', 'still a review: the kind decides what the step is');
+  assert.equal(review.agent_name, 'shop.auditor', 'created for the research role, not the review role');
+  assert.equal(resolveTaskRouting(review).agent, 'shop.auditor', 'and dispatched to it');
+
+  await close(review.id, { comment: 'fine', output: { decision: 'approve' } });
+  const merge = only(childrenOf(review.id, 'merge'), 'merge');
+  assert.equal(merge.agent_name, 'shop.merger');
+});
+
+test('a code step with no changes creates no review, whatever role runs it', async () => {
+  const code = mkCode('Change nothing', AUDITED);
+  await close(code.id, { comment: 'nothing to change' });
+  assert.equal(childrenOf(code.id, 'review').length, 0);
 });
 
 test('the review loop is capped at the step\'s maxIterations: the root goes BLOCKED after 2 rounds', async () => {

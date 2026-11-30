@@ -286,6 +286,13 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
   def.steps.forEach((step, i) => {
     if (!KNOWN_ROLES.includes(step.role)) {
       issues.push({ path: ['steps', i, 'role'], message: `unknown role (expected: ${KNOWN_ROLES.join(' | ')})` });
+    } else if ((step.kind === 'doc') !== (step.role === 'doc')) {
+      // A doc is written by the agent that holds the librarian role, never a
+      // project role's agent (`doc-task.ts`), and no other step can run on it.
+      issues.push({
+        path: ['steps', i, 'role'],
+        message: step.kind === 'doc' ? 'a doc step runs on the librarian: its role is doc' : 'only a doc step has the doc role',
+      });
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });
