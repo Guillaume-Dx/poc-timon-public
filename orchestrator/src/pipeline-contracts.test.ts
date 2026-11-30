@@ -1,0 +1,93 @@
+/**
+ * Tests of the built-in contract parsers (pipeline-contracts.ts): each step
+ * kind reads its output from today's task fields, never refuses a closing,
+ * and hands over exactly the fields its built-in step declares.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  readCodeOutput, readDocOutput, readMergeOutput, readReviewOutput, readStepOutput, type ContractSource,
+} from './pipeline-contracts.js';
+import { IMPLEMENTED_STEP_KINDS } from './pipeline-definition.js';
+import { BUILTIN_PIPELINES } from './pipeline-modes.js';
+
+const task = (done_comment: string | null, merged_commit_sha: string | null = null): ContractSource =>
+  ({ done_comment, merged_commit_sha });
+
+test('code: the close comment is the summary, the merged sha is carried when present', () => {
+  assert.deepEqual(readCodeOutput(task('  feature done, tests green \n')), {
+    ok: true, output: { summary: 'feature done, tests green', merged_sha: null },
+  });
+  // code-self: the abbreviated sha is kept as written (no strict check in this slice).
+  assert.deepEqual(readCodeOutput(task('merged', 'fe2dd84')), { ok: true, output: { summary: 'merged', merged_sha: 'fe2dd84' } });
+  // An automatic close may carry nothing: still a usable output.
+  assert.deepEqual(readCodeOutput(task(null)), { ok: true, output: { summary: null, merged_sha: null } });
+  assert.deepEqual(readCodeOutput(task('   ')), { ok: true, output: { summary: null, merged_sha: null } });
+});
+
+test('review: the verdict line decides, the JSON details are informative', () => {
+  assert.deepEqual(readReviewOutput(task('verdict: pass\nLooks good.')), {
+    ok: true, output: { verdict: 'pass', findings: null, suggested_fixes: null },
+  });
+  const comment = [
+    'verdict: changes_requested',
+    '{"verdict":"changes_requested","findings":["missing test",{"file":"a.ts"}],"suggested_fixes":"add the test"}',
+  ].join('\n');
+  assert.deepEqual(readReviewOutput(task(comment)), {
+    ok: true,
+    output: { verdict: 'changes_requested', findings: ['missing test', '{"file":"a.ts"}'], suggested_fixes: 'add the test' },
+  });
+  // Synonyms are read as today's parser reads them.
+  assert.deepEqual(readReviewOutput(task('verdict: lgtm')), {
+    ok: true, output: { verdict: 'pass', findings: null, suggested_fixes: null },
+  });
+  // A truncated JSON leaves the details empty, the verdict still stands.
+  const truncated = readReviewOutput(task('verdict: changes_requested\n{"findings":["a"'));
+  assert.deepEqual(truncated, { ok: true, output: { verdict: 'changes_requested', findings: null, suggested_fixes: null } });
+});
+
+test('review: an unreadable verdict is reported, never guessed', () => {
+  for (const comment of [null, '', 'I reviewed it.', '{"verdict":"maybe"}', '{broken']) {
+    assert.deepEqual(readReviewOutput(task(comment)), { ok: false, reason: 'unreadable_verdict' }, String(comment));
+  }
+});
+
+test('merge: the merged sha is the output, its absence is reported', () => {
+  const sha = 'a'.repeat(40);
+  assert.deepEqual(readMergeOutput(task('merged into main', sha)), { ok: true, output: { merged_sha: sha } });
+  assert.deepEqual(readMergeOutput(task('merged into main')), { ok: false, reason: 'missing_merged_sha' });
+  assert.deepEqual(readMergeOutput(task('merged', '  ')), { ok: false, reason: 'missing_merged_sha' });
+});
+
+test('doc: the close comment is the summary', () => {
+  assert.deepEqual(readDocOutput(task('docs updated')), { ok: true, output: { summary: 'docs updated' } });
+  assert.deepEqual(readDocOutput(task(null)), { ok: true, output: { summary: null } });
+});
+
+test('readStepOutput dispatches to the parser of the kind', () => {
+  const t = task('verdict: pass', 'b'.repeat(40));
+  assert.deepEqual(readStepOutput('code', t), readCodeOutput(t));
+  assert.deepEqual(readStepOutput('review', t), readReviewOutput(t));
+  assert.deepEqual(readStepOutput('merge', t), readMergeOutput(t));
+  assert.deepEqual(readStepOutput('doc', t), readDocOutput(t));
+});
+
+test('each parser hands over only fields its built-in step declares, the required ones always', () => {
+  const t = task('verdict: changes_requested\n{"findings":["x"],"suggested_fixes":"y"}', 'c'.repeat(40));
+  for (const def of BUILTIN_PIPELINES) {
+    for (const step of def.steps) {
+      const reading = readStepOutput(step.kind, t);
+      assert.ok(reading.ok, `${def.id}/${step.id}`);
+      const declared = Object.keys(step.output);
+      const handed = Object.entries(reading.output).filter(([, v]) => v !== null).map(([k]) => k);
+      // The code parser reads the merged sha for every pipeline; only
+      // code-self declares it (elsewhere a code task never carries one).
+      const undeclared = handed.filter((key) => !declared.includes(key));
+      assert.deepEqual(undeclared, step.kind === 'code' && def.id !== 'code-self' ? ['merged_sha'] : [], `${def.id}/${step.id}`);
+      for (const [key, field] of Object.entries(step.output)) {
+        if (field.required) assert.ok(handed.includes(key), `${def.id}/${step.id} misses the required "${key}"`);
+      }
+    }
+  }
+  assert.deepEqual([...IMPLEMENTED_STEP_KINDS], ['code', 'review', 'merge', 'doc']);
+});
