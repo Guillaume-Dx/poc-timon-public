@@ -121,14 +121,28 @@ function buildDocDescription(task: TaskRow, projectSlug: string | null): string 
 }
 
 /**
- * Does the task's chain document it? A task of a code chain asks the
- * evaluator: its definition must have a doc step, unless the task is not one
- * of the definition's part steps (a grouped merge, a review made by hand),
- * which keeps its doc. A task outside any code chain (`chore`, `research`, a
- * root since deleted) keeps the rule it always had on its own `pipeline`.
+ * Is the task a step the daemon created for its chain? The root itself, a
+ * review or repair iteration it tagged with `verification_root_id`, or the
+ * merge it chained after one of those reviews (`parent_task_id`, never a
+ * landing merge). Anything else hanging under the chain (a review or merge
+ * created by hand, the grouped merge, the merge that lands a job) is not.
+ */
+function isDaemonChainStep(task: TaskRow, rootId: string): boolean {
+  if (task.id === rootId || task.verification_root_id === rootId) return true;
+  if (task.type !== 'merge' || task.landing || !task.parent_task_id) return false;
+  const parent = dbApi.getTask(task.parent_task_id);
+  return parent?.type === 'review' && parent.verification_root_id === rootId;
+}
+
+/**
+ * Does the task's chain document it? A step the daemon created for a code
+ * chain asks the evaluator: its definition must have a doc step. Any other
+ * task (a `chore`, a follow-up created by hand, a job's grouped or landing
+ * merge, a root since deleted) keeps the rule it always had on its own
+ * `pipeline`: those rows name their mode themselves.
  */
 function chainDocuments(task: TaskRow, chain: ChainDefinition): boolean {
-  if (chain.rootId === null) return !isCodeOnlyPipeline(task.pipeline);
+  if (chain.rootId === null || !isDaemonChainStep(task, chain.rootId)) return !isCodeOnlyPipeline(task.pipeline);
   return documentsStep(chain.definition, task.type);
 }
 
