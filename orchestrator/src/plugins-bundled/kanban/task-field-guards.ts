@@ -10,7 +10,8 @@
  * agent's default).
  */
 import { asBackendName, backendCatalog } from '../../backends/index.js';
-import { PIPELINES, TASK_LANDINGS, dbApi } from '../../db.js';
+import { TASK_LANDINGS, dbApi } from '../../db.js';
+import { PIPELINES } from '../../pipeline-modes.js';
 import { parsePlanGroup } from '../../series-service.js';
 
 /** A group of volets is a label: non-empty, bounded, never interpreted. */

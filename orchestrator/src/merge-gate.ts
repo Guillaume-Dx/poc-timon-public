@@ -20,6 +20,7 @@
  */
 import type { TaskRow } from './db.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
+import { isCodeOnlyPipeline } from './pipeline-modes.js';
 import { parseReviewVerdict } from './review-verdict.js';
 
 /** Result of the evaluation of a task's deps.
@@ -183,14 +184,6 @@ function latestMerge(chainTasks: DepTask[], reviews: DepTask[]): DepTask | undef
   const ids = new Set(reviews.map((r) => r.id));
   const merges = chainTasks.filter((t) => t.type === 'merge' && dependsOnAny(t, ids));
   return merges.find((m) => m.status === 'DONE') ?? merges[merges.length - 1];
-}
-
-/** Code-only pipelines integrate without a chained merge. Mirrors
- *  `isCodeOnlyPipeline` (db.ts), not imported to keep this module SQLite-free:
- *  only an explicitly recognised value disables the guard, anything else
- *  (null, 'full', a typo) is the full pipeline. */
-function isCodeOnlyPipeline(pipeline: string | null | undefined): boolean {
-  return pipeline === 'code-self' || pipeline === 'code-group';
 }
 
 /**
