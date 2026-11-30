@@ -112,6 +112,22 @@ test('a chain started before copies existed falls back on the root pipeline', ()
   }
 });
 
+test('re-dispatching a root started before copies existed keeps the fallback', () => {
+  const ids = chain('code-self');
+  // Started by an earlier version: `started_at` set, no copy.
+  db.prepare(`UPDATE tasks SET status = 'IN_PROGRESS', started_at = ? WHERE id = ?`).run(Date.now() - 60_000, ids.code);
+  // The pipeline changes, then the root is dispatched again (requeue, restart).
+  db.prepare(`UPDATE tasks SET pipeline = 'full', status = 'PENDING' WHERE id = ?`).run(ids.code);
+  start(ids.code);
+  assert.equal(dbApi.getChainPipeline(ids.code), undefined, 'not its first start: no copy');
+  for (const [step, id] of Object.entries(ids)) {
+    const resolved = resolve(id);
+    assert.equal(resolved.source, 'fallback', step);
+    assert.equal(resolved.rootId, ids.code, step);
+    assert.equal(resolved.definition, definitionFor('full'), step);
+  }
+});
+
 test('the copy goes with its root task', () => {
   const ids = chain('full');
   start(ids.code);

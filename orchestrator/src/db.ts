@@ -5819,13 +5819,20 @@ export const dbApi = {
     // fresh attempt counter, including after an abandon in CHAIN_FAILED: re-dispatch is
     // precisely how to replay a permanently abandoned chain.
     resetChainStmt.run(id);
-    // A root code task freezes the definition its whole chain will follow.
+    // A root code task freezes the definition its whole chain will follow, at
+    // its first start only: a root that already started before copies existed
+    // (`started_at` set, no copy) keeps the legacy fallback when re-dispatched.
     // Repair iterations carry `verification_root_id`: they are not roots.
-    if (prev?.type === 'code' && !prev.verification_root_id) {
-      const copy = freezePipelineCopy(definitionFor(prev.pipeline));
-      insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, Date.now());
-    }
-    const firstStart = markTaskStartedStmt.run(Date.now(), id).changes === 1;
+    // One transaction, so the start stamp never lands without its copy.
+    const firstStart = db.transaction((): boolean => {
+      const now = Date.now();
+      const started = markTaskStartedStmt.run(now, id).changes === 1;
+      if (started && prev?.type === 'code' && !prev.verification_root_id) {
+        const copy = freezePipelineCopy(definitionFor(prev.pipeline));
+        insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, now);
+      }
+      return started;
+    })();
     publishTaskDiff(prev);
     if (firstStart) bus.publish({ kind: 'task_started', taskId: id, followUp: !!prev?.parent_task_id });
   },
