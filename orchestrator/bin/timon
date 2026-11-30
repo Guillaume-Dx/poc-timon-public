@@ -950,6 +950,17 @@ Tasks (Kanban backlog):
   timon task update <id> [--status ...] [--priority N] [--title ...] [--agent ...] [--type ...]
   timon task delete <id> [--chain]           --chain: also the verification chain it heads
 
+Kanban pipelines (what follows a task on its own: review, merge, doc):
+  timon task pipeline list                     built-ins first (read-only), then your account's
+  timon task pipeline get <id>
+  timon task pipeline create --name TEXT [--id ID] [--file PATH]
+                                               steps JSON from --file or stdin; needs kanban-pipelines:manage
+  timon task pipeline update <id> [--name TEXT] [--file PATH] [--version N]
+                                               increments the version; started chains keep theirs
+  timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]
+                                               the way to start from a built-in
+  timon task pipeline delete <id>              started chains keep running on their copy
+
   timon backends [--json]                      backends and models actually available
 
 Series fallback plan (quota exhausted mid-chantier):
@@ -2452,9 +2463,125 @@ async function cmdTaskDelete(argv) {
   process.stdout.write(count > 1 ? `task ${id} and ${count - 1} chain task(s) deleted\n` : `task ${id} deleted\n`);
 }
 
+/* ─── Kanban pipelines (what follows a task: review, merge, doc) ─── */
+
+// Usage lines written as literals: the CLI reference is generated from them.
+function usageTaskPipelineCreate() {
+  process.stderr.write('usage: timon task pipeline create --name TEXT [--id ID] [--file PATH]  (or pipe the JSON on stdin)\n' +
+    '       (the JSON: a steps array, or { "id"?, "name"?, "steps": [...] })\n');
+  process.exit(64);
+}
+
+function usageTaskPipelineUpdate() {
+  process.stderr.write('usage: timon task pipeline update <id> [--name TEXT] [--file PATH] [--version N]\n' +
+    '       (--file: the new steps, a steps array or { "steps": [...] }; --version: the version you started from)\n');
+  process.exit(64);
+}
+
+/** The JSON of `--file` (or stdin): a steps array, or `{ id?, name?, steps }`. */
+async function readKanbanPipelineFile(argv, usage) {
+  const raw = await readContent(argv, 'pipeline JSON');
+  let parsed;
+  try {
+    parsed = JSON.parse(raw);
+  } catch (e) {
+    process.stderr.write(`timon: invalid JSON: ${e.message}\n`);
+    usage();
+  }
+  if (Array.isArray(parsed)) return { steps: parsed };
+  if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.steps)) {
+    process.stderr.write('timon: the JSON must be a steps array or an object with "steps"\n');
+    usage();
+  }
+  const out = { steps: parsed.steps };
+  if (typeof parsed.id === 'string') out.id = parsed.id;
+  if (typeof parsed.name === 'string') out.name = parsed.name;
+  return out;
+}
+
+async function cmdTaskPipelineList() {
+  const j = await http('GET', '/api/kanban/pipelines');
+  process.stdout.write(JSON.stringify(j.pipelines || [], null, 2) + '\n');
+}
+
+async function cmdTaskPipelineGet(argv) {
+  const id = argv[0];
+  if (!id) { process.stderr.write('usage: timon task pipeline get <id>\n'); process.exit(64); }
+  const j = await http('GET', `/api/kanban/pipelines/${encodeURIComponent(id)}`);
+  process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
+}
+
+async function cmdTaskPipelineCreate(argv) {
+  const name = takeFlag(argv, 'name');
+  const id = takeFlag(argv, 'id');
+  const fromFile = await readKanbanPipelineFile(argv, usageTaskPipelineCreate);
+  const body = { ...fromFile };
+  if (name) body.name = name;
+  if (id) body.id = id;
+  if (!body.name) usageTaskPipelineCreate();
+  const j = await http('POST', '/api/kanban/pipelines', body);
+  process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
+}
+
+async function cmdTaskPipelineUpdate(argv) {
+  const id = argv.shift();
+  const name = takeFlag(argv, 'name');
+  const version = takeFlag(argv, 'version');
+  const hasFile = argv.some((a) => a === '--file' || a.startsWith('--file='));
+  if (!id || id.startsWith('--') || (!name && !hasFile)) usageTaskPipelineUpdate();
+  const body = {};
+  if (name) body.name = name;
+  if (hasFile) body.steps = (await readKanbanPipelineFile(argv, usageTaskPipelineUpdate)).steps;
+  if (version !== undefined && version !== null) {
+    if (!/^[1-9]\d*$/.test(version)) { process.stderr.write('timon task pipeline update: --version must be a version number\n'); usageTaskPipelineUpdate(); }
+    body.version = Number(version);
+  }
+  const j = await http('PATCH', `/api/kanban/pipelines/${encodeURIComponent(id)}`, body);
+  process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
+}
+
+async function cmdTaskPipelineDuplicate(argv) {
+  const id = argv.shift();
+  const newId = takeFlag(argv, 'id');
+  const name = takeFlag(argv, 'name');
+  if (!id || id.startsWith('--')) {
+    process.stderr.write('usage: timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]\n');
+    process.exit(64);
+  }
+  const body = {};
+  if (newId) body.id = newId;
+  if (name) body.name = name;
+  const j = await http('POST', `/api/kanban/pipelines/${encodeURIComponent(id)}/duplicate`, body);
+  process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
+}
+
+async function cmdTaskPipelineDelete(argv) {
+  const id = argv[0];
+  if (!id) { process.stderr.write('usage: timon task pipeline delete <id>\n'); process.exit(64); }
+  await http('DELETE', `/api/kanban/pipelines/${encodeURIComponent(id)}`);
+  process.stdout.write(`Kanban pipeline ${id} deleted\n`);
+}
+
+async function cmdTaskPipeline(argv) {
+  const [sub, ...rest] = argv;
+  switch (sub) {
+    case 'list':      return cmdTaskPipelineList();
+    case 'get':       return cmdTaskPipelineGet(rest);
+    case 'create':    return cmdTaskPipelineCreate(rest);
+    case 'update':    return cmdTaskPipelineUpdate(rest);
+    case 'duplicate': return cmdTaskPipelineDuplicate(rest);
+    case 'delete':
+    case 'rm':        return cmdTaskPipelineDelete(rest);
+    default:
+      process.stderr.write('usage: timon task pipeline <list|get|create|update|duplicate|delete> …\n');
+      process.exit(64);
+  }
+}
+
 async function cmdTask(argv) {
   const [sub, ...rest] = argv;
   switch (sub) {
+    case 'pipeline': return cmdTaskPipeline(rest);
     case 'list':    return cmdTaskList(rest);
     case 'get':     return cmdTaskGet(rest);
     case 'create':  return cmdTaskCreate(rest);
@@ -2468,7 +2595,7 @@ async function cmdTask(argv) {
     case 'delete':  return cmdTaskDelete(rest);
     case 'rm':      return cmdTaskDelete(rest);
     default:
-      process.stderr.write('usage: timon task <list|get|create|done|block|mark-as-done|mark-as-failed|mark-merged|attach|update|delete> …\n');
+      process.stderr.write('usage: timon task <list|get|create|done|block|mark-as-done|mark-as-failed|mark-merged|attach|update|delete|pipeline> …\n');
       process.exit(64);
   }
 }
