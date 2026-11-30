@@ -22,6 +22,7 @@ const {
   KanbanPipelineError, catalogueModelCheck, createKanbanPipeline, deleteKanbanPipeline, duplicateKanbanPipeline,
   getKanbanPipeline, listKanbanPipelines, updateKanbanPipeline, validateUserPipeline,
 } = await import('./kanban-pipelines.js');
+const { evaluateDeps } = await import('./merge-gate.js');
 type Viewer = import('./db.js').DbViewer;
 
 const alice: Viewer = { id: 'alice', isSuperadmin: false, permissions: [] };
@@ -266,4 +267,49 @@ test('deleting or changing a pipeline leaves a started chain on its frozen copy'
   assert.equal(chain.definition.version, 1);
   assert.deepEqual(chain.definition.steps.map((s) => s.id), ['code', 'review', 'merge']);
   assert.equal(chain.definition.steps[1]!.maxIterations, 2);
+});
+
+test('the dependency gate keeps its built-in lookup: editing or deleting a user pipeline never moves it', () => {
+  reset();
+  const PASS = 'verdict: pass';
+  const codeDep = (pipeline: string) => ({
+    id: 'c1', type: 'code' as const, status: 'DONE' as const, done_comment: 'done', pipeline,
+    branch_name: 'timon/task/c1', worktree_path: '/wt/c1', merged_commit_sha: null, verification_root_id: null,
+  });
+  const review = { id: 'r1', type: 'review' as const, status: 'DONE' as const, done_comment: PASS, iteration: 1, verification_root_id: 'c1' };
+  const merge = { id: 'm1', type: 'merge' as const, status: 'DONE' as const, done_comment: null, deps: '["r1"]', verification_root_id: 'c1' };
+  const gate = (pipeline: string, ...chain: object[]) => {
+    const dep = codeDep(pipeline);
+    return evaluateDeps({ type: 'chore', deps: '["c1"]' }, (id) => (id === 'c1' ? dep : undefined), () => [dep, ...chain] as never);
+  };
+  const solo = () => [{ id: 'code', kind: 'code', role: 'code', terminal: true }];
+
+  createKanbanPipeline({ id: 'flow', name: 'Flow', steps: steps() }, alice, { checkModels: anyModel });
+  // `definitionFor` follows the live row; the gate does not.
+  assert.equal(definitionFor('flow').id, 'flow');
+  assert.equal(gate('flow').ok, false, 'waits for the merge');
+  assert.equal(gate('flow', review).ok, false, 'a passing review is not the merge');
+  assert.deepEqual(gate('flow', review, merge), { ok: true });
+
+  // Edited into a code-only pipeline: had the gate followed it, DONE alone
+  // would release the dependent before any merge.
+  updateKanbanPipeline('flow', { steps: solo() }, alice, { checkModels: anyModel });
+  assert.equal(definitionFor('flow').steps.length, 1);
+  assert.equal(gate('flow').ok, false, 'still waits after the edit');
+  assert.deepEqual(gate('flow', review, merge), { ok: true });
+
+  deleteKanbanPipeline('flow', alice);
+  assert.equal(gate('flow').ok, false, 'still waits after the delete');
+  assert.deepEqual(gate('flow', review, merge), { ok: true });
+
+  // A user pipeline created code-only is held the same way in this part.
+  createKanbanPipeline({ id: 'solo', name: 'Solo', steps: solo() }, alice, { checkModels: anyModel });
+  assert.equal(gate('solo').ok, false);
+
+  // The built-ins are unchanged: code-self and code-group release on DONE,
+  // full waits for the merge.
+  assert.deepEqual(gate('code-self'), { ok: true });
+  assert.deepEqual(gate('code-group'), { ok: true });
+  assert.equal(gate('full').ok, false);
+  assert.deepEqual(gate('full', review, merge), { ok: true });
 });

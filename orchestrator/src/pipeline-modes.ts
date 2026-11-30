@@ -141,6 +141,15 @@ export function setUserPipelineResolver(resolver: UserPipelineResolver | null): 
   userPipelineResolver = resolver;
 }
 
+/** The built-in definition of a `tasks.pipeline` value, never a stored one:
+ *  any other value, a user pipeline id included, falls back to `full`. For a
+ *  reader that must not follow a user pipeline's live row, which its owner
+ *  can edit or delete while a chain runs (the dependency gate, until it reads
+ *  the root's frozen copy). */
+export function builtinDefinitionFor(pipeline: unknown): PipelineDefinition {
+  return BUILTIN_DEFINITIONS[isBuiltinPipelineId(pipeline) ? pipeline : DEFAULT_PIPELINE];
+}
+
 /** The definition of a `tasks.pipeline` value: a built-in first, then a
  *  stored user pipeline. Null, undefined and any unknown value (a typo,
  *  another case, an inherited prototype key, a user pipeline deleted since)
