@@ -48,7 +48,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTaskRefusal, isPlausibleGitRef } from '../../task-git.js';
 import { taskOriginFromRequest, withTaskOrigin } from '../../task-origin.js';
-import { backendRefusal, landingRefusal, pipelineRefusal, planGroupRefusal, projectRefusal } from './task-field-guards.js';
+import { backendRefusal, landingRefusal, planGroupRefusal, projectRefusal, taskPipelineRefusal } from './task-field-guards.js';
 import { isClosingOnly, parseTaskUpdateBody } from './task-update-body.js';
 import { parseAttachSeriesBody, parseMarkMergedBody, parseTaskCloseBody } from './task-write-bodies.js';
 import { parsePipelineCreateBody, parsePipelineRunBody, parsePipelineUpdateBody } from './pipeline-body.js';
@@ -795,7 +795,7 @@ export function createTaskFromBody(
   }
   // Strict validation: an unknown value would silently disable
   // the review if it were let through. Reject instead of guessing.
-  const fieldRefusal = pipelineRefusal(body.pipeline) ?? backendRefusal(body) ?? projectRefusal(body.project)
+  const fieldRefusal = taskPipelineRefusal(body.pipeline, viewerFromRequest(req)) ?? backendRefusal(body) ?? projectRefusal(body.project)
     ?? planGroupRefusal(body.plan_group);
   if (fieldRefusal) return { status: 400, json: { ...apiError('task_field_invalid', fieldRefusal, { detail: fieldRefusal }) } };
   const planGroup = parsePlanGroup(body.plan_group);

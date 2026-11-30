@@ -209,7 +209,6 @@ const TOOLS = [
         },
         pipeline: {
           type: 'string',
-          enum: ['full', 'code-self', 'code-group'],
           description:
             'What follows a `code` task. Absent or "full" (default): ' +
             'auto review + merge + doc. "code-self": no review, no doc, the coder ' +
@@ -217,8 +216,10 @@ const TOOLS = [
             'review, no doc, a final `merge` task (to be created, in deps on the ' +
             'whole group) consolidates. The code-* modes are the daytime mode the user ' +
             'picks to move fast; they also disable the verification loop. ' +
+            'Any other value is the id of a Kanban pipeline a person wrote ' +
+            '(kanban_pipeline_list): refused when unknown or not visible to your account. ' +
             'NEVER set these on your own initiative — only on the user\'s explicit ' +
-            'answer to the split question.',
+            'answer to the split question, or the series plan commands.',
         },
         group_id: {
           type: 'string',
@@ -783,8 +784,8 @@ const TOOLS = [
         base: { type: 'string', description: 'Branch the `code` task starts from (usually "main").' },
         pipeline: {
           type: 'string',
-          enum: ['full', 'code-self', 'code-group'],
-          description: 'What follows a `code` task. Never set on your own initiative — only on the user\'s answer.',
+          description: 'What follows a `code` task: full, code-self, code-group or the id of a Kanban pipeline (kanban_pipeline_list). ' +
+            'Never set on your own initiative — only on the user\'s answer.',
         },
         project: {
           type: 'string',

@@ -2222,7 +2222,7 @@ async function cmdTaskCreate(argv) {
   if (!title || !agent) {
     process.stderr.write('usage: timon task create --title TEXT --agent NAME [--description D] [--priority 1-5]\n' +
       '       [--type code|review|merge|research|doc|chore] [--project SLUG] [--base BRANCH]\n' +
-      '       [--pipeline full|code-self|code-group] [--group-id ID] [--plan-group NAME] [--todo ID] [--landing pr|local]\n' +
+      '       [--pipeline full|code-self|code-group|ID] [--group-id ID] [--plan-group NAME] [--todo ID] [--landing pr|local]\n' +
       '       [--backend NAME] [--model SLUG] [--permission-mode default|acceptEdits|bypassPermissions]\n' +
       '       [--fallback-backend NAME|none] [--fallback-model SLUG]\n' +
       '       [--deps id1,id2] [--scheduled ISO] [--extra-skills s1,s2] [--extra-mcp m1,m2]\n' +
@@ -2230,8 +2230,10 @@ async function cmdTaskCreate(argv) {
     process.exit(64);
   }
   await assertBackend('task create', backend);
-  if (pipeline && !['full', 'code-self', 'code-group'].includes(pipeline)) {
-    process.stderr.write(`timon task create: --pipeline must be 'full', 'code-self' or 'code-group' (got: ${pipeline})\n`);
+  // A built-in, or the id of a Kanban pipeline (`timon task pipeline list`):
+  // only its shape is checked here, the daemon refuses one the caller cannot see.
+  if (pipeline && !/^[a-z][a-z0-9_-]{0,39}$/.test(pipeline)) {
+    process.stderr.write("timon task create: --pipeline must be 'full', 'code-self', 'code-group' or a Kanban pipeline id (see timon task pipeline list)\n");
     process.exit(64);
   }
   if (landing && landing !== 'pr' && landing !== 'local') {
