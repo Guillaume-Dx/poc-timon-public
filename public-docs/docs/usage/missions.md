@@ -43,17 +43,20 @@ Many missions are not conversations you started: Kanban tasks, routines and trig
 | **Kanban task** | A task of the Kanban. |
 | **Routine / trigger** | A routine or a trigger, through the task it created. |
 | **Another agent** | An agent that delegated the work, or that woke this one with a message. |
-| **System** | Timon itself: recovery after a crash, documentation, workflows. |
+| **System** | Timon itself: recovery after a crash, documentation, workflows, and the scheduled jobs of a plugin. |
 
 **Automated** keeps everything except your own conversations. In the chat, untick **Automated missions** in the filter menu of the mission list to show only your own conversations; the mission you have open stays listed.
+
+The Missions table nests its rows the way the chat list groups them by orchestrator: a task, a wake-up or a sub-mission sits one level under the highest mission that launched it. When that mission is older than the table, or hidden by a filter, it is shown dimmed above its missions to place them, and not counted. A wake-up that answers another agent's request sits under the mission that asked. Wake-ups saved before this grouping existed are placed the same way when Timon updates, if the mission they continue can be found for sure; the others stay on their own.
 
 ## The missions list of the chat
 
 The top of the list says what it shows, such as **All · 300** or **coder · 12**. The funnel button next to it opens the filter menu, and wears a dot when a choice differs from the default:
 
+- **Show** switches between **Current missions** and **Archives**, the missions you archived (see [Archiving a mission](#archiving-a-mission)).
 - **Role** keeps the missions of one role, with the number of each. A mission whose agent has no role is under **other**.
 - **Automated missions** shows the missions you did not start yourself (on by default).
-- **Group by orchestrator** puts each mission under the highest mission of the list that launched it, directly or not: a task, its review, its merge and what they spawned all sit under the orchestrator, on a lightly tinted panel joined to it by a thin line. The orchestrator shows how many missions it holds; click that number to fold or unfold them. Groups start folded, except the one holding the mission you have open. A mission whose launcher is not in the list stays on its own. With **Automated missions** off, the missions inside a group stay visible. With a **Role** chosen, an orchestrator of another role stays above its missions of that role to show where they come from: it is dimmed and not counted in the total.
+- **Group by orchestrator** puts each mission under the highest mission that launched it, directly or not: a task, its review, its merge, what they spawned, the orchestrator's own wake-ups to read their results, and a mission a plugin started for one of them all sit under the orchestrator, on a lightly tinted panel joined to it by a thin line. The orchestrator heads its group even when it is older than the missions the list loaded, or belongs to another project. The orchestrator shows how many missions it holds; click that number to fold or unfold them. Groups start folded, except the one holding the mission you have open. A mission nothing launched stays on its own. With **Automated missions** off, the missions inside a group stay visible. With a **Role** chosen, an orchestrator of another role stays above its missions of that role to show where they come from: it is dimmed and not counted in the total.
 - **Unfold sub-agents** opens every group by default (off by default; available while **Group by orchestrator** is on).
 - **Avatar** shows the agent's face on each row (on by default).
 
@@ -61,15 +64,72 @@ These choices are remembered for your account, except the role, which applies to
 
 `GET /api/missions?origin=user` (or `automated`, `task`, `routine`, `agent`, `system`) applies the same filter, and each mission carries its `origin`.
 
+### Searching past missions
+
+The field at the top of the list finds a mission among all those your account can see, in every project:
+
+- type the start of its id (four characters at least, such as `51e1a754`), or the whole id, to find it by id;
+- type words to find the missions where they were said: in the first message or in what you and the agent wrote. Tool output is not searched. Several words must all appear, `"rate limit"` in quotes looks for the exact phrase, and `deploy*` for every word starting with `deploy`.
+
+There is one row per mission: its title, an excerpt with the words found highlighted (or the id, for a search by id), its agent and when it was said. Click a row to open the mission; Enter opens the first one. The icon on the right of a row copies the mission's id. Empty the field, or press Escape, to see the list again. While Timon is still indexing an older history, a line says that some missions may be missing.
+
+From the API, `GET /api/missions/find?q=<words or id>` returns the same rows (`limit` from 1 to 50, 30 by default, and optionally `agent` or `project`). Agents search with the `mission_search` tool.
+
 ### Reading the whole list through the API
 
 `GET /api/missions` returns the newest missions first, 100 by default. `limit` takes 1 to 1000; a value outside that range, or not a whole number, is refused with a 400 instead of being cut down. Next to `missions`, the response carries `has_more` and `next_cursor`: while `has_more` is `true`, pass `next_cursor` back as `before` to read the next page, until `next_cursor` is `null`. The pages follow each other without a mission twice or a mission skipped.
 
+`ancestors=1` adds an `ancestors` array next to `missions`: the missions the page names as `parent_mission_id` without carrying them, and their own parents, a few levels up, read past the page's filters but only among the missions your account can see. They are not part of the page: neither `limit` nor the cursor counts them.
+
+`archived` says what to do with the missions you archived: `hide` (the default) leaves them out, `only` returns them alone, `include` returns both, each mission carrying `archived: true` or `false`. It applies to a signed-in person only: an agent or the `timon` command line has no archive and always reads every mission.
+
+`pinned=1` adds, on the first page only, a `pinned_missions` array: the missions you pinned that the page does not carry because they are older, read with the same filters. Each mission of every array carries `pinned` and `pinned_at` (when you pinned it, in milliseconds, or `null`). Like the archive, pins belong to a signed-in person: for an agent or the command line, `pinned_missions` is empty.
+
 `task_id` keeps the missions of one Kanban task, for example `GET /api/missions?task_id=<task id>`, and combines with `agent`, `project`, `status`, `origin` and `before`. Like every filter, it only returns the missions your account can see.
+
+### Pinning a mission
+
+To keep a mission at the top of the chat's Missions list, right-click it and choose **Pin**. Pinned missions come first, the most recently pinned on top, then the others by latest activity; a small pin marks them. A pinned mission stays at the top however long ago it ran. **Unpin**, in the same menu, sends it back among the others.
+
+When the list is grouped by orchestrator, a group moves to the top when its head is pinned; a pinned mission inside a group stays in its group. The filters apply to pinned missions too: hiding automated missions or choosing a role hides the pinned ones that do not match.
+
+Pins are yours alone: another account that sees the mission does not see your pin. Archiving a pinned mission unpins it, and pinning a mission takes it out of your archive.
+
+Through the API, `POST /api/missions/<id>/pin` and `POST /api/missions/<id>/unpin`, with an empty JSON body, pin and unpin a mission for the signed-in account. An anonymous request is refused (401), and so is an agent's or the command line's (403), which have no pins.
+
+### Archiving a mission
+
+To take a mission out of your list without stopping or deleting it, right-click it and choose **Archive**. A dialog says what it does first: the mission leaves your list, but its conversation stays in the database, what the agents learned from it stays in their memory, agents still find it when they search past missions, and if it is running, it keeps running. Tick **Don't show this message again** to archive directly the next times; **Show closed cards again**, in the **…** menu of **Settings › System › Updates**, brings the message back.
+
+Archiving is yours alone: another account that sees the mission keeps it in its list. A chat opened on an agent no longer lands on a mission you archived. To find one again, choose **Archives** under **Show** in the filter menu: you can open it from there, and **Restore** in its right-click menu puts it back in your list.
+
+Through the API, `POST /api/missions/<id>/archive` and `POST /api/missions/<id>/unarchive` archive and restore a mission for the signed-in account. An anonymous request is refused, and so is an agent's or the command line's, which have no archive.
+
+### Deleting a mission for good
+
+To remove a mission for good, stop it first, then right-click it and choose **Delete**. A red warning says the mission will be lost forever, with no way to bring it back, and lists what goes: its whole conversation and trace, its place in the agents' search of past missions, and its attachments and the files it produced in Timon. It also lists what stays: its tasks remain on the board, the missions it launched remain (they simply no longer have a parent), and what the agents learned from it remains in their memory. **Archive**, next to **Delete**, takes it out of your list and keeps everything instead.
+
+**Delete** appears only for a mission that is not running, and only for its owner or a superadmin.
+
+Through the API, `POST /api/missions/<id>/purge`, with an empty JSON body, deletes the mission for the signed-in person. An anonymous request is refused (401); an agent's or the command line's is refused too (403), as is a mission someone else owns unless you are a superadmin; a running mission answers 409. `DELETE /api/missions/<id>` does not delete anything: it stops a running mission.
+
+### Forking a mission
+
+To continue a conversation in a new one while keeping the original as it is, right-click it in the chat's Missions list and choose **Fork**. Timon first summarises the conversation (a notice waits with you meanwhile), then starts a new mission on the same agent, seeded with that summary, and opens it in an island to the right of the page; with no workspace on screen, the chat switches to it. The new mission is named after its source, `<source title> (fork)`, and you can rename it like any other.
+
+A forked mission shows a small fork mark in the list; hover it to read which conversation it came from. If that conversation is not one you can see, the mark only says it came from another one.
+
+Through the API, `POST /api/missions/<id>/fork` forks a mission you can see. Its JSON body may name another `agent`, a first `message`, a `backend`, `model` or `reasoning_effort`, and a `title`; without them, the fork keeps the source's agent and is named after it. An anonymous request is refused (401), and a mission you cannot see answers 404. Agents use `mission_fork` and the command line `timon mission fork`.
 
 ## The name of a mission
 
-The lists name a mission by its title: the one you typed (**Rename** in the chat list's right-click menu), the one its launcher gave it (a Kanban task's title, a workflow node, `timon spawn --title "Short name"` or the `title` of `mission_spawn`), or the one Timon generates at the end of the first reply of a conversation you opened. Without any, the first line of the message is shown. Which model writes the generated titles, and whether they are generated at all, is chosen in [Settings → Missions](settings.md#conversation-titles).
+The lists name a mission by its title, in this order of precedence:
+
+1. the one you typed (**Rename** in the chat list's right-click menu), which nothing replaces;
+2. the one its launcher gave it: a Kanban task's title, a workflow node, `timon spawn --title "Short name"` or the `title` of `mission_spawn`. A mission an agent delegates without a title is named after the mission that delegated it, `<parent title> – <role> – #<n>`, where the role is the one set on the agent and `n` counts the missions that parent delegated. If the parent has no title yet when it delegates, its missions get theirs as soon as it does;
+3. the one Timon generates for a conversation you opened, from your first messages only (up to three), at the end of a reply.
+
+Without any, the first line of the message is shown. In the chat's mission list, a title takes up to two lines and ends with an ellipsis beyond; hover it to read it whole. Which model writes the generated titles, and whether they are generated at all, is chosen in [Settings → Missions](settings.md#conversation-titles).
 
 The same right-click menu has **Copy ID**, Timon's own id of the mission, and **Copy CLI session ID**, the id of the session of the command-line tool that runs it (a Claude Code session, a Codex thread…), shown shortened beside the entry and copied in full. Give both when you report a problem. The entry is missing until the tool has started its session; a mission resumed later may carry a new one.
 
@@ -294,7 +354,8 @@ For one chat, right-click an agent in the side bar or a cell header (or focus it
 An agent's conversation can also sit **next to the page** you are on — the Kanban, a project, or another conversation — in an island of its own, the way a terminal does (see [Terminal › Next to a page](terminal.md#next-to-a-page-split-the-screen)).
 
 - **Drag** an agent's chip from the top bar, or a conversation from the **Missions** list, onto the page: onto an edge for a column or a stack, onto the centre for a tab. A chip that shows a running conversation opens that conversation.
-- Or **right-click** the chip or the conversation and choose **Open to the right**, **Open to the left**, **Open below**, **Open above** or **Open in a tab**.
+- Or **right-click** the chip and choose **Open to the right**, **Open to the left**, **Open below**, **Open above** or **Open in a tab**.
+- Or **right-click** the conversation in the **Missions** list: the first line of its menu, **Open**, holds three buttons, a popup, an island to the right and an island to the left (hover one to read its name, or move between them with the arrow keys). Below 768 px it holds a single button that opens the conversation in a tab.
 - A chat opened without a conversation first asks which one to continue, or starts a new one. The island remembers the conversation: reloading the page reopens it. Opening the same conversation twice brings its tab to the front instead.
 - Each panel keeps the agent it shows. Picking another agent's conversation from a panel's **Missions** list titles that panel after the other agent, and the view stays the one you opened: when you come back to it, from its agent's chip in the top bar or after a reload, every panel shows what it showed. With the chat alone on screen, picking another agent's conversation opens that agent's chat instead.
 - Only one chat of the page shows its widget columns: the one you last clicked in. The others show the buttons of their columns at the top; clicking one makes that chat the active one. A chat in a narrow island folds its columns into panels, as on a narrow window.

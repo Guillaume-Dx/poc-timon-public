@@ -71,6 +71,7 @@ import { thirdPartyPluginVisible } from '../users/surfaces.js';
 import { DICTATION_DAEMON_BODY_LIMIT, registerRouteBodyLimit } from './route-body-limit.js';
 import {
   currentPluginOwnerUserId,
+  currentPluginCallerMission,
   pluginCallByPerson,
   pluginCallUnattended,
   currentPluginCaller,
@@ -479,7 +480,7 @@ export type PluginHost = {
     list(pluginId: string, prefix: string): { key: string; value: string }[];
   };
   missions: {
-    spawn(input: PluginMissionInput & { channel: string; ownerUserId?: string | null }): Promise<string>;
+    spawn(input: PluginMissionInput & { channel: string; ownerUserId?: string | null; parentMissionId?: string }): Promise<string>;
     get(id: string, viewer: DbViewer | null): unknown;
     list(opts: { limit?: number; agents?: string[]; status?: string }, viewer: DbViewer | null): unknown[];
   };
@@ -1375,10 +1376,14 @@ export function createPluginContext(
         // `channel` is ENFORCED and never taken from the caller: this makes a
         // mission triggered by a plugin traceable back to it. Owner follows
         // the request caller, or `plugin:<id>` for a job (M.5 / M.7).
+        // The parent comes from the authenticated caller and is always written
+        // after `input`: a plugin cannot file its mission under a mission that
+        // did not call it.
         return host.missions.spawn({
           ...input,
           channel: `plugin:${id}`,
           ownerUserId: currentPluginOwnerUserId(id),
+          parentMissionId: currentPluginCallerMission(),
         });
       },
       async get(missionId: string): Promise<unknown> {
@@ -2101,7 +2106,7 @@ export function daemonHost(ctx: Context): PluginHost {
     missions: {
       async spawn(input) {
         const { spawnAgent } = await import('../agent.js');
-        return spawnAgent(input.agent, input.mission, { channel: input.channel, meta: input.meta }, {
+        const missionId = await spawnAgent(input.agent, input.mission, { channel: input.channel, meta: input.meta }, {
           ownerUserId: input.ownerUserId,
           modelOverride: input.model ?? null,
           backendOverride: input.backend ?? null,
@@ -2113,6 +2118,12 @@ export function daemonHost(ctx: Context): PluginHost {
             : null,
           title: typeof input.title === 'string' ? input.title.slice(0, 200) : null,
         });
+        // Placement only, like a wake: no parent agent, so the plugin's mission
+        // never reports to the caller as a delegation would.
+        if (input.parentMissionId && dbApi.getMission(input.parentMissionId)) {
+          dbApi.setMissionLineage(missionId, { parentMissionId: input.parentMissionId });
+        }
+        return missionId;
       },
       get: (missionId, viewer) => scopedDb(viewer).getMission(missionId),
       list: (opts, viewer) => scopedDb(viewer).listMissions(opts.limit ?? 50, opts.agents, opts.status),

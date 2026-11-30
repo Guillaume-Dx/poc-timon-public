@@ -4050,6 +4050,7 @@
     "groupByOrchestrator": "Agrupar por orquestrador",
     "expandSubagents": "Expandir subagentes",
     "avatar": "Avatar",
+    "open": "Abrir",
     "newMission": "Nova missão",
     "working": "Trabalhando",
     "expandGroup": "Mostrar {count, plural, one {a missão dele} other {as # missões dele}}",

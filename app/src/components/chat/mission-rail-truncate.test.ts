@@ -1,6 +1,6 @@
 /**
- * A mission's title stays on one line in the rail, ending with an ellipsis, in
- * the desktop client too. Its Chromium (Electron 33 = Chromium 130) gives
+ * A mission's title wraps to two lines at most in the rail, the second ending
+ * with an ellipsis, in the desktop client too. Its Chromium (Electron 33 = Chromium 130) gives
  * `<button>` `align-items: flex-start` in its UA stylesheet, where current
  * browsers give `normal`: the row's `flex-col` button then sized its children to
  * the title, which overflowed the card and the widget (measured: title 478px in
@@ -39,8 +39,18 @@ test('globals.css resets the UA align-items of buttons, in the base layer', () =
   assert.doesNotMatch(outside, rule);
 });
 
-test('the rail row stretches its children and truncates the title', () => {
+test('the rail row stretches its children and clamps the title to two lines', () => {
   const src = read('./mission-rail.tsx');
   assert.match(src, /'flex w-full flex-col items-stretch [^']*'/, 'the row button spells out `items-stretch`');
-  assert.match(src, /flex min-w-0 flex-1 flex-col[\s\S]{0,400}?<span className="truncate /, 'the title is a `truncate` span under a `min-w-0` column');
+  const title = /flex min-w-0 flex-1 flex-col[\s\S]{0,600}?<span className="([^"]*)"[^>]*>\s*\{title\.slice/.exec(src);
+  assert.ok(title, 'the title span sits under a `min-w-0` column');
+  const classes = (title[1] ?? '').split(/\s+/);
+  assert.ok(classes.includes('line-clamp-2'), 'the title is clamped to two lines');
+  assert.ok(classes.includes('min-w-0') && classes.includes('break-words'), 'a long unbroken word wraps instead of widening the row');
+  assert.ok(!classes.includes('truncate'), 'a one-line `truncate` would cancel the second line');
+});
+
+test('the working dot stays on the first line of a wrapped title', () => {
+  const src = read('./mission-rail.tsx');
+  assert.match(src, /<div className="flex items-start gap-1\.5">\s*\{!showAvatar && state === 'thinking' && <span className="mt-\[5px\][^"]*"><WorkingDot \/>/);
 });

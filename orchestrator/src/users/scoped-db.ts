@@ -14,12 +14,15 @@ export function scopedDb(viewer: DbViewer | null) {
     listMissions: (limit?: number, agents?: string[], status?: string, origin?: MissionOriginFilter, page?: MissionListPage) =>
       dbApi.listMissions(limit, agents, status, viewer, origin, page),
     listActiveMissions: (endedSince: number) => dbApi.listActiveMissions(endedSince, viewer),
-    listLatestMissionCandidates: (agent: string, window?: number) =>
-      dbApi.listLatestMissionCandidates(agent, viewer, window),
+    listLatestMissionCandidates: (agent: string, window?: number, archivedFor?: string) =>
+      dbApi.listLatestMissionCandidates(agent, viewer, window, archivedFor),
     getMission: (id: string) => dbApi.getMission(id, viewer),
+    listMissionRowsByIds: (ids: readonly string[]) => dbApi.listMissionRowsByIds(ids, viewer),
     readableMissionIds: (ids: readonly string[]) => dbApi.readableMissionIds(ids, viewer),
     searchMissions: (opts: Parameters<typeof dbApi.searchMissions>[0]) =>
       dbApi.searchMissions({ ...opts, viewer }),
+    findMissionsByIdPrefix: (opts: Parameters<typeof dbApi.findMissionsByIdPrefix>[0]) =>
+      dbApi.findMissionsByIdPrefix({ ...opts, viewer }),
     listChildMissions: (parentId: string) => dbApi.listChildMissions(parentId, viewer),
     listMissionsByTask: (taskId: string) => dbApi.listMissionsByTask(taskId, viewer),
     listMissionsByTrace: (traceId: string) => dbApi.listMissionsByTrace(traceId, viewer),

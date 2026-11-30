@@ -301,6 +301,35 @@ test('a mission spawned by a plugin always carries its channel', async () => {
   await root.fiber.dispose();
 });
 
+test('a mission a plugin spawns for a calling mission is placed under it, never under one the plugin names', async () => {
+  const { runPluginRequest, identityFromRequest } = await import('./als.js');
+  const root = new Context();
+  const { ctx } = await pluginFiber(root);
+  const parents: (string | undefined)[] = [];
+  const plugin = createPluginContext(ctx, {
+    manifest: manifestOf('placer', ['missions:spawn']),
+    version: '1.0.0',
+  }, fakeHost({
+    missions: {
+      spawn: async (input) => { parents.push(input.parentMissionId); return 'm-1'; },
+      get: () => undefined,
+      list: () => [],
+    },
+  }));
+  withPolicy({ spawn: { approved: ['placer'] } });
+  const smuggled = { agent: 'demo', mission: 'job', parentMissionId: 'forged' } as Parameters<typeof plugin.missions.spawn>[0];
+  // A job: no caller, and the key a plugin slips into its input is dropped.
+  await plugin.missions.spawn(smuggled);
+  // A request made with a mission's token: that mission is the parent.
+  const req = { auth: { kind: 'api-token', user: null, isSuperadmin: true, permissions: ['*'], missionId: 'caller-mission' } } as unknown as express.Request;
+  await runPluginRequest(identityFromRequest(req), () => plugin.missions.spawn(smuggled));
+  // A person's session: nobody to nest under.
+  const person = { auth: { kind: 'session', user: null, isSuperadmin: true, permissions: ['*'] } } as unknown as express.Request;
+  await runPluginRequest(identityFromRequest(person), () => plugin.missions.spawn(smuggled));
+  assert.deepEqual(parents, [undefined, 'caller-mission', undefined]);
+  await root.fiber.dispose();
+});
+
 test('events are filtered, and unsubscribing follows the fiber', async () => {
   const root = new Context();
   const { ctx, dispose } = await pluginFiber(root);

@@ -38,6 +38,7 @@ import { dropAgentMemory, holdAgentMemory, restoreAgentMemory } from './agent-me
 import { listProjects, readRoles, writeRoles, readProjectMemory } from './projects.js';
 import { buildGlobalDigest } from './global-digest.js';
 import { enqueueMissionReturn } from './mission-return.js';
+import { nameDelegatedMission } from './mission-title-delegated.js';
 import { moduleActive } from './kernel/module-state.js';
 import { apiBaseUrl } from './api-url.js';
 import { bus, type AgentEventSnapshot } from './bus.js';
@@ -531,6 +532,18 @@ export function getTurnState(
 ): { turnActive: boolean; turnSince: number } | null {
   const a = running.get(missionId);
   return a ? { turnActive: a.turnActive, turnSince: a.turnSince } : null;
+}
+
+/**
+ * A one-shot process that already printed its `result` but has not exited yet.
+ * `turn_complete` leaves on that `result`, while the entry stays in `running`
+ * until the close: a message sent meanwhile gets `turn_in_flight`, and a resume
+ * is refused because the process is "still alive". Whoever delivers to the
+ * mission must count it as busy until the close removes it.
+ */
+export function oneShotStillExiting(missionId: string): boolean {
+  const a = running.get(missionId);
+  return !!a && !a.backend.persistentProcess && !a.turnActive;
 }
 
 /** The turn as the clients read it (`turn_active`, `turn_complete`): the live
@@ -1812,6 +1825,8 @@ export async function spawnAgent(
   if (opts.parentMissionId) {
     const parent = dbApi.getMission(opts.parentMissionId);
     dbApi.setMissionLineage(missionId, { parentMissionId: opts.parentMissionId, parentAgent: parent?.agent_name });
+    // `<parent title> – <role> – #n` unless the launcher named it (TODO #383).
+    nameDelegatedMission(missionId);
   }
   // Persist any LLM override BEFORE spawnTurn runs — spawnTurn reads the
   // row to apply them every turn.

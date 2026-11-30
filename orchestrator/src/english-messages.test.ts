@@ -77,7 +77,7 @@ const LITERAL_EXCEPTIONS: ReadonlyArray<{ file: string; fragment: string; why: s
   },
   {
     file: 'db.ts',
-    fragment: "snippet(mission_search_fts, 0, '«', '»'",
+    fragment: "snippet(mission_search_fts, 0, coalesce(?, '«'), coalesce(?, '»')",
     why: 'highlight markers of the mission search snippets, a contract with the app',
   },
   ...['«', '»'].map((quote) => ({

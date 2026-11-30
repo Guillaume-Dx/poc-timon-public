@@ -799,6 +799,8 @@ export async function forkMission(opts: {
   backendOverride?: string | null;
   modelOverride?: string | null;
   reasoningEffort?: string | null;
+  /** Display name of the fork (`preset`); absent, it gets a generated one. */
+  title?: string | null;
 }): Promise<{ missionId: string; summary: string; cached: boolean }> {
   const src = dbApi.getMission(opts.sourceMissionId);
   if (!src) throw new Error(`mission ${opts.sourceMissionId} not found`);
@@ -825,6 +827,7 @@ export async function forkMission(opts: {
       modelOverride: opts.modelOverride ?? null,
       reasoningEffort: opts.reasoningEffort ?? null,
       ownerUserId: src.owner_user_id ?? null,
+      title: opts.title ?? null,
     },
   );
   dbApi.setForkedFrom(newMissionId, opts.sourceMissionId);

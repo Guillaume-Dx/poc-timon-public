@@ -763,7 +763,8 @@ export function seriesPlanRefusal(input: RequestInput): string | null {
     return 'This mission runs a Kanban task: its brief is the whole scope. Do the work here, '
       + 'in this mission — do not open the Kanban planner (`kanban_plan`).';
   }
-  if (m.parent_mission_id) {
+  // A wake is nested under the series pilot for display, not delegated by it.
+  if (m.parent_mission_id && m.source_channel !== 'wake') {
     return `This mission was delegated to you${m.parent_agent ? ` by ${m.parent_agent}` : ''}: its brief is your scope, `
       + 'and the way to run it was already decided. Do the work here, in this mission — do not open the Kanban planner (`kanban_plan`), '
       + 'and do not split it into Kanban tasks or sub-missions.';

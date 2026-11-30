@@ -14,7 +14,8 @@ import { initializeTeamOnboarding, readTeamState } from './onboarding-team-state
  *     any confusion if another agent one day runs in the knowledge vault)
  *   - documented_at IS NULL (idempotency — prevents a retry from re-spawning)
  *   - if a task is linked: type ∈ {code, review, merge} (not doc/research/chore)
- *   - if no task (conversational chat): >= 5 user turns
+ *   - if no task (conversational chat): >= 5 messages sent into it — tool
+ *     results, which a CLI echoes back as `user` events, are not counted
  *
  * Idempotency: `documented_at` set AHEAD of the spawn (lock). If the spawn
  * throws, the flag stays set — we prefer stalling to duplicating.
@@ -68,7 +69,7 @@ function shouldDocument(missionId: string): { ok: boolean; reason?: string; proj
     // The inline librarian only handles the chat missions without an associated task.
     return { ok: false, reason: `task.type=${task.type} (handled by doc-task)`, projectSlug: null };
   } else {
-    const turns = dbApi.countUserTurns(missionId);
+    const turns = dbApi.countUserMessages(missionId);
     if (turns < MIN_TURNS_FOR_CHAT) {
       return { ok: false, reason: `chat ${turns} turns < ${MIN_TURNS_FOR_CHAT}`, projectSlug: null };
     }

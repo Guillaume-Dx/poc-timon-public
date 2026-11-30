@@ -1,0 +1,276 @@
+/**
+ * TODO #252 — deleting a mission for good. `POST /api/missions/:id/purge` is
+ * not `DELETE /api/missions/:id` (which stops a mission): it takes the
+ * conversation, everything derived from it and its folders, in one
+ * transaction, and lets what outlives it (tasks, children, learnings, audit
+ * trails) go on without the link. Only a signed-in person purges, their own
+ * missions unless they are a superadmin, and never a running one.
+ */
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import type { AddressInfo } from 'node:net';
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import express from 'express';
+import { postTestAccount } from '../../../tests/helpers/accounts.js';
+
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-mission-purge-'));
+await import('../../../tests/helpers/paid-license.js');
+process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
+
+const { createDaemonAuthMiddleware } = await import('../http/auth.js');
+const { registerRoutes: registerUserRoutes } = await import('../users/routes.js');
+const { registerRoutes: registerMissionRoutes } = await import('./routes.js');
+const { db, dbApi } = await import('../../db.js');
+const { SESSION_COOKIE } = await import('../../users/session.js');
+const { MISSION_REFERENCES, NOT_MISSION_REFERENCES, missionFolders, purgeMissionRows } = await import('../../mission-purge.js');
+const { chatAttachmentsRoot } = await import('../../chat-attachments.js');
+const { whileTurnPrepares } = await import('../../agent.js');
+const { ensureEgressSchema } = await import('../../egress/journal.js');
+const { ensureSecretRequestSchema } = await import('../../secrets/requests.js');
+await import('../../backends/account-launch.js');
+ensureEgressSchema();
+ensureSecretRequestSchema();
+
+const TOKEN = 'witness-daemon-token';
+
+const app = express();
+app.use(createDaemonAuthMiddleware({ token: TOKEN, required: true }));
+app.use(express.json());
+registerUserRoutes(app, { setupPolicy: 'free' });
+registerMissionRoutes(app);
+
+const server = app.listen(0, '127.0.0.1');
+await once(server, 'listening');
+const { port } = server.address() as AddressInfo;
+const base = `http://127.0.0.1:${port}`;
+test.after(() => { server.close(); });
+
+function sessionCookie(res: Response): string | undefined {
+  for (const line of res.headers.getSetCookie()) {
+    const match = new RegExp(`(?:^|,\\s*)${SESSION_COOKIE}=([^;]+)`).exec(line);
+    if (match?.[1]) return decodeURIComponent(match[1]);
+  }
+  return undefined;
+}
+
+async function call(
+  path: string,
+  opts: { body?: unknown; cookie?: string; bearer?: string; method?: string } = {},
+): Promise<{ status: number; json: unknown; res: Response }> {
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) headers['content-type'] = 'application/json';
+  if (opts.cookie) headers.cookie = `${SESSION_COOKIE}=${encodeURIComponent(opts.cookie)}`;
+  if (opts.bearer) headers.authorization = `Bearer ${opts.bearer}`;
+  const res = await fetch(`${base}${path}`, {
+    method: opts.method ?? 'POST',
+    headers,
+    ...(opts.body === undefined ? {} : { body: JSON.stringify(opts.body) }),
+  });
+  return { status: res.status, json: await res.json(), res };
+}
+
+async function login(email: string, password: string): Promise<string> {
+  const res = await call('/api/auth/login', { body: { email, password } });
+  const cookie = sessionCookie(res.res);
+  assert.ok(cookie, `no session for ${email}`);
+  return cookie;
+}
+
+const purge = (id: string, opts: { cookie?: string; bearer?: string; body?: unknown } = {}) =>
+  call(`/api/missions/${id}/purge`, { body: {}, ...opts });
+
+const setup = await call('/api/auth/setup', {
+  body: { email: 'admin@example.com', name: 'Admin', password: 'admin-secret' },
+});
+assert.equal(setup.status, 201);
+const adminId = (setup.json as { user: { id: string } }).user.id;
+const created = await postTestAccount(dbApi, { email: 'bea@example.com', name: 'Bea', password: 'bea-secret' });
+assert.equal(created.status, 201);
+const beaId = (created.json as { user: { id: string } }).user.id;
+const admin = await login('admin@example.com', 'admin-secret');
+const bea = await login('bea@example.com', 'bea-secret');
+
+function mission(owner: string, agent = 'purge.agent'): string {
+  const id = randomUUID();
+  dbApi.createMission(id, agent, `brief of ${id}`, undefined, owner);
+  db.prepare(`UPDATE missions SET status = 'completed', ended_at = ? WHERE id = ?`).run(Date.now(), id);
+  return id;
+}
+const exists = (id: string) => dbApi.getMission(id) !== undefined;
+
+test('an anonymous request is refused, and nothing is deleted', async () => {
+  const id = mission(adminId);
+  assert.equal((await purge(id)).status, 401);
+  assert.ok(exists(id));
+});
+
+test('the daemon token and agents do not purge: only a person does', async () => {
+  const id = mission(adminId);
+  const r = await purge(id, { bearer: TOKEN });
+  assert.equal(r.status, 403);
+  assert.equal((r.json as { code?: string }).code, 'purge_person_only');
+  assert.ok(exists(id));
+});
+
+test('a purge request carries no field', async () => {
+  const id = mission(adminId);
+  assert.equal((await purge(id, { cookie: admin, body: { force: true } })).status, 400);
+  assert.ok(exists(id));
+});
+
+test('a person cannot purge a mission they cannot see', async () => {
+  const id = mission(adminId);
+  assert.equal((await purge(id, { cookie: bea })).status, 404);
+  assert.ok(exists(id));
+});
+
+test('a mission on its way to a turn is not purged', async () => {
+  const id = mission(beaId);
+  let release = (): void => {};
+  const preparing = whileTurnPrepares(id, () => new Promise<void>((done) => { release = done; }));
+  const r = await purge(id, { cookie: bea });
+  release();
+  await preparing;
+  assert.equal(r.status, 409);
+  assert.equal((r.json as { code?: string }).code, 'mission_running');
+  assert.ok(exists(id));
+});
+
+test('DELETE /api/missions/:id still only stops: it deletes nothing', async () => {
+  const id = mission(beaId);
+  const r = await call(`/api/missions/${id}`, { method: 'DELETE', cookie: bea });
+  assert.equal(r.status, 404); // no running agent
+  assert.ok(exists(id));
+});
+
+test('the owner purges their mission: the conversation goes, what outlives it stays', async () => {
+  const id = mission(beaId);
+  const other = mission(beaId);
+  dbApi.insertEvent(id, 'user', { text: 'hello purge' });
+  dbApi.insertEvent(other, 'user', { text: 'kept' });
+  // The brief's own search row, made findable by one word.
+  db.prepare(`UPDATE mission_search SET text = 'uniquepurgeneedle' WHERE mission_id = ?`).run(id);
+  const needle = () => (db.prepare(`SELECT COUNT(*) AS n FROM mission_search_fts WHERE mission_search_fts MATCH 'uniquepurgeneedle'`).get() as { n: number }).n;
+  assert.equal(needle(), 1);
+  dbApi.createNotification({ id: randomUUID(), type: 'report' as never, title: 'done', missionId: id, ownerUserId: beaId });
+  dbApi.insertLearning({ missionId: id, agent: 'purge.agent', kind: 'pitfall', text: 'a lesson' });
+  dbApi.setMissionArchived(beaId, id, true);
+  const child = mission(beaId, 'child.agent');
+  dbApi.setMissionLineage(child, { parentMissionId: id, parentAgent: 'purge.agent' });
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'a task', 'purge.agent', {});
+  db.prepare(`UPDATE tasks SET mission_id = ?, creator_mission_id = ? WHERE id = ?`).run(id, id, taskId);
+  const attachments = join(chatAttachmentsRoot(), id, randomUUID());
+  mkdirSync(attachments, { recursive: true });
+  writeFileSync(join(attachments, 'a.txt'), 'x');
+
+  const r = await purge(id, { cookie: bea });
+  assert.equal(r.status, 200, JSON.stringify(r.json));
+  const removed = (r.json as { removed: Record<string, number> }).removed;
+  assert.equal(removed['missions.id'], 1);
+  assert.equal(removed['events.mission_id'], 1);
+
+  assert.ok(!exists(id));
+  const count = (sql: string, ...args: unknown[]) => (db.prepare(sql).get(...args) as { n: number }).n;
+  assert.equal(count(`SELECT COUNT(*) AS n FROM events WHERE mission_id = ?`, id), 0);
+  assert.equal(count(`SELECT COUNT(*) AS n FROM events WHERE mission_id = ?`, other), 1);
+  assert.equal(count(`SELECT COUNT(*) AS n FROM mission_search WHERE mission_id = ?`, id), 0);
+  assert.equal(needle(), 0);
+  assert.equal(count(`SELECT COUNT(*) AS n FROM notifications WHERE mission_id = ?`, id), 0);
+  assert.equal(count(`SELECT COUNT(*) AS n FROM mission_stats WHERE mission_id = ?`, id), 0);
+  assert.equal(dbApi.missionArchivedAt(beaId, id), null);
+  // Kept, detached.
+  assert.equal(count(`SELECT COUNT(*) AS n FROM learnings WHERE text = 'a lesson' AND mission_id IS NULL`), 1);
+  assert.equal(dbApi.getMission(child)?.parent_mission_id ?? null, null);
+  const task = db.prepare(`SELECT mission_id, creator_mission_id FROM tasks WHERE id = ?`).get(taskId) as { mission_id: string | null; creator_mission_id: string | null };
+  assert.deepEqual({ ...task }, { mission_id: null, creator_mission_id: null });
+  assert.ok(!existsSync(join(chatAttachmentsRoot(), id)));
+  // Recorded, and a second purge finds nothing.
+  assert.equal(count(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'mission.purge' AND target = ?`, id), 1);
+  assert.equal((await purge(id, { cookie: bea })).status, 404);
+});
+
+test('a superadmin purges someone else\'s mission', async () => {
+  const id = mission(beaId);
+  assert.equal((await purge(id, { cookie: admin })).status, 200);
+  assert.ok(!exists(id));
+});
+
+test('every column that names a mission has a fate', () => {
+  const tables = (db.prepare(`SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE '%_fts%'`).all() as { name: string }[])
+    .map((t) => t.name);
+  const known = new Set([
+    ...MISSION_REFERENCES.map((r) => `${r.table}.${r.column}`),
+    ...NOT_MISSION_REFERENCES,
+  ]);
+  const missing: string[] = [];
+  for (const table of tables) {
+    for (const { name } of db.prepare(`SELECT name FROM pragma_table_info(?)`).all(table) as { name: string }[]) {
+      if (/mission/i.test(name) && !known.has(`${table}.${name}`)) missing.push(`${table}.${name}`);
+    }
+    for (const fk of db.prepare(`SELECT "table" AS target, "from" AS col FROM pragma_foreign_key_list(?)`).all(table) as { target: string; col: string }[]) {
+      if (fk.target === 'missions' && !known.has(`${table}.${fk.col}`)) missing.push(`${table}.${fk.col}`);
+    }
+  }
+  assert.deepEqual(missing, [], 'give each of these a line in MISSION_REFERENCES (or NOT_MISSION_REFERENCES)');
+});
+
+test('each reference gets its fate, in one transaction', () => {
+  const id = mission(adminId);
+  // One row per reference, other NOT NULL columns filled with placeholders;
+  // foreign keys are off while seeding, the purge itself runs with them on.
+  db.pragma('foreign_keys = OFF');
+  let n = 0;
+  for (const ref of MISSION_REFERENCES) {
+    const cols = db.prepare(`SELECT name, type, "notnull" AS required, dflt_value AS dflt, pk FROM pragma_table_info(?)`).all(ref.table) as
+      { name: string; type: string; required: number; dflt: string | null; pk: number }[];
+    if (!cols.length) continue;
+    const names: string[] = [];
+    const values: unknown[] = [];
+    for (const c of cols) {
+      if (c.name === ref.column) { names.push(c.name); values.push(id); continue; }
+      if ((c.required || c.pk) && c.dflt === null && !(c.pk && /INT/i.test(c.type))) {
+        names.push(c.name);
+        n += 1;
+        values.push(/INT|REAL/i.test(c.type) ? n : `seed-${n}-${randomUUID()}`);
+      }
+    }
+    // OR IGNORE: the mission already holds some (its stats row, its brief in the search).
+    db.prepare(`INSERT OR IGNORE INTO ${ref.table} (${names.join(', ')}) VALUES (${names.map(() => '?').join(', ')})`).run(...values);
+  }
+  db.pragma('foreign_keys = ON');
+
+  const counts = purgeMissionRows(id);
+  assert.ok(counts);
+  for (const ref of MISSION_REFERENCES) {
+    const left = (db.prepare(`SELECT COUNT(*) AS n FROM ${ref.table} WHERE ${ref.column} = ?`).get(id) as { n: number }).n;
+    assert.equal(left, 0, `${ref.table}.${ref.column} still names the mission`);
+    if (ref.fate !== 'delete') assert.ok((counts[`${ref.table}.${ref.column}`] ?? 0) >= 1, `${ref.table}.${ref.column} was not detached`);
+  }
+  assert.ok(!exists(id));
+});
+
+test('a failure inside the purge rolls everything back', () => {
+  const id = mission(adminId);
+  dbApi.insertEvent(id, 'user', { text: 'kept on failure' });
+  db.exec(`CREATE TEMP TRIGGER purge_fails BEFORE DELETE ON missions BEGIN SELECT RAISE(ABORT, 'boom'); END`);
+  try {
+    assert.throws(() => purgeMissionRows(id), /boom/);
+  } finally {
+    db.exec(`DROP TRIGGER purge_fails`);
+  }
+  assert.ok(exists(id));
+  assert.equal((db.prepare(`SELECT COUNT(*) AS n FROM events WHERE mission_id = ?`).get(id) as { n: number }).n, 1);
+});
+
+test('the purge never names a folder outside the mission\'s own', () => {
+  assert.deepEqual(missionFolders('../etc', 'purge.agent'), []);
+  assert.deepEqual(missionFolders('a/b', 'purge.agent'), []);
+  const folders = missionFolders(randomUUID(), '../escape');
+  assert.ok(folders.every((f) => f.startsWith(process.env.TIMON_HOME as string)));
+  assert.ok(!folders.some((f) => f.includes('escape')));
+});

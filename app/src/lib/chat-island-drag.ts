@@ -22,6 +22,9 @@ type DragLike = Pick<DragEvent, 'dataTransfer'>;
 /** Edges offered by "Open in a split", relative to the focused island (§11). */
 export const SPLIT_EDGES: readonly (DropRegion | 'float')[] = ['right', 'left', 'bottom', 'top', 'center', 'float'];
 
+/** The short choice a mission's menu offers on one row: a popup, an island to the right, one to the left. */
+export const QUICK_OPEN_EDGES: readonly (DropRegion | 'float')[] = ['float', 'right', 'left'];
+
 /** Whether a source may start a drag towards the workspace: one is on screen, and wide enough to split (§10). */
 export function canDragToIsland(bus: IslandBusSnapshot): boolean {
   return bus.present && !bus.narrow;
@@ -37,19 +40,26 @@ export function startChatIslandDrag(event: DragLike, agent: string, missionId: s
   startIslandDrag(event, chatIslandContent(agent, missionId), { ...options, label: options.label ?? t('islands.chat.titleOf', { agent }) });
 }
 
-export type SplitAction = { key: string; label: string; onSelect: () => void };
+export type SplitAction = { key: string; label: string; edge: DropRegion | 'float'; onSelect: () => void };
 
 /**
- * The "Open in a split" entries of a flat context menu: one per edge, a single
- * "Open in the workspace" below 768 px (it adds a tab there). None while no
- * workspace is on screen. `onOpened` runs once the workspace took the chat
- * (a multichat cell gives it away).
+ * The "Open in a split" entries of a flat context menu: one per edge of
+ * `edges`, a single "Open in the workspace" below 768 px (it adds a tab there).
+ * None while no workspace is on screen. `onOpened` runs once the workspace
+ * took the chat (a multichat cell gives it away).
  */
-export function chatSplitActions(bus: IslandBusSnapshot, agent: string, missionId: string | null = null, onOpened?: () => void): SplitAction[] {
+export function chatSplitActions(
+  bus: IslandBusSnapshot,
+  agent: string,
+  missionId: string | null = null,
+  onOpened?: () => void,
+  edges: readonly (DropRegion | 'float')[] = SPLIT_EDGES,
+): SplitAction[] {
   if (!bus.present) return [];
   const content = chatIslandContent(agent, missionId);
-  return (bus.narrow ? (['center'] as const) : SPLIT_EDGES).map((edge) => ({
+  return (bus.narrow ? (['center'] as const) : edges).map((edge) => ({
     key: `island-${edge}`,
+    edge,
     label: bus.narrow ? t('islands.openIn.narrow') : t(`islands.openIn.split.${edge}`),
     onSelect: () => { if (openInIsland(content, { edge })) onOpened?.(); },
   }));

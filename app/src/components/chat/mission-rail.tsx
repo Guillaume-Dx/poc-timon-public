@@ -1,7 +1,7 @@
 'use client';
 
-import { useCallback, useMemo, useState } from 'react';
-import { AlertCircle, Check, ChevronDown, Columns2, Copy, ListFilter, Pencil, Square, SquarePen, TerminalSquare } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { AlertCircle, AppWindow, Archive, ArchiveRestore, Check, ChevronDown, Copy, Filter, GitFork, PanelLeft, PanelRight, Pencil, PictureInPicture2, Pin, PinOff, Search, Square, SquarePen, TerminalSquare, Trash2, X, type LucideIcon } from 'lucide-react';
 import * as Dropdown from '@radix-ui/react-dropdown-menu';
 import { toast } from 'sonner';
 
@@ -22,8 +22,9 @@ import { isMissionOrigin } from '@/lib/mission-origin';
 import { MissionOriginIcon } from '@/components/mission-origin-icon';
 import { FileContextMenu, type FileMenuItem } from './file-context-menu';
 import { NewMissionMenu, type NewMissionOptions } from './new-mission-menu';
-import { useIslandBus } from '@/lib/island-bus';
-import { canDragToIsland, chatSplitActions, startChatIslandDrag } from '@/lib/chat-island-drag';
+import { openInIsland, useIslandBus } from '@/lib/island-bus';
+import { chatIslandContent } from '@/lib/chat-island-params';
+import { QUICK_OPEN_EDGES, canDragToIsland, chatSplitActions, startChatIslandDrag } from '@/lib/chat-island-drag';
 import { missionDisplayTitle } from '@/lib/mission-title';
 import { shortSessionId } from '@/lib/mission-session-id';
 import { useMe } from '@/hooks/use-me';
@@ -32,6 +33,21 @@ import { HumanFace, humanSpeaker } from './human-speaker';
 import type { MissionSummary } from './chat-types';
 import { NativeViewCover } from '@/lib/native-view-cover';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
+import { missionSearchQuery } from '@/lib/mission-rail-search';
+import { MissionSearchResults, useMissionSearch } from './mission-search-results';
+import { MissionRemovalDialog } from './mission-removal-dialog';
+import { archiveExplainerSkipped, archivedMissionsQuery, setMissionArchived, skipArchiveExplainer } from '@/lib/mission-archive';
+import { mayPurgeMission, purgeMission } from '@/lib/mission-purge';
+import { setMissionPinned } from '@/lib/mission-pin';
+import { forkMission, forkSourceOf } from '@/lib/mission-fork';
+
+/** Picto of each button of the menu's "Open" row; `center` is the single choice below 768 px. */
+const OPEN_ICONS: Partial<Record<string, LucideIcon>> = {
+  float: PictureInPicture2,
+  right: PanelRight,
+  left: PanelLeft,
+  center: AppWindow,
+};
 
 /** Role of a mission whose agent declares none. */
 const OTHER_ROLE = 'other';
@@ -53,21 +69,33 @@ const OPEN_CHILD_FILL = 'bg-card bg-[linear-gradient(hsl(var(--foreground)/0.04)
 export function MissionRail({
   agentId,
   missions,
+  ancestors,
+  pinned,
   currentMissionId,
   thinking,
   onPick,
   onNew,
   newMission,
   onKill,
+  archiveScope,
+  onMissionsChanged,
 }: {
   agentId: string;
   missions: MissionSummary[];
+  /** Parents of `missions` outside the list (`?ancestors=1`): grouped, they head their children. */
+  ancestors?: MissionSummary[];
+  /** The person's pins older than `missions` (`?pinned=1`): rows of the current view, at its head. */
+  pinned?: MissionSummary[];
   currentMissionId: string | null;
   thinking?: boolean;
   onPick: (id: string, permId?: string | null) => void;
   onNew: () => void;
   newMission?: NewMissionOptions | null;
   onKill?: (id: string) => Promise<void>;
+  /** Where the Archives view reads (the chat's own list scope); absent = no archive gestures. */
+  archiveScope?: { project: string | null };
+  /** Asks the chat to read its list again, after an archive or a restore. */
+  onMissionsChanged?: () => void;
 }) {
   const editing = useWidgetEditing();
   const { identityOf } = useAgentIdentities();
@@ -96,11 +124,112 @@ export function MissionRail({
    *  per window, not stored. A new default starts from a clean slate, or a
    *  group opened by hand would fold once the default opens them all. */
   const [toggled, setToggled] = useState<ReadonlySet<string>>(() => new Set());
+  /** The current missions or the person's archive (TODO #1228); per window, like the role. */
+  const [view, setView] = useState<'current' | 'archives'>('current');
+  /** The Archives view's own list, read when it opens; `null` while it loads. */
+  const [archived, setArchived] = useState<MissionSummary[] | null>(null);
+  /** Archives (`true`) and restores (`false`) made here, shown until the chat's next read brings them. */
+  const [justArchived, setJustArchived] = useState<Readonly<Record<string, boolean>>>({});
+  /** The mission whose archive explanation is open. */
+  const [archiveAsk, setArchiveAsk] = useState<{ id: string; title: string } | null>(null);
+  /** Missions deleted here, kept out of the list until the chat's next read drops them. */
+  const [justDeleted, setJustDeleted] = useState<ReadonlySet<string>>(() => new Set());
+  /** The mission whose "delete for good" warning is open. */
+  const [purgeAsk, setPurgeAsk] = useState<{ id: string; title: string } | null>(null);
+  /** Pins and unpins made here (stamp, or `null`), shown until the chat's next read brings them. */
+  const [justPinned, setJustPinned] = useState<Readonly<Record<string, number | null>>>({});
+  // A new read drops the gestures it already carries; one it does not carry
+  // yet (a poll that left before the click) stays shown.
+  const [pinsReadFrom, setPinsReadFrom] = useState({ missions, pinned, ancestors });
+  if (pinsReadFrom.missions !== missions || pinsReadFrom.pinned !== pinned || pinsReadFrom.ancestors !== ancestors) {
+    setPinsReadFrom({ missions, pinned, ancestors });
+    if (Object.keys(justPinned).length) {
+      const stored = new Map([...(ancestors ?? []), ...missions, ...(pinned ?? [])].map((m) => [m.id, m.pinned_at != null]));
+      setJustPinned((prev) => Object.fromEntries(Object.entries(prev).filter(([id, at]) => (stored.get(id) ?? false) !== (at != null))));
+    }
+    if (Object.keys(justArchived).length) {
+      // A read that no longer carries the mission agrees too: an archived one
+      // left the page, a restored one is back in it or out of reach.
+      const stored = new Map([...(ancestors ?? []), ...missions, ...(pinned ?? [])].map((m) => [m.id, m.archived === true]));
+      setJustArchived((prev) => Object.fromEntries(Object.entries(prev).filter(([id, on]) => {
+        const read = stored.get(id);
+        return read !== undefined && read !== on;
+      })));
+    }
+  }
+  const archives = view === 'archives' && archiveScope !== undefined;
+  const archiveProject = archiveScope?.project ?? null;
+  const loadArchived = useCallback(async () => {
+    try {
+      const r = await fetch(archivedMissionsQuery({ project: archiveProject, agent: agentId }), { cache: 'no-store' });
+      const j = r.ok ? await r.json() as { missions?: MissionSummary[] } : {};
+      setArchived(j.missions ?? []);
+    } catch {
+      setArchived([]);
+    }
+  }, [archiveProject, agentId]);
+  useEffect(() => {
+    if (!archives) return;
+    setArchived(null);
+    void loadArchived();
+  }, [archives, loadArchived]);
+  /** The gestures made here, on rows the chat's next read has not brought yet. */
+  const withLocalGestures = useCallback((rows: MissionSummary[]) => {
+    let current = rows;
+    if (Object.keys(justPinned).length) {
+      current = current.map((m) => (m.id in justPinned ? { ...m, pinned: justPinned[m.id] != null, pinned_at: justPinned[m.id] } : m));
+    }
+    if (Object.keys(justArchived).length) {
+      current = current.map((m) => (m.id in justArchived ? { ...m, archived: justArchived[m.id] } : m));
+    }
+    return justDeleted.size ? current.filter((m) => !justDeleted.has(m.id)) : current;
+  }, [justPinned, justArchived, justDeleted]);
+  /** The current view's rows (page and pins) with the gestures made here; `null` in the Archives view. */
+  const current = useMemo(() => {
+    if (archives) return null;
+    let rows = missions;
+    if (pinned?.length) {
+      const ids = new Set(missions.map((m) => m.id));
+      rows = [...missions, ...pinned.filter((m) => !ids.has(m.id))];
+    }
+    return withLocalGestures(rows);
+  }, [archives, missions, pinned, withLocalGestures]);
+  const listed = useMemo(() => {
+    if (!current) return justDeleted.size ? (archived ?? []).filter((m) => !justDeleted.has(m.id)) : archived ?? [];
+    return current.filter((m) => !m.archived);
+  }, [current, archived, justDeleted]);
+  // A head older than the page comes from here. A row archived here joins
+  // them: the next read drops it from the page and returns it as an archived
+  // ancestor, so it keeps heading its children, as it will after a reload.
+  const shownAncestors = useMemo(() => {
+    if (!current) return undefined;
+    const fromPage = current.filter((m) => m.archived);
+    const shown = ancestors?.length ? withLocalGestures(ancestors) : [];
+    return fromPage.length || shown.length ? [...shown, ...fromPage] : undefined;
+  }, [current, ancestors, withLocalGestures]);
   const [toggledFor, setToggledFor] = useState(expandSubagents);
   if (toggledFor !== expandSubagents) {
     setToggledFor(expandSubagents);
     setToggled(new Set());
   }
+  /** The search field (TODO #1049): per window, never stored. Empty = the normal list. */
+  const [searchText, setSearchText] = useState('');
+  /** The field hides behind the magnifier until asked for; it only closes empty,
+   *  so a query never keeps filtering behind a field nobody sees. */
+  const [searchOpen, setSearchOpen] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const searchToggle = useRef<HTMLButtonElement>(null);
+  const searchShown = searchOpen || searchText !== '';
+  // The field mounts on the click that opens it: focus it once it is there.
+  useEffect(() => {
+    if (searchOpen) searchInput.current?.focus();
+  }, [searchOpen]);
+  const closeSearch = () => {
+    setSearchOpen(false);
+    searchToggle.current?.focus();
+  };
+  const searchQ = missionSearchQuery(searchText);
+  const search = useMissionSearch(searchQ);
 
   // The role is the agent's field, never its name's suffix (AGENTS.md): the
   // identity's role once the agents are read, the row's own copy until then.
@@ -111,18 +240,25 @@ export function MissionRail({
   // "Automated missions" off = the historical `mineOnly` (TODO #284): an origin
   // filter, not an owner one (TIM-0118).
   const rail = useMemo(
-    () => buildMissionRail(missions, {
+    () => buildMissionRail(listed, {
       group: groupByOrchestrator,
       hideAutomated: mineOnly,
       openMissionId: currentMissionId,
       roleOf,
       role: roleFilter,
+      // The current list's parents; the Archives view groups only what it lists.
+      ancestors: shownAncestors,
     }),
-    [missions, groupByOrchestrator, mineOnly, currentMissionId, roleOf, roleFilter],
+    [listed, shownAncestors, groupByOrchestrator, mineOnly, currentMissionId, roleOf, roleFilter],
+  );
+  /** Every row drawn, whatever list it came from (page, pins, ancestors): what a row's menu acts on. */
+  const shownById = useMemo(
+    () => new Map(rail.entries.flatMap((e) => [e.mission, ...e.children]).map((m) => [m.id, m])),
+    [rail],
   );
   const { activeRole } = rail;
   const roleLabel = (role: string) => (role === OTHER_ROLE ? i18n('missionRail.otherRole') : resolveRole(role)?.label ?? role);
-  const filterChanged = activeRole !== 'all' || missionRailDisplayChanged(display);
+  const filterChanged = activeRole !== 'all' || missionRailDisplayChanged(display) || view !== 'current';
 
   function toggleGroup(id: string) {
     setToggled((prev) => {
@@ -141,6 +277,71 @@ export function MissionRail({
   async function doKill(id: string) {
     setKilling(id);
     try { await onKill?.(id); } finally { setKilling(null); }
+  }
+
+  /** Archives at once when the person asked not to be told again, else explains first. */
+  async function askArchive(m: MissionSummary) {
+    if (await archiveExplainerSkipped()) void doArchive(m.id, true);
+    else setArchiveAsk({ id: m.id, title: titleOf(m) });
+  }
+
+  async function doArchive(id: string, archive: boolean) {
+    setJustArchived((prev) => ({ ...prev, [id]: archive }));
+    if (!archive) setArchived((prev) => prev?.filter((m) => m.id !== id) ?? prev);
+    const ok = await setMissionArchived(id, archive);
+    if (!ok) {
+      setJustArchived((prev) => { const { [id]: _dropped, ...rest } = prev; return rest; });
+      if (!archive) void loadArchived();
+      toast.error(i18n(archive ? 'missionRail.archiveFailed' : 'missionRail.restoreFailed'));
+      return;
+    }
+    toast.success(i18n(archive ? 'missionRail.archived' : 'missionRail.restored'));
+    onMissionsChanged?.();
+  }
+
+  /** Pins or unpins at once; the row moves back on a refusal. */
+  async function doPin(id: string, pin: boolean) {
+    setJustPinned((prev) => ({ ...prev, [id]: pin ? Date.now() : null }));
+    const ok = await setMissionPinned(id, pin);
+    if (!ok) {
+      setJustPinned((prev) => { const { [id]: _dropped, ...rest } = prev; return rest; });
+      toast.error(i18n(pin ? 'missionRail.pinFailed' : 'missionRail.unpinFailed'));
+      return;
+    }
+    onMissionsChanged?.();
+  }
+
+  /** Deletes for good once the warning was answered; the row leaves at once and comes back on a refusal. */
+  async function doPurge(id: string) {
+    setJustDeleted((prev) => new Set(prev).add(id));
+    const outcome = await purgeMission(id);
+    if (outcome !== 'deleted') {
+      setJustDeleted((prev) => { const next = new Set(prev); next.delete(id); return next; });
+      toast.error(i18n(outcome === 'running' ? 'missionRail.deleteRunning' : 'missionRail.deleteFailed'));
+      return;
+    }
+    setArchived((prev) => prev?.filter((m) => m.id !== id) ?? prev);
+    toast.success(i18n('missionRail.deleted'));
+    // The open chat would keep showing a conversation that no longer exists.
+    if (id === currentMissionId) onNew();
+    onMissionsChanged?.();
+  }
+
+  /** Forks on the source's agent, then opens the fork beside the list, in an
+   *  island to the right; with no workspace on screen, the chat takes it. The
+   *  daemon summarises the source first, so the toast waits with the person. */
+  async function doFork(m: MissionSummary) {
+    const toastId = toast.loading(i18n('missionRail.forking', { title: titleOf(m) }));
+    const forkId = await forkMission(m.id);
+    if (!forkId) {
+      toast.error(i18n('missionRail.forkFailed'), { id: toastId });
+      return;
+    }
+    toast.success(i18n('missionRail.forked'), { id: toastId });
+    onMissionsChanged?.();
+    const content = chatIslandContent(m.agent_name ?? agentId, forkId);
+    const opened = bus.present && openInIsland(content, { edge: bus.narrow ? 'center' : 'right' });
+    if (!opened) onPick(forkId);
   }
 
   async function commitRename(id: string, value: string) {
@@ -173,10 +374,26 @@ export function MissionRail({
   // not while the layout is edited, where the card itself is what moves.
   const bus = useIslandBus();
   const draggableRows = canDragToIsland(bus) && !editing;
-  const menuMission = menu ? missions.find((m) => m.id === menu.id) : undefined;
+  const menuMission = menu ? shownById.get(menu.id) : undefined;
   // Absent until the CLI has reported its session (or from an older daemon).
   const menuSessionId = menuMission?.session_id ?? null;
-  const menuItems: FileMenuItem[] = menuMission
+  // The menu reads in sections, with no line between them (AGENTS.md rule 7):
+  // open, edit (Fork joins Rename), copy, end of life (Archive and Delete
+  // join Stop, last, where a slip of the pointer reaches them least).
+  const openActions = menuMission ? chatSplitActions(bus, menuMission.agent_name ?? agentId, menuMission.id, undefined, QUICK_OPEN_EDGES) : [];
+  const openSection: FileMenuItem[] = openActions.length > 0
+    ? [{
+        key: 'open',
+        label: i18n('missionRail.open'),
+        icon: <span aria-hidden className="size-3.5 shrink-0" />,
+        onSelect: () => {},
+        actions: openActions.map((a) => {
+          const Icon = OPEN_ICONS[a.edge] ?? AppWindow;
+          return { key: a.key, label: a.label, icon: <Icon className="size-3.5" />, onSelect: a.onSelect };
+        }),
+      }]
+    : [];
+  const editSection: FileMenuItem[] = menuMission
     ? [
         {
           key: 'rename',
@@ -184,6 +401,16 @@ export function MissionRail({
           icon: <Pencil className="size-3.5" />,
           onSelect: () => setRenaming({ id: menuMission.id, value: titleOf(menuMission) }),
         },
+        {
+          key: 'fork',
+          label: i18n('missionRail.fork'),
+          icon: <GitFork className="size-3.5" />,
+          onSelect: () => { void doFork(menuMission); },
+        },
+      ]
+    : [];
+  const copySection: FileMenuItem[] = menuMission
+    ? [
         {
           key: 'copy-id',
           label: i18n('chatPage.copyMissionId'),
@@ -200,19 +427,66 @@ export function MissionRail({
               onSelect: () => { void navigator.clipboard?.writeText(menuSessionId).then(() => toast.success(menuSessionId), () => {}); },
             }]
           : []),
-        ...chatSplitActions(bus, menuMission.agent_name ?? agentId, menuMission.id)
-          .map((a) => ({ ...a, icon: <Columns2 className="size-3.5" /> })),
-        ...(onKill && menuMission.running
-          ? [{
-              key: 'stop',
-              label: i18n('chatPage.stopMission'),
-              icon: <Square className="size-3.5 fill-current" />,
-              danger: true,
-              onSelect: () => confirmKill(menuMission.id),
-            }]
-          : []),
       ]
     : [];
+  // Next to Archive: the two per-account gestures sit together. Not in the
+  // Archives view, whose missions are not in the list a pin would head.
+  const pinItems: FileMenuItem[] = menuMission && archiveScope && !archives
+    ? [menuMission.pinned_at != null
+        ? {
+            key: 'unpin',
+            label: i18n('missionRail.unpin'),
+            icon: <PinOff className="size-3.5" />,
+            onSelect: () => { void doPin(menuMission.id, false); },
+          }
+        : {
+            key: 'pin',
+            label: i18n('missionRail.pin'),
+            icon: <Pin className="size-3.5" />,
+            onSelect: () => { void doPin(menuMission.id, true); },
+          }]
+    : [];
+  // An archived group head stays in the current view to hold its children:
+  // it offers its restore, as in the Archives view.
+  const archiveItems: FileMenuItem[] = menuMission && archiveScope
+    ? [archives || menuMission.archived
+        ? {
+            key: 'restore',
+            label: i18n('missionRail.restore'),
+            icon: <ArchiveRestore className="size-3.5" />,
+            onSelect: () => { void doArchive(menuMission.id, false); },
+          }
+        : {
+            key: 'archive',
+            label: i18n('missionRail.archive'),
+            icon: <Archive className="size-3.5" />,
+            onSelect: () => { void askArchive(menuMission); },
+          }]
+    : [];
+  const deleteItems: FileMenuItem[] = menuMission && mayPurgeMission(menuMission, viewer)
+    ? [{
+        key: 'delete',
+        label: i18n('missionRail.delete'),
+        icon: <Trash2 className="size-3.5" />,
+        danger: true,
+        onSelect: () => setPurgeAsk({ id: menuMission.id, title: titleOf(menuMission) }),
+      }]
+    : [];
+  const endSection: FileMenuItem[] = [
+    ...pinItems,
+    ...archiveItems,
+    ...deleteItems,
+    ...(menuMission && onKill && menuMission.running
+      ? [{
+          key: 'stop',
+          label: i18n('chatPage.stopMission'),
+          icon: <Square className="size-3.5 fill-current" />,
+          danger: true,
+          onSelect: () => confirmKill(menuMission.id),
+        }]
+      : []),
+  ];
+  const menuItems: FileMenuItem[] = menuMission ? [...openSection, ...editSection, ...copySection, ...endSection] : [];
 
   /** One row of the rail. A group head gets its fold toggle and pulses while
    *  one of its children works. Unfolded children sit on a tinted island
@@ -228,7 +502,11 @@ export function MissionRail({
   ) {
     const on = m.id === currentMissionId;
     const needsAction = Boolean(m.pending_action_at);
-    const isPinned = !m.task_id;
+    const isChat = !m.task_id;
+    const isPinned = m.pinned_at != null;
+    // Only a group head is drawn archived outside the Archives view: it stays
+    // to hold its children, as the search shows an archived result.
+    const shownArchived = !archives && m.archived === true;
     // Prefer the Kanban task title when this mission was spawned
     // by the dispatcher; fall back to the prompt with the
     // `TASK_ID: <uuid>` preamble peeled off so the rail never
@@ -247,11 +525,16 @@ export function MissionRail({
     // Someone else's mission (a superadmin's view, TIM-0118): its
     // owner's face, so the rail no longer reads as all the viewer's.
     const foreignOwner = m.owner && viewer && m.owner.id !== viewer.id ? humanSpeaker(m.owner, viewer) : null;
+    const forkSource = forkSourceOf(m);
+    const forkLabel = forkSource
+      ? forkSource.title ? i18n('missionRail.forkedFrom', { title: forkSource.title }) : i18n('missionRail.forkedFromHidden')
+      : null;
     return (
       <div
         key={m.id}
         data-mission-row={m.id}
         data-mission-context={group?.context ? '' : undefined}
+        data-mission-archived={shownArchived ? '' : undefined}
         // The open mission stays in view: it sticks to the top or the
         // bottom edge when its real place is scrolled out. The opaque
         // fill keeps the rows it overlaps from showing through. Each row
@@ -310,7 +593,7 @@ export function MissionRail({
           )}
         >
           <div
-            className={cn('flex items-start gap-2', group ? 'pr-10' : 'pr-6', group?.context && 'opacity-60')}
+            className={cn('flex items-start gap-2', group ? 'pr-10' : 'pr-6', (group?.context || shownArchived) && 'opacity-60')}
             title={group?.context ? i18n('missionRail.contextHead', { role: roleLabel(activeRole) }) : undefined}
           >
             {showAvatar && (
@@ -322,13 +605,26 @@ export function MissionRail({
               />
             )}
             <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-              <div className="flex items-center gap-1.5">
-                {!showAvatar && state === 'thinking' && <WorkingDot />}
-                <span className="truncate text-[12.5px] font-medium leading-snug">
+              {/* `items-start` + the dot's own top margin keep the working dot
+                  on the first line when the title wraps to a second one. */}
+              <div className="flex items-start gap-1.5">
+                {!showAvatar && state === 'thinking' && <span className="mt-[5px] inline-flex shrink-0"><WorkingDot /></span>}
+                <span className="line-clamp-2 min-w-0 break-words text-[12.5px] font-medium leading-snug" title={group?.context ? undefined : title}>
                   {title.slice(0, 120)}
                 </span>
+                {shownArchived && (
+                  <span className="mt-px shrink-0 rounded bg-muted px-1 py-px text-[9.5px] font-medium uppercase tracking-wide text-muted-foreground">
+                    {i18n('missionSearch.archived')}
+                  </span>
+                )}
               </div>
               <div className="flex items-center gap-1.5 text-[10px] tabular-nums text-muted-foreground/75">
+                {isPinned && (
+                  <span className="inline-flex shrink-0" title={i18n('missionRail.pinned')} data-mission-pinned="">
+                    <Pin aria-hidden className="size-3 -rotate-45" />
+                    <span className="sr-only">{i18n('missionRail.pinned')}</span>
+                  </span>
+                )}
                 {foreignOwner && (
                   <span className="inline-flex min-w-0 items-center gap-1" title={i18n('missionOrigin.ownedBy', { name: foreignOwner.name })} data-mission-owner={m.owner?.id}>
                     <HumanFace speaker={foreignOwner} className="size-3.5 shrink-0 rounded-full bg-primary/15 text-[7px] font-semibold text-primary" />
@@ -336,8 +632,13 @@ export function MissionRail({
                   </span>
                 )}
                 {isMissionOrigin(m.origin) && m.origin !== 'user' && <MissionOriginIcon origin={m.origin} />}
+                {forkSource && forkLabel && (
+                  <span role="img" aria-label={forkLabel} title={forkLabel} data-forked-from={forkSource.id} className="inline-flex shrink-0">
+                    <GitFork aria-hidden className="size-3" />
+                  </span>
+                )}
                 {/* Kanban task-type chip (code/review/…) — canonical visual. */}
-                {!showAvatar && !isPinned && <RoleBadge role={m.task_type} size="xs" />}
+                {!showAvatar && !isChat && <RoleBadge role={m.task_type} size="xs" />}
                 {(() => {
                   const role = agentRoleKey(m.agent_role);
                   const roleVisual = resolveRole(role);
@@ -345,7 +646,7 @@ export function MissionRail({
                   if (showAvatar || !roleVisual) return null;
                   // Dedup: if the task-type chip above already shows the
                   // same canonical role, don't repeat it.
-                  if (!isPinned && resolveRole(m.task_type)?.key === roleVisual.key) return null;
+                  if (!isChat && resolveRole(m.task_type)?.key === roleVisual.key) return null;
                   return <RoleBadge role={role} size="xs" />;
                 })()}
                 {shortTaskId && (
@@ -421,20 +722,71 @@ export function MissionRail({
   return (
     <div className="flex min-h-0 flex-1 flex-col">
       {/* The filter in effect, in words, then the two actions. */}
+      {/* The open field takes the summary's place in the same row, at the
+          buttons' height: opening or closing it moves nothing below. */}
       <div className={WIDGET_TOOLBAR}>
-        <span className="min-w-0 flex-1 truncate text-[11px] tabular-nums text-muted-foreground" title={agentId}>
-          {i18n('missionRail.summary', { filter: activeRole === 'all' ? i18n('missionRail.all') : roleLabel(activeRole), count: rail.count })}
-        </span>
+        {searchShown ? (
+          <MissionSearchField
+            inputRef={searchInput}
+            value={searchText}
+            onChange={setSearchText}
+            onClose={closeSearch}
+            onSubmit={() => {
+              const first = search.phase === 'done' ? search.answer.results[0] : undefined;
+              if (first) onPick(first.mission_id);
+            }}
+          />
+        ) : (
+          <span className="min-w-0 flex-1 truncate text-[11px] tabular-nums text-muted-foreground" title={agentId}>
+            {i18n('missionRail.summary', {
+              filter: [archives ? i18n('missionRail.archives') : null, activeRole === 'all' ? (archives ? null : i18n('missionRail.all')) : roleLabel(activeRole)]
+                .filter(Boolean).join(' · '),
+              count: rail.count,
+            })}
+          </span>
+        )}
+        <button
+          ref={searchToggle}
+          type="button"
+          data-mission-search-toggle
+          aria-pressed={searchShown}
+          title={i18n('missionSearch.show')}
+          aria-label={i18n('missionSearch.show')}
+          onClick={() => {
+            // A field holding a query stays open: the click brings the cursor back to it.
+            if (!searchShown) setSearchOpen(true);
+            else if (searchText) searchInput.current?.focus();
+            else closeSearch();
+          }}
+          className={cn(widgetButtonClass({ iconOnly: true }), searchShown && 'bg-primary/10 text-primary hover:bg-primary/15 hover:text-primary')}
+        >
+          <Search className="size-3.5" />
+        </button>
         <Dropdown.Root>
           <Dropdown.Trigger asChild>
             <button type="button" title={i18n('missionRail.filter')} aria-label={i18n('missionRail.filter')} className={cn(widgetButtonClass({ iconOnly: true }), 'relative')}>
-              <ListFilter className="size-3.5" />
+              <Filter className="size-3.5" />
               {filterChanged && <span aria-hidden data-filter-dot className="absolute right-1 top-1 size-1.5 rounded-full bg-primary" />}
             </button>
           </Dropdown.Trigger>
           <Dropdown.Portal>
             <Dropdown.Content sideOffset={6} align="end" className="z-50 flex min-w-48 flex-col gap-2 rounded-lg border border-border bg-popover p-1 text-xs text-popover-foreground shadow-elev-2">
               <NativeViewCover />
+              {archiveScope && (
+                <Dropdown.Group>
+                  <Dropdown.Label className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">{i18n('missionRail.view')}</Dropdown.Label>
+                  <Dropdown.RadioGroup value={view} onValueChange={(v) => setView(v === 'archives' ? 'archives' : 'current')}>
+                    {(['current', 'archives'] as const).map((v) => (
+                      <Dropdown.RadioItem key={v} value={v} data-mission-view={v} onSelect={(e) => e.preventDefault()} className={CHECK_ITEM}>
+                        <span className="grid w-3 place-items-center">
+                          <Dropdown.ItemIndicator><Check className="size-3" /></Dropdown.ItemIndicator>
+                        </span>
+                        <span className="min-w-0 flex-1 truncate">{i18n(v === 'archives' ? 'missionRail.viewArchives' : 'missionRail.viewCurrent')}</span>
+                      </Dropdown.RadioItem>
+                    ))}
+                  </Dropdown.RadioGroup>
+                </Dropdown.Group>
+              )}
               {rail.roles.length > 1 && (
                 <Dropdown.Group>
                   <Dropdown.Label className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground">{i18n('missionRail.role')}</Dropdown.Label>
@@ -481,12 +833,92 @@ export function MissionRail({
         </NewMissionMenu>
       </div>
       {menu && menuItems.length > 0 && (
-        <FileContextMenu x={menu.x} y={menu.y} label={i18n('chatPage.renameMission')} items={menuItems} onClose={() => setMenu(null)} />
+        <FileContextMenu x={menu.x} y={menu.y} label={menuMission ? titleOf(menuMission) : ''} items={menuItems} onClose={() => setMenu(null)} />
+      )}
+      {archiveAsk && (
+        <MissionRemovalDialog
+          open
+          title={i18n('missionRemoval.archiveTitle')}
+          missionTitle={archiveAsk.title}
+          description={i18n('missionRemoval.archiveBody')}
+          kept={[
+            i18n('missionRemoval.keptDatabase'),
+            i18n('missionRemoval.keptMemory'),
+            i18n('missionRemoval.keptSearch'),
+            i18n('missionRemoval.keptRun'),
+          ]}
+          dontShowAgain
+          actions={[{
+            key: 'archive',
+            label: i18n('missionRemoval.archiveAction'),
+            onSelect: (skip) => {
+              const { id } = archiveAsk;
+              setArchiveAsk(null);
+              if (skip) skipArchiveExplainer();
+              void doArchive(id, true);
+            },
+          }]}
+          onCancel={() => setArchiveAsk(null)}
+        />
+      )}
+      {purgeAsk && (
+        <MissionRemovalDialog
+          open
+          danger
+          title={i18n('missionRemoval.deleteTitle')}
+          missionTitle={purgeAsk.title}
+          description={i18n('missionRemoval.deleteBody')}
+          lost={[
+            i18n('missionRemoval.lostConversation'),
+            i18n('missionRemoval.lostSearch'),
+            i18n('missionRemoval.lostFiles'),
+          ]}
+          kept={[
+            i18n('missionRemoval.keptTasks'),
+            i18n('missionRemoval.keptChildren'),
+            i18n('missionRemoval.keptLearnings'),
+          ]}
+          actions={[
+            // Archiving keeps everything: offered beside the gesture that keeps nothing.
+            ...(archiveScope && !archives
+              ? [{
+                  key: 'archive',
+                  label: i18n('missionRemoval.archiveAction'),
+                  variant: 'outline' as const,
+                  onSelect: () => {
+                    const { id } = purgeAsk;
+                    setPurgeAsk(null);
+                    void doArchive(id, true);
+                  },
+                }]
+              : []),
+            {
+              key: 'delete',
+              label: i18n('missionRemoval.deleteAction'),
+              variant: 'destructive' as const,
+              onSelect: () => {
+                const { id } = purgeAsk;
+                setPurgeAsk(null);
+                void doPurge(id);
+              },
+            },
+          ]}
+          onCancel={() => setPurgeAsk(null)}
+        />
       )}
       <div className="flex-1 overflow-auto px-1.5 py-1.5">
-        {rail.entries.length === 0 ? (
+        {search.phase !== 'idle' ? (
+          <MissionSearchResults
+            state={search}
+            currentMissionId={currentMissionId}
+            identityOf={identityOf}
+            onPick={(id) => onPick(id, null)}
+          />
+        ) : rail.entries.length === 0 ? (
           <div className="px-2 py-3 text-[11.5px] text-muted-foreground/70">
-            {missions.length === 0
+            {archives && !archived?.length
+              ? i18n(archived === null ? 'missionRail.archivesLoading' : 'missionRail.noArchives')
+              : listed.length === 0
               ? i18n('missionRail.noMissions')
               : rail.total === 0
                 ? i18n('missionOrigin.noneByHand')
@@ -510,6 +942,55 @@ export function MissionRail({
           })
         )}
       </div>
+    </div>
+  );
+}
+
+/**
+ * The search field, in the toolbar row while open: Escape clears it, Escape on
+ * an empty field closes it, Enter opens the first result.
+ */
+function MissionSearchField({ inputRef, value, onChange, onClose, onSubmit }: {
+  inputRef: RefObject<HTMLInputElement | null>;
+  value: string;
+  onChange: (v: string) => void;
+  onClose: () => void;
+  onSubmit: () => void;
+}) {
+  return (
+    <div className="relative flex h-7 min-w-0 flex-1 items-center rounded-md bg-muted/60 text-muted-foreground transition-colors focus-within:bg-muted focus-within:text-foreground hover:bg-muted">
+      <input
+        ref={inputRef}
+        type="search"
+        value={value}
+        maxLength={500}
+        placeholder={i18n('missionSearch.placeholder')}
+        aria-label={i18n('missionSearch.label')}
+        title={i18n('missionSearch.label')}
+        onChange={(e) => onChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Escape') {
+            // Handled here, so a surrounding panel does not close on the same key.
+            e.preventDefault();
+            e.stopPropagation();
+            if (value) onChange('');
+            else onClose();
+          }
+          if (e.key === 'Enter') { e.preventDefault(); onSubmit(); }
+        }}
+        className="h-full w-full min-w-0 rounded-md bg-transparent pl-2 pr-7 text-[11.5px] text-foreground outline-none placeholder:text-muted-foreground/70 focus-visible:ring-2 focus-visible:ring-ring [&::-webkit-search-cancel-button]:hidden"
+      />
+      {value && (
+        <button
+          type="button"
+          title={i18n('missionSearch.clear')}
+          aria-label={i18n('missionSearch.clear')}
+          onClick={() => { onChange(''); inputRef.current?.focus(); }}
+          className="absolute right-1 grid size-5 place-items-center rounded text-muted-foreground outline-none hover:bg-background/60 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X className="size-3" />
+        </button>
+      )}
     </div>
   );
 }

@@ -1,0 +1,22 @@
+{
+  "missionSearch": {
+    "show": "Rechercher une mission",
+    "placeholder": "Rechercher une mission",
+    "label": "Rechercher une mission par id ou par ce qui y a été dit",
+    "clear": "Effacer la recherche",
+    "searching": "Recherche…",
+    "failed": "La recherche a échoué. Réessayez dans un instant.",
+    "none": "Aucune mission ne correspond à « {q} ».",
+    "indexing": "L’historique est encore en cours d’indexation : des missions anciennes peuvent manquer.",
+    "count": "{count, plural, one {# mission} other {# missions}}",
+    "idMatch": "L’id commence par « {q} »",
+    "archived": "Archivée",
+    "copyId": "Copier l’id de la mission",
+    "open": "Ouvrir cette mission",
+    "role": {
+      "prompt": "Consigne",
+      "user": "Vous",
+      "assistant": "Agent"
+    }
+  }
+}

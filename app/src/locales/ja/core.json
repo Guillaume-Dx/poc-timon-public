@@ -4050,6 +4050,7 @@
     "groupByOrchestrator": "オーケストレーターごとにグループ化",
     "expandSubagents": "サブエージェントを展開",
     "avatar": "アバター",
+    "open": "開く",
     "newMission": "新しいミッション",
     "working": "作業中",
     "expandGroup": "{count} 件のミッションを表示",

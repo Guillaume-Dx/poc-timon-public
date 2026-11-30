@@ -23,7 +23,7 @@ process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-mission-titles-test-'
 
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
-const { generateMissionTitle, startMissionTitles, sanitizeTitle, missionTitleEligible, missionOnFirstTurn } = await import('./mission-titles.js');
+const { generateMissionTitle, startMissionTitles, sanitizeTitle, missionTitleEligible, missionInTitleWindow, humanMessageText, TITLE_WINDOW_MESSAGES } = await import('./mission-titles.js');
 const { registerRoutes } = await import('./plugins-bundled/missions/routes.js');
 
 type TitleEvent = Extract<BusEvent, { kind: 'mission_title_changed' }>;
@@ -88,13 +88,28 @@ test('clearing a manual title clears its source too, but never re-arms the one-s
   assert.equal(oneShotCalls.length, 1);
 });
 
-test('a mission past its first turn never generates: an older conversation resumed pays nothing', async () => {
+const say = (id: string, content: unknown, extra: Record<string, unknown> = {}) =>
+  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content }, ...extra });
+const toolResult = (id: string) =>
+  say(id, [{ tool_use_id: 'toolu_1', type: 'tool_result', content: 'docs/README.md' }]);
+
+test('tool results echoed as user events are not messages: a first turn with tool calls is titled (#383)', async () => {
   oneShotCalls.length = 0;
   const id = conversation();
-  // Two user messages already stored: the kickoff and a follow-up.
-  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'relis le README' } });
-  dbApi.insertEvent(id, 'user', { type: 'user', message: { role: 'user', content: 'et le CHANGELOG' } });
-  assert.equal(missionOnFirstTurn(id), false);
+  say(id, 'Peux-tu relire le README du projet et corriger les fautes ?');
+  for (let i = 0; i < 6; i += 1) toolResult(id);
+  assert.equal(dbApi.countUserMessages(id), 1, 'seven user events, one message');
+  assert.equal(missionInTitleWindow(id), true);
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Relecture du README') }), 'written');
+  assert.equal(oneShotCalls.length, 1);
+  assert.ok(!oneShotCalls[0]?.includes('docs/README.md'), 'a tool result is never read');
+});
+
+test('the title window: the first messages only; past it, nothing is generated nor claimed', async () => {
+  oneShotCalls.length = 0;
+  const id = conversation();
+  for (let i = 0; i <= TITLE_WINDOW_MESSAGES; i += 1) say(id, `message ${i}`);
+  assert.equal(missionInTitleWindow(id), false);
   const titles = startMissionTitles({ resolveLlm: LOCAL, oneShot: answering('Tard') });
   try {
     bus.publish({ kind: 'turn_complete', missionId: id });
@@ -102,16 +117,74 @@ test('a mission past its first turn never generates: an older conversation resum
   } finally {
     titles.stop();
   }
-  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Tard') }), 'skipped');
   assert.equal(oneShotCalls.length, 0, 'no one-shot');
-  // Not claimed either: the count only grows, and a later rule may still name it.
   assert.deepEqual([dbApi.getMission(id)?.title, dbApi.getMission(id)?.title_generation], [null, 0]);
 
-  // The kickoff alone is the first turn.
-  const fresh = conversation();
-  dbApi.insertEvent(fresh, 'user', { type: 'user', message: { role: 'user', content: 'relis le README' } });
-  assert.equal(missionOnFirstTurn(fresh), true);
-  assert.equal(await generateMissionTitle(fresh, { resolveLlm: LOCAL, oneShot: answering('Relecture') }), 'written');
+  // A first turn that failed leaves the mission untitled: the next turn, still in the window, titles it from both messages.
+  const retried = conversation();
+  say(retried, 'relis le README');
+  say(retried, 'et le CHANGELOG aussi');
+  assert.equal(await generateMissionTitle(retried, { resolveLlm: LOCAL, oneShot: answering('Relecture') }), 'written');
+  assert.ok(oneShotCalls[0]?.includes('relis le README') && oneShotCalls[0]?.includes('et le CHANGELOG aussi'));
+});
+
+test('the one-shot is told to name, not to answer: the excerpt is fenced and the ask restated after it', async () => {
+  oneShotCalls.length = 0;
+  const id = conversation('Le mot de passe FileZilla ne marche pas, il est en base64 ?');
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Mot de passe FileZilla') }), 'written');
+  const message = oneShotCalls[0] ?? '';
+  assert.match(message, /Do not answer/);
+  assert.match(message, /<conversation>\nLe mot de passe FileZilla[^]*<\/conversation>/);
+  assert.ok(message.trimEnd().endsWith('in the language of the messages.'));
+});
+
+test('a human message is told apart from a tool result, an image alone, and a message an agent wrote', () => {
+  const p = (content: unknown, extra: Record<string, unknown> = {}) => JSON.stringify({ type: 'user', message: { role: 'user', content }, ...extra });
+  assert.equal(humanMessageText(p('bonjour')), 'bonjour');
+  assert.equal(humanMessageText(p([{ type: 'text', text: 'voici' }, { type: 'image', source: {} }])), 'voici');
+  assert.equal(humanMessageText(p([{ type: 'image', source: {} }])), null);
+  assert.equal(humanMessageText(p([{ type: 'tool_result', tool_use_id: 't', content: 'x' }])), null);
+  assert.equal(humanMessageText(p('relay', { origin: { kind: 'agent', from: 'timon.coder' } })), null);
+  assert.equal(humanMessageText(p('/review', { origin: { presentation: { kind: 'skill' } } })), '/review', 'a bare presentation is the human');
+  assert.equal(humanMessageText('not json'), null);
+});
+
+test('a wake the human then wrote in is titled from the human, never from the digest', async () => {
+  oneShotCalls.length = 0;
+  const id = randomUUID();
+  dbApi.createMission(id, 'timon.main', 'You have 1 message(s) waiting in your inbox.', { channel: 'wake' });
+  say(id, 'You have 1 message(s) waiting in your inbox.');
+  assert.equal(missionTitleEligible(dbApi.getMission(id)!), false);
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Digest') }), 'skipped');
+  dbApi.markMissionUserEngaged(id);
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Digest') }), 'skipped', 'nothing from the human yet');
+  say(id, 'Relance la nightly de cette nuit');
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('Relance de la nightly') }), 'written');
+  assert.equal(oneShotCalls.length, 1);
+  assert.ok(!oneShotCalls[0]?.includes('inbox'), 'the digest is not read');
+});
+
+test('the CLI title comes first and costs no one-shot; it replaces a generated one; manual and preset stay', async () => {
+  oneShotCalls.length = 0;
+  const id = conversation();
+  assert.equal(await generateMissionTitle(id, { resolveLlm: LOCAL, oneShot: answering('x'), nativeTitle: async () => 'Relecture du README (CLI)' }), 'native');
+  assert.deepEqual([dbApi.getMission(id)?.title, dbApi.getMission(id)?.title_source], ['Relecture du README (CLI)', 'native']);
+  assert.equal(oneShotCalls.length, 0);
+
+  const generated = conversation();
+  assert.equal(await generateMissionTitle(generated, { resolveLlm: LOCAL, oneShot: answering('Généré'), nativeTitle: async () => null }), 'written');
+  assert.equal(await generateMissionTitle(generated, { resolveLlm: LOCAL, oneShot: answering('x'), nativeTitle: async () => 'Natif' }), 'native');
+  assert.equal(dbApi.getMission(generated)?.title_source, 'native');
+
+  for (const set of [(m: string) => dbApi.setMissionTitle(m, 'Le mien'), (m: string) => dbApi.setMissionPresetTitle(m, 'Preset')]) {
+    const kept = conversation();
+    set(kept);
+    assert.equal(await generateMissionTitle(kept, { resolveLlm: LOCAL, oneShot: answering('x'), nativeTitle: async () => 'Natif' }), 'skipped');
+    assert.notEqual(dbApi.getMission(kept)?.title, 'Natif');
+  }
+  // A native title that throws falls back on the one-shot.
+  const broken = conversation();
+  assert.equal(await generateMissionTitle(broken, { resolveLlm: LOCAL, oneShot: answering('Généré'), nativeTitle: async () => { throw new Error('EACCES'); } }), 'written');
 });
 
 test('an automated mission never triggers a one-shot', async () => {

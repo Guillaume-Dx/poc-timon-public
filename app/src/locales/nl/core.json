@@ -4050,6 +4050,7 @@
     "groupByOrchestrator": "Groeperen per orchestrator",
     "expandSubagents": "Subagents uitklappen",
     "avatar": "Avatar",
+    "open": "Openen",
     "newMission": "Nieuwe missie",
     "working": "Bezig",
     "expandGroup": "{count, plural, one {Zijn missie} other {Zijn # missies}} tonen",

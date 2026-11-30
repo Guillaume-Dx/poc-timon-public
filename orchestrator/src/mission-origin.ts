@@ -10,7 +10,8 @@
  *
  * The machine channels are listed and everything else is the user: a plugin
  * channel (Telegram, Discord) is the human typing from another device, the same
- * reading as `isAutonomousMission` and `originFromSpawnSource`.
+ * reading as `isAutonomousMission` and `originFromSpawnSource`. A plugin's own
+ * job is the exception: it runs as the plugin's account, with nobody behind it.
  */
 
 export const MISSION_ORIGINS = ['user', 'task', 'routine', 'agent', 'system'] as const;
@@ -23,6 +24,12 @@ export type MissionOriginFilter = (typeof MISSION_ORIGIN_FILTERS)[number];
 export function isMissionOriginFilter(v: unknown): v is MissionOriginFilter {
   return typeof v === 'string' && (MISSION_ORIGIN_FILTERS as readonly string[]).includes(v);
 }
+
+/**
+ * Owner of what a plugin job writes (`PLUGIN_OWNER_PREFIX`, `users/api-tokens.ts`),
+ * restated here because `db.ts` imports this module.
+ */
+export const PLUGIN_JOB_OWNER_PREFIX = 'plugin:';
 
 /** Daemon housekeeping: nobody asked for these missions, not even an agent. */
 const SYSTEM_CHANNELS = [
@@ -53,6 +60,9 @@ export function missionOriginSql(m: string, t: string): string {
       WHEN ${m}.source_channel = 'wake' OR ${m}.parent_mission_id IS NOT NULL
         OR (${m}.source_channel = 'agent' AND ${parentAgent}) THEN 'agent'
       WHEN ${m}.source_channel IN (${list(SYSTEM_CHANNELS)}) THEN 'system'
+      -- A plugin job (no request, so no account behind it) owns its missions as
+      -- plugin:<id>; a plugin serving a person stamps that person instead.
+      WHEN ${m}.owner_user_id LIKE '${PLUGIN_JOB_OWNER_PREFIX}%' THEN 'system'
       ELSE 'user'
     END`;
 }
