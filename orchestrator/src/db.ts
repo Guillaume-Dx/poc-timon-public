@@ -5925,6 +5925,13 @@ export const dbApi = {
       return undefined;
     }
   },
+  /** The chain roots whose frozen copy is a user pipeline, not a built-in. */
+  listUserChainRoots(): Set<string> {
+    const rows = db.prepare(
+      `SELECT root_task_id FROM chain_pipelines WHERE pipeline_id NOT IN ('full', 'code-self', 'code-group')`,
+    ).all() as { root_task_id: string }[];
+    return new Set(rows.map((r) => r.root_task_id));
+  },
   /** The frozen pipeline copy a chain root carries, if it started since copies exist. */
   getChainPipeline(rootId: string): FrozenPipelineCopy | undefined {
     return getChainPipelineStmt.get(rootId) as FrozenPipelineCopy | undefined;

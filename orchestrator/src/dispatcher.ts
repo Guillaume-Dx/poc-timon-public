@@ -52,7 +52,7 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
-import { userPipelineStepOf, type UserPipelineStep } from './user-pipeline-step.js';
+import { taskFallbackOf, userPipelineStepOf, userStepLlmOf, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
 import type { OutputField, PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
@@ -797,7 +797,10 @@ export function resolveRoleSpec(
   const slug = taskProjectSlug(task, cfg);
   const spec = slug ? readRoleSpec(slug, task.type) : undefined;
   const series = readSeriesRole(task);
-  const named = task.backend_override ?? series?.backend ?? spec?.backend ?? cfg.backend;
+  // A user pipeline step's LLM: only where everything above it, the agent's
+  // own config included, leaves the choice open (`userStepLlmOf`).
+  const step = userStepLlmOf(task);
+  const named = task.backend_override ?? series?.backend ?? spec?.backend ?? cfg.backend ?? step?.backend;
   assertBackendEnabled(named);
   // A backend that is named but not there (a provider mid-load, uninstalled, or
   // refused for failing its checks) is a refusal, never the default backend:
@@ -805,12 +808,20 @@ export function resolveRoleSpec(
   if (named && !isBackendName(named)) {
     throw new Error(`Backend ${named} is not available (uninstalled, still loading, or refused) — the task will not run on another provider`);
   }
-  const backend = asBackendName(task.backend_override) ?? asBackendName(series?.backend) ?? spec?.backend ?? null;
+  const backend = asBackendName(task.backend_override) ?? asBackendName(series?.backend) ?? spec?.backend
+    ?? (cfg.backend ? null : asBackendName(step?.backend)) ?? null;
   let model = task.model_override ?? series?.model ?? spec?.model ?? null;
   // Effective backend (override → role → agent config → registry
   // default) to judge model consistency. If incompatible, cancel the
   // model → backend default.
   const effectiveBackend = backend ?? asBackendName(cfg.backend) ?? defaultBackendName();
+  // The step's model, under the agent's own model on that backend; the
+  // consistency check below judges it like any other.
+  // Only with its own backend, or none named: a step's model is never moved
+  // onto another backend.
+  if (!model && step?.model && (!step.backend || step.backend === effectiveBackend) && !agentModelOn(cfg, effectiveBackend)) {
+    model = step.model;
+  }
   // `catalogClaimsModel` first: several backends may serve the same model
   // (an aggregator and the model's own vendor). `backendForModel` only
   // designates one — trusting it alone would wrongly cancel a model the
@@ -838,6 +849,8 @@ export type TaskLlmCache = {
   series?: Map<string, SeriesLlmChoice | undefined>;
   modelBackend?: Map<string, string | null>;
   defaultBackend?: BackendName;
+  /** Memo of the user pipeline steps' LLM lookup (`userStepLlmOf`). */
+  steps?: StepLlmCache;
 };
 
 function cachedConfig(name: string, cache?: TaskLlmCache): AgentConfig {
@@ -911,12 +924,17 @@ export function resolveTaskLlm(
     cache?.series?.set(seriesKey, series);
   }
 
+  // A user pipeline step's pair sits under the agent's own, as at spawn
+  // (`resolveRoleSpec`).
+  const step = userStepLlmOf(task, cache ? (cache.steps ??= {}) : undefined);
   const backend = task.backend_override ??
     series?.backend ??
     spec?.backend ??
     cfg.backend ??
+    asBackendName(step?.backend) ??
     (cache ? (cache.defaultBackend ??= defaultBackendName()) : defaultBackendName());
-  const model = task.model_override ?? series?.model ?? spec?.model ?? agentModelOn(cfg, backend);
+  const stepModel = step?.model && (!step.backend || step.backend === backend) ? step.model : null;
+  const model = task.model_override ?? series?.model ?? spec?.model ?? agentModelOn(cfg, backend) ?? stepModel;
   return { backend, model: modelOnBackend(backend, model, cache) };
 }
 
@@ -1716,8 +1734,8 @@ async function dispatch(): Promise<void> {
         },
         // Fallback set explicitly on THIS task at creation — takes
         // priority over the series rule and the global setting (cf.
-        // fallbackFor).
-        { backend: task.fallback_backend_override, model: task.fallback_model_override },
+        // fallbackFor). Else its user pipeline step's, at the same rank.
+        taskFallbackOf(task, userStepLlmOf(task)),
       );
       // Frozen on the mission with the running agent's own pair when nothing
       // above it decided: the board reads what ran from there (#1109).
@@ -2013,7 +2031,7 @@ function moveOverloadedTask(task: TaskRow): void {
   const target = fallbackFor(
     from,
     { seriesId: task.series_id, scope: task.type, planGroup: task.plan_group, fromModel: spec.model ?? config.model ?? null, ownerUserId: task.owner_user_id ?? null },
-    { backend: task.fallback_backend_override, model: task.fallback_model_override },
+    taskFallbackOf(task, userStepLlmOf(task)),
   );
   if (!target) {
     console.warn(`[dispatcher] task ${task.id}: ${from} model at capacity, no fallback — replayed later`);
@@ -2630,7 +2648,7 @@ export function requeueBackendBlockedTasks(now = Date.now()): number {
           fromModel: spec.model ?? cfg.model ?? null,
           ownerUserId: task.owner_user_id ?? null,
         },
-        { backend: task.fallback_backend_override, model: task.fallback_model_override },
+        taskFallbackOf(task, userStepLlmOf(task)),
         reopened ? reopensAt : null,
       );
     } catch (err) {

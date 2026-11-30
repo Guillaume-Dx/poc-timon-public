@@ -8,7 +8,7 @@
  */
 import { dbApi, type TaskRow } from './db.js';
 import type { PipelineDefinition, PipelineStep } from './pipeline-definition.js';
-import { definitionFor } from './pipeline-modes.js';
+import { definitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
 
 export type UserPipelineStep = { definition: PipelineDefinition; step: PipelineStep };
@@ -37,4 +37,46 @@ export function userPipelineStepOf(task: TaskRow): UserPipelineStep | null {
   if (!definition || definition.builtin) return null;
   const step = partStepOf(definition, task.type);
   return step ? { definition, step } : null;
+}
+
+/** The LLM fields a user pipeline step may set (`pipeline-definition.ts`). */
+export type StepLlm = Pick<PipelineStep, 'backend' | 'model' | 'fallbackBackend' | 'fallbackModel'>;
+
+/** Memo for a batch of tasks (the board): the user chain roots, read once. */
+export type StepLlmCache = { userRoots?: ReadonlySet<string> };
+
+/**
+ * The LLM a user pipeline step asks for, for `task`, or null. Where it sits
+ * in the resolution: under the agent's own setting (the task's override, the
+ * series plan, the project role, the agent's config all win over it), above
+ * the backend's default (`dispatcher.ts`, `resolveRoleSpec`). Null for every
+ * built-in step, and for a step that sets none.
+ *
+ * Cheap on a board of built-in chains: a task is only resolved when a user
+ * chain exists at all (one query, memoised in `cache`), or when it names a
+ * user pipeline itself (a root that has not started yet).
+ */
+export function userStepLlmOf(task: TaskRow, cache?: StepLlmCache): StepLlm | null {
+  if (!['code', 'review', 'merge', 'doc'].includes(task.type)) return null;
+  const roots = cache?.userRoots ?? dbApi.listUserChainRoots();
+  if (cache && !cache.userRoots) cache.userRoots = roots;
+  const namesUser = task.pipeline != null && !isBuiltinPipelineId(task.pipeline);
+  if (roots.size === 0 && !namesUser) return null;
+  const step = userPipelineStepOf(task)?.step;
+  if (!step) return null;
+  const { backend, model, fallbackBackend, fallbackModel } = step;
+  if (!backend && !model && !fallbackBackend && !fallbackModel) return null;
+  return { backend, model, fallbackBackend, fallbackModel };
+}
+
+/**
+ * The fallback a task's quota redirect starts from: the task's own when it
+ * sets one, else its user pipeline step's (above the series rule and the
+ * global setting, as a task's own is).
+ */
+export function taskFallbackOf(task: TaskRow, step: StepLlm | null): { backend: string | null; model: string | null } {
+  if (task.fallback_backend_override || task.fallback_model_override || !step?.fallbackBackend) {
+    return { backend: task.fallback_backend_override, model: task.fallback_model_override };
+  }
+  return { backend: step.fallbackBackend, model: step.fallbackModel ?? null };
 }
