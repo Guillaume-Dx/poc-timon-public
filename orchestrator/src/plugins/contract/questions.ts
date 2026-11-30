@@ -38,6 +38,11 @@ export type SeriesPlanAnswer = {
    *  ideas' issues entirely, so its pull request closes them (`Fixes`) even
    *  when an idea is carried by several jobs. Absent = not said. */
   resolves_issues?: boolean;
+  /** The id of a Kanban pipeline a person wrote, for the parts of a
+   *  `kanban-full` job: the code task commands name it instead of `full`, and
+   *  the daemon chains each part through its steps. Absent: the mode's
+   *  built-in pipeline, as before the field existed. */
+  pipeline?: string;
 };
 
 /** The branch a planned job works on (`SeriesPlanAnswer.branch`). */

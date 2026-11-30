@@ -30,6 +30,8 @@
 import { randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
+import { getKanbanPipeline } from './kanban-pipelines.js';
+import { isBuiltinPipelineId } from './pipeline-modes.js';
 import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission } from './agent.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
@@ -1325,6 +1327,23 @@ export function startPermissionExpiry(): () => void {
  * invalid answer is not silently corrected: it goes back as a `deny` with the
  * named defect, otherwise the agent would apply a config the user never saw.
  */
+/**
+ * Whether the account a series plan was answered for sees the Kanban pipeline
+ * `id`: the mission's owner, read like a request of theirs would be. A
+ * mission with no owning account (a single-user install) reads unscoped, as
+ * every other read of such a mission does.
+ */
+function planPipelineVisible(missionId: string, id: string): boolean {
+  const ownerId = dbApi.getMission(missionId)?.owner_user_id ?? null;
+  const owner = ownerId ? dbApi.getUserById(ownerId) : undefined;
+  // An owner that no longer exists sees nothing, rather than everything.
+  if (ownerId && !owner) return false;
+  const viewer = owner
+    ? { id: owner.id, isSuperadmin: owner.is_superadmin, permissions: dbApi.listPermissionsForUser(owner.id) }
+    : null;
+  return getKanbanPipeline(id, viewer) !== null;
+}
+
 function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision): PermissionDecision {
   const form = (p.input as { form?: unknown } | undefined)?.form;
   if (!isRecord(form) || form.kind !== 'series_plan') return final;
@@ -1345,6 +1364,18 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
     };
   }
   const plan = updated.plan as SeriesPlanAnswer;
+  // A pipeline of the person's own: its shape passed above, whether they may
+  // use it is judged here, with the account the card was answered for. The
+  // task creation judges it again against the pilot's token.
+  if (plan.pipeline !== undefined && !isBuiltinPipelineId(plan.pipeline) && !planPipelineVisible(p.mission_id, plan.pipeline)) {
+    console.log(`[permissions] series plan pipeline refused (mission ${p.mission_id.slice(0, 8)}) — unknown or not visible`);
+    return {
+      behavior: 'deny',
+      message:
+        'The Kanban pipeline chosen in the planner is unknown or not visible to this account. Nothing was applied: '
+        + 'call `kanban_plan` again, with a pipeline from `kanban_pipeline_list` or none.',
+    };
+  }
   // A project that lands through pull requests: every task on the job's
   // integration branch, and a last task that opens the pull request (or none,
   // `finish: 'keep'`). A project that merges locally gets the same branch only
