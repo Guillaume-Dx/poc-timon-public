@@ -351,7 +351,9 @@ const TOOLS = [
       '`comment` is mandatory: it is the work return the orchestrator reads. ' +
       'For a `review` task, also pass `verdict`. For a `merge` (or a ' +
       '`code-self` pipeline you merged yourself), pass `merged_sha`. ' +
-      'Pass `summary` too: the one line the human reads in the chat.',
+      'Pass `summary` too: the one line the human reads in the chat. ' +
+      'When your brief gives a step contract (a Kanban pipeline of the user\'s), pass ' +
+      'its fields in `output`: a closing that misses one is refused with the field named.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -382,6 +384,13 @@ const TOOLS = [
             'Merge commit sha (7-40 hex, prefer the full 40 from `git rev-parse HEAD`). ' +
             'Mandatory to close a `merge` task and a `code-self` pipeline: without it ' +
             'the guard sends the task back to BLOCKED.',
+        },
+        output: {
+          type: 'object',
+          description:
+            'The fields your step hands over, only when your brief gives a step contract ' +
+            '(a Kanban pipeline of the user\'s): each named field with the type the contract says. ' +
+            '`verdict`, `merged_sha` and `comment` still fill the fields the contract names for them.',
         },
         id: {
           type: 'string',
@@ -1538,6 +1547,7 @@ async function runTool(rawName, args, ctx) {
       if (args.verdict !== undefined) body.verdict = args.verdict;
       if (args.merged_sha !== undefined) body.merged_sha = args.merged_sha;
       if (args.summary !== undefined) body.summary = args.summary;
+      if (args.output !== undefined) body.output = args.output;
       if (args.id !== undefined) body.id = args.id;
       const r = await call('POST', '/api/tasks/close', body);
       return r.task;

@@ -2279,7 +2279,7 @@ async function cmdTaskCreate(argv) {
 
 async function cmdTaskDone(argv) {
   const id = argv[0];
-  if (!id) { process.stderr.write('usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]\n'); process.exit(64); }
+  if (!id) { process.stderr.write('usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT] [--output-file PATH]\n'); process.exit(64); }
   // Comment: --comment TEXT (inline, short) OR --comment-file PATH OR
   // --comment-stdin (reads stdin). The last two avoid any shell-quoting
   // truncation when the agent produces a long done_comment (e.g. a verbose
@@ -2298,6 +2298,23 @@ async function cmdTaskDone(argv) {
   }
   const mergedSha = takeFlag(argv, 'merged-sha');
   const summary = takeFlag(argv, 'summary');
+  // The fields a Kanban pipeline step hands over (its contract is in the
+  // brief): a JSON object in a file, read before anything is sent so a
+  // malformed file changes nothing. Its content is never echoed.
+  const outputFile = takeFlag(argv, 'output-file');
+  let output;
+  if (outputFile !== undefined) {
+    try {
+      output = JSON.parse(fs.readFileSync(outputFile, 'utf8'));
+    } catch {
+      process.stderr.write('timon task done: --output-file must name a readable file holding one JSON object\n');
+      process.exit(64);
+    }
+    if (output === null || typeof output !== 'object' || Array.isArray(output)) {
+      process.stderr.write('timon task done: --output-file must hold one JSON object of named fields\n');
+      process.exit(64);
+    }
+  }
   // If the merger agent performed a merge → record the sha BEFORE marking
   // DONE. The orchestrator's merge guard refuses a type='merge' task's DONE
   // transition without merged_commit_sha: the reverse order would make the
@@ -2309,6 +2326,7 @@ async function cmdTaskDone(argv) {
   }
   const update = { status: 'DONE', done_comment: comment };
   if (summary) update.done_summary = summary;
+  if (output !== undefined) update.output = output;
   await http('PUT', `/api/tasks/${id}`, update);
   process.stdout.write(`task ${id} → DONE\n`);
   if (comment) process.stdout.write(`comment: ${comment}\n`);

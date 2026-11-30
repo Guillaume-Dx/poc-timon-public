@@ -52,6 +52,8 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
+import { userPipelineStepOf } from './user-pipeline-step.js';
+import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import {
   ensureIntegrationBranch, integrationBranchName, integrationBranchRefusal, isIntegrationMode, localBaseRef,
@@ -2193,6 +2195,25 @@ function autoCloseComment(task: { type?: string | null; agent_name: string }, mi
 }
 
 /**
+ * Why an automatic close cannot stand for a user pipeline step, or null. The
+ * agent handed nothing over, so the only fields there are the ones already
+ * recorded on the task (a sha `timon task done --merged-sha` wrote before the
+ * mission died); the generated comment never fills a field, and never reads
+ * as a verdict. A contract with a required field it lacks therefore sends the
+ * task to BLOCKED with the fields named, where a person or the pilot decides;
+ * one with nothing required closes DONE as before. Built-in steps are not
+ * concerned (`step-output-close.ts` lists the rule of every agentless close).
+ */
+function autoCloseContractRefusal(task: TaskRow): string | null {
+  const user = userPipelineStepOf(task);
+  if (!user) return null;
+  const reading = readUserStepOutput(user.step, { mergedSha: task.merged_commit_sha });
+  if (reading.ok) return null;
+  return `Step "${user.step.id}" of pipeline "${user.definition.id}" hands over an output the agent never gave: `
+    + `${describeStepOutputIssues(reading.issues)}.`;
+}
+
+/**
  * The DONE of a task whose mission ended without the agent closing it, unless
  * the checks every close route applies refuse it (TODO #1053): a `merge` must
  * prove its source branches in the base, a `full` code task already in its base
@@ -2202,7 +2223,8 @@ function autoCloseComment(task: { type?: string | null; agent_name: string }, mi
  */
 function autoCloseTask(task: TaskRow, missionId: string): 'DONE' | 'BLOCKED' {
   const refusal = pullRequestCloseRefusal(task)
-    ?? mergeCloseRefusal(task, effectiveMergeSha(task, null, null)) ?? codeCloseRefusal(task);
+    ?? mergeCloseRefusal(task, effectiveMergeSha(task, null, null)) ?? codeCloseRefusal(task)
+    ?? autoCloseContractRefusal(task);
   if (refusal) {
     dbApi.updateTaskStatus(task.id, 'BLOCKED', {
       blockedReason: `The mission ended without closing its task, and the automatic close was refused. ${refusal}`,

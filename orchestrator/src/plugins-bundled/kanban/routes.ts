@@ -49,6 +49,7 @@ import { join } from 'node:path';
 import { gitTaskRefusal, isPlausibleGitRef } from '../../task-git.js';
 import { taskOriginFromRequest, withTaskOrigin } from '../../task-origin.js';
 import { backendRefusal, landingRefusal, planGroupRefusal, projectRefusal, taskPipelineRefusal } from './task-field-guards.js';
+import { checkStepClose, withVerdictLine } from './step-output-close.js';
 import { isClosingOnly, parseTaskUpdateBody } from './task-update-body.js';
 import { parseAttachSeriesBody, parseMarkMergedBody, parseTaskCloseBody } from './task-write-bodies.js';
 import { parsePipelineCreateBody, parsePipelineRunBody, parsePipelineUpdateBody } from './pipeline-body.js';
@@ -1407,37 +1408,53 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       res.status(400).json(apiError('task_comment_required', 'comment is required to mark a task as done'));
       return;
     }
+    // A user pipeline step's contract first: it may carry the verdict and the
+    // sha, which then go through the same checks as the closing's own.
+    const step = checkStepClose(req, task, {
+      output: body.output,
+      comment,
+      verdict: typeof body.verdict === 'string' ? body.verdict : null,
+      mergedSha: typeof body.merged_sha === 'string' ? body.merged_sha : task.merged_commit_sha,
+    });
+    if (!step.ok) { res.status(400).json(apiError(step.error.code, step.error.message, { issues: step.error.issues, ...(step.error.step ? { step: step.error.step } : {}) })); return; }
+    const accepted = step.accepted;
     let verdict: 'pass' | 'changes_requested' | null = null;
-    if (body.verdict !== undefined && body.verdict !== null) {
+    // A checked contract judged the verdict against the step's own values.
+    if (!accepted && body.verdict !== undefined && body.verdict !== null) {
       if (body.verdict !== 'pass' && body.verdict !== 'changes_requested') {
         res.status(400).json(apiError('task_verdict_invalid', `invalid verdict "${String(body.verdict)}" (expected: pass | changes_requested)`));
         return;
       }
       verdict = body.verdict;
     }
-    if (body.merged_sha !== undefined) {
-      if (typeof body.merged_sha !== 'string' || !MERGED_SHA_RE.test(body.merged_sha)) {
+    const mergedShaIn: unknown = accepted?.mergedSha && accepted.mergedSha !== task.merged_commit_sha ? accepted.mergedSha : body.merged_sha;
+    if (mergedShaIn !== undefined) {
+      if (typeof mergedShaIn !== 'string' || !MERGED_SHA_RE.test(mergedShaIn)) {
         res.status(400).json(apiError('sha_invalid', 'merged_sha must be 7-40 hex chars'));
         return;
       }
-      const shaRefusal = mergedShaRefusal(task, body.merged_sha);
-      if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: body.merged_sha, base: task.base_branch ?? '' })); return; }
+      const shaRefusal = mergedShaRefusal(task, mergedShaIn);
+      if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: mergedShaIn, base: task.base_branch ?? '' })); return; }
     }
-    const declaredSha = typeof body.merged_sha === 'string' ? body.merged_sha : null;
+    const declaredSha = typeof mergedShaIn === 'string' ? mergedShaIn : null;
     if (rejectUnprovenClose(res, task, effectiveMergeSha(task, declaredSha, comment))) return;
-    if (body.merged_sha !== undefined) {
+    if (typeof mergedShaIn === 'string') {
       // Set BEFORE the status: the merge guard refuses DONE on a
       // type='merge' task without a sha, and the reverse order degrades the transition into BLOCKED.
-      dbApi.setTaskMergedSha(taskId, body.merged_sha);
+      dbApi.setTaskMergedSha(taskId, mergedShaIn);
       // The gate must inspect the SHA just persisted, not the earlier snapshot.
-      task.merged_commit_sha = body.merged_sha;
+      task.merged_commit_sha = mergedShaIn;
     }
     // Plain 1st line: it is the contract of `parseReviewVerdict`, which survives
     // the truncation of everything that follows. It is not doubled if the agent has
-    // already written it itself.
-    const doneComment = verdict && !/^verdict\s*[:=]/i.test(comment)
-      ? `verdict: ${verdict}\n\n${comment}`
-      : comment;
+    // already written it itself. A checked review states the verdict its proof read.
+    const doneComment = accepted
+      ? withVerdictLine(comment, accepted.verdict)
+      : verdict && !/^verdict\s*[:=]/i.test(comment)
+        ? `verdict: ${verdict}\n\n${comment}`
+        : comment;
+    // Stored before the status, like the sha: `task_done` readers find it.
+    if (accepted) dbApi.setTaskStepOutput(taskId, accepted.stepId, accepted.output);
     closeTask(taskId, task, 'DONE', { doneComment, summary: parseSummary(body.summary) });
     res.json({ task: scope.getTask(taskId) });
   });
@@ -1656,7 +1673,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     if (!todo.ok) { res.status(400).json(todo.body); return; }
     // The merge sha's shape and base, checked with the rest: every refusal
     // comes before the first write, so a 400 or 409 leaves the task untouched.
-    const sha = typeof body.merged_commit_sha === 'string' ? body.merged_commit_sha : null;
+    let sha = typeof body.merged_commit_sha === 'string' ? body.merged_commit_sha : null;
     if (sha !== null) {
       if (!/^[0-9a-f]{7,40}$/i.test(sha)) {
         res.status(400).json(apiError('sha_invalid', 'merged_commit_sha must be 7-40 hex chars'));
@@ -1665,8 +1682,34 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       const shaRefusal = mergedShaRefusal(task, sha);
       if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha, base: task.base_branch ?? '' })); return; }
     }
-    if (normalizeTaskStatusInput(body.status) === 'DONE' && task.status !== 'DONE'
-      && rejectUnprovenClose(res, task, effectiveMergeSha(task, sha, body.done_comment))) return;
+    // A user pipeline step's contract, on the closing to DONE only: the sha it
+    // hands over goes through the checks above as if the body had sent it.
+    const closingDone = normalizeTaskStatusInput(body.status) === 'DONE' && task.status !== 'DONE';
+    let accepted: Extract<ReturnType<typeof checkStepClose>, { ok: true }>['accepted'] = null;
+    if (body.output !== undefined && !closingDone) {
+      res.status(400).json(apiError('step_output_unexpected', 'output is only read when the call closes the task as DONE'));
+      return;
+    }
+    if (closingDone) {
+      const step = checkStepClose(req, task, {
+        output: body.output,
+        comment: body.done_comment ?? task.done_comment,
+        verdict: null,
+        mergedSha: sha ?? task.merged_commit_sha,
+      });
+      if (!step.ok) { res.status(400).json(apiError(step.error.code, step.error.message, { issues: step.error.issues, ...(step.error.step ? { step: step.error.step } : {}) })); return; }
+      accepted = step.accepted;
+      if (accepted?.mergedSha && accepted.mergedSha !== task.merged_commit_sha && sha === null) {
+        if (!/^[0-9a-f]{7,40}$/i.test(accepted.mergedSha)) {
+          res.status(400).json(apiError('sha_invalid', 'merged_commit_sha must be 7-40 hex chars'));
+          return;
+        }
+        const shaRefusal = mergedShaRefusal(task, accepted.mergedSha);
+        if (shaRefusal) { res.status(409).json(apiError('sha_not_in_base', shaRefusal, { sha: accepted.mergedSha, base: task.base_branch ?? '' })); return; }
+        sha = accepted.mergedSha;
+      }
+    }
+    if (closingDone && rejectUnprovenClose(res, task, effectiveMergeSha(task, sha, body.done_comment))) return;
     // See creation: a non-numeric scheduled_at would go into the database as is.
     const sched = validateScheduledAt(body.scheduled_at);
     if (!sched.ok) {
@@ -1706,8 +1749,14 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         // (code gate, transition, process stop). The non-terminal statuses
         // have neither a gate nor a process to stop.
         if (nextStatus === 'DONE' || nextStatus === 'BLOCKED') {
+          // A checked review states the verdict its proof read; its output is
+          // stored before the status, like the sha.
+          if (nextStatus === 'DONE' && accepted) dbApi.setTaskStepOutput(req.params.id, accepted.stepId, accepted.output);
+          const doneComment = nextStatus === 'DONE' && accepted && body.done_comment != null
+            ? withVerdictLine(body.done_comment, accepted.verdict)
+            : body.done_comment ?? undefined;
           closeTask(req.params.id, task, nextStatus, {
-            doneComment: body.done_comment ?? undefined,
+            doneComment,
             blockedReason: body.blocked_reason ?? undefined,
             summary: parseSummary(body.done_summary),
             // Only a browser session: an agent, the CLI or a plugin blocking a
