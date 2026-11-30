@@ -12,7 +12,9 @@
  *
  * Protocol: the call arrives as JSON on stdin; the answer is JSON on stdout.
  *   - nothing printed, exit 0: no opinion, claude decides as usual (the answer
- *     for every call that writes into no other project);
+ *     for every call that writes into no other project, and for every call of
+ *     a mission in `bypassPermissions`, which the daemon only notes in the
+ *     mission's thread);
  *   - `permissionDecision: "allow"`: a person allowed this very call in Timon;
  *   - `permissionDecision: "deny"`: refused, the reason goes to the model.
  *

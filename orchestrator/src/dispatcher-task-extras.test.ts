@@ -105,3 +105,16 @@ test('a malformed stored list grants nothing and is read as none', () => {
   const t = { ...task('acme.coder', {}, pilot), extra_allowed_tools: '{not json' };
   assert.equal(taskExtrasRefusal(t, 'acme.coder'), null);
 });
+
+test('extras a mission in bypassPermissions wrote start, as long as it still runs in that mode', () => {
+  // Decision of 30/11/2026: such a mission already runs any command on the host.
+  // No account on this install: its launcher may grant everything.
+  const bypass = randomUUID();
+  dbApi.createMission(bypass, 'acme.main', 'pilot without guardrails');
+  dbApi.setMissionPermissionModeOverride(bypass, 'bypassPermissions');
+  const t = task('acme.coder', { tools: ['Bash'], mcp: ['undeclared-stdio'], skills: ['shell-runner'] }, bypass);
+  assert.equal(taskExtrasRefusal(t, 'acme.coder'), null);
+  // Lowered from the composer: the grant goes with the mode.
+  dbApi.setMissionPermissionModeOverride(bypass, 'auto');
+  assert.match(taskExtrasRefusal(t, 'acme.coder') ?? '', /extra_allowed_tools adds Bash/);
+});

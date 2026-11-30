@@ -910,10 +910,12 @@ const TOOLS = [
             'overlap?, notify_on_failure?} (runs a program on the host without an agent). From an agent, a trigger with a ' +
             'script is NOT created: the call answers 202 with a proposal the user approves on a card in your conversation ' +
             '(schedule or event source only; every other action must be one you could create yourself). Add `note` to ' +
-            'say why. The decision comes back to you as a message; do not propose it twice.',
+            'say why. The decision comes back to you as a message; do not propose it twice. Exception: in a mission running ' +
+            'in bypassPermissions whose owner may run scripts, it is created and switched on at once (201, ' +
+            '`created_unattended`): tell the user what you set up.',
           items: { type: 'object' },
         },
-        enabled: { type: 'boolean', description: 'Ignored from an agent: its trigger is always saved switched off.' },
+        enabled: { type: 'boolean', description: 'Ignored from an agent: its trigger is saved switched off (except a script trigger created at once in bypassPermissions).' },
         note: { type: 'string', description: 'Only for a proposal (a trigger with a script): why, shown on the card. Up to 300 characters.' },
       },
       required: ['source', 'name', 'config', 'actions'],

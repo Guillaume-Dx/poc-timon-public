@@ -35,6 +35,9 @@ import { readSkillsAllowedTools } from '../skills.js';
 import { isSkillId, resolveAgentSkills } from '../skill-attachments.js';
 import { projectFromCwd } from '../task-project.js';
 import { skillFile } from '../paths.js';
+// A cycle (that module reads `effectiveLevel` here); both sides call each other at run time only.
+import { missionPermissionState } from '../mission-permission-mode.js';
+import { conversionMissionById } from './conversion-mission.js';
 
 /**
  * A caller who is exempt from these checks.
@@ -512,6 +515,50 @@ function agentAttachableMcp(id: string): boolean {
   return server.transport.type === 'http' || server.transport.type === 'external';
 }
 
+/**
+ * The maintainer's decision of 30/11/2026: a mission that runs in
+ * `bypassPermissions` ("No guardrails") already runs any command on the host
+ * without a card, so refusing it a tool, a skill that pre-authorises one or a
+ * stdio MCP server protects nothing and only blocks the user. Such a mission
+ * may make these gestures itself when the account that launched it may grant
+ * them at all: a superadmin, or a holder of `agents:privileged-config`
+ * (`missionOverrideAuthority`). Any other mode, any other account, a mission
+ * converting a browser recording (it reads untrusted page data) and a vanished
+ * mission keep the person-only rule.
+ *
+ * The mode is the one the mission's next turn really runs in
+ * (`missionPermissionState`), read live: lowering it from the composer takes
+ * the grant back at once.
+ */
+export function bypassMissionGrant(missionId: string): boolean {
+  if (!missionOverrideAuthority(missionId).relaxed) return false;
+  if (conversionMissionById(missionId)) return false;
+  return missionPermissionState(missionId, RESTRICTED)?.mode === 'bypassPermissions';
+}
+
+/**
+ * `bypassMissionGrant` for a request: a mission's own token whose grants carry
+ * `agents:privileged-config` (the mission cap ∩ its launcher's), never a
+ * person, the daemon-token or a plugin job.
+ */
+export function bypassGrantFor(req: Pick<Request, 'auth'>): boolean {
+  const auth = req.auth;
+  if (!auth || auth.kind !== 'api-token' || !auth.missionId) return false;
+  if (!requestHasPermission(req as Request, PRIVILEGED_CONFIG_PERMISSION)) return false;
+  return bypassMissionGrant(auth.missionId);
+}
+
+/**
+ * Lets `refusal` through for a mission `bypassGrantFor` covers, and leaves an
+ * audit row naming what it let through. Null in, null out: nothing is logged
+ * for a gesture no rule held back.
+ */
+export function bypassedRefusal(req: Request, refusal: string | null, target: string): string | null {
+  if (refusal === null || !bypassGrantFor(req)) return refusal;
+  auditRequest(req, 'privileged.bypass_granted', `${target} — mission ${req.auth?.missionId ?? 'unknown'} in bypassPermissions — ${refusal}`);
+  return null;
+}
+
 export type WideningRequest = {
   allowed_tools?: unknown;
   mcp_servers?: unknown;
@@ -607,7 +654,7 @@ export function agentWideningRefusal(
   if (tools === 'invalid') return `${label('allowed_tools')} must be an array of strings`;
   for (const tool of tools ?? []) {
     if (toolCovered(tool, granted?.allowed_tools ?? [])) continue;
-    return `${label('allowed_tools')} adds ${tool}: an agent's token cannot add a tool to an agent, whatever its account holds. `
+    return `${label('allowed_tools')} adds ${tool}: an agent's token cannot add a tool to an agent, whatever its account holds, unless its mission runs in bypassPermissions. `
       + 'A person adds it from the Agents page of the app. Removing tools, or sending the list unchanged, is accepted';
   }
 
@@ -616,7 +663,7 @@ export function agentWideningRefusal(
   for (const id of servers ?? []) {
     if ((granted?.mcp_servers ?? []).includes(id) || agentAttachableMcp(id)) continue;
     return `${label('mcp_servers')} attaches ${id}, a stdio MCP server or one that is not declared: it runs a command on the host, `
-      + 'outside the permission classifier, and an agent\'s token cannot attach it, whatever its account holds. '
+      + 'outside the permission classifier, and an agent\'s token cannot attach it, whatever its account holds, unless its mission runs in bypassPermissions. '
       + 'A person attaches it from the Agents page of the app. An http MCP server (a url) can be attached';
   }
 
@@ -625,7 +672,7 @@ export function agentWideningRefusal(
     if (kept === 'invalid') return `${label('disallowed_tools')} must be an array of strings`;
     for (const tool of granted?.disallowed_tools ?? []) {
       if ((kept ?? []).includes(tool)) continue;
-      return `${label('disallowed_tools')} lifts ${tool}: an agent's token cannot give an agent back a tool it is denied, whatever its account holds. `
+      return `${label('disallowed_tools')} lifts ${tool}: an agent's token cannot give an agent back a tool it is denied, whatever its account holds, unless its mission runs in bypassPermissions. `
         + 'A person does it from the Agents page of the app';
     }
   }
@@ -675,14 +722,24 @@ export function personOnlyComputerDenied(
   return personOnlyComputerRefusal(wanted, granted, { person: isPersonAuth(req.auth) });
 }
 
-/** `agentWideningRefusal` for a request: null for anyone but an agent's token. */
+/**
+ * `agentWideningRefusal` for a request: null for anyone but an agent's token.
+ * A mission in `bypassPermissions` may add tools and stdio servers
+ * (`bypassMissionGrant`), never the screen control fields: they hand over the
+ * user's own mouse and keyboard, which a shell does not.
+ */
 export function agentWideningDenied(
-  req: Pick<Request, 'auth'>,
+  req: Request,
   wanted: WideningRequest,
   granted: WideningGrant,
   labels?: Partial<Record<keyof WideningRequest, string>>,
 ): string | null {
-  return isAgentToken(req) ? agentWideningRefusal(wanted, granted, labels) : null;
+  if (!isAgentToken(req)) return null;
+  const refusal = agentWideningRefusal(wanted, granted, labels);
+  if (refusal === null) return null;
+  const { computer_use, computer_use_apps, computer_use_mode } = wanted;
+  const screen = agentWideningRefusal({ computer_use, computer_use_apps, computer_use_mode }, granted, labels);
+  return screen ?? bypassedRefusal(req, refusal, 'agent config');
 }
 
 /**
@@ -691,12 +748,13 @@ export function agentWideningDenied(
  * granted when `extra_skills` is judged (`skillWideningRefusal`).
  */
 export function spawnWideningDenied(
-  req: Pick<Request, 'auth'>,
+  req: Request,
   body: SpawnExtras,
   agentConfig: AgentConfig | null,
   agentName: string | null,
 ): string | null {
-  return isAgentToken(req) ? spawnWideningRefusal(body, agentConfig, agentName) : null;
+  if (!isAgentToken(req)) return null;
+  return bypassedRefusal(req, spawnWideningRefusal(body, agentConfig, agentName), `extras for ${agentName ?? 'an agent'}`);
 }
 
 export type SpawnExtras = { extra_allowed_tools?: unknown; extra_mcp_servers?: unknown; extra_skills?: unknown };
@@ -774,7 +832,7 @@ export function skillWideningRefusal(
       if (toolCovered(tool, granted)) continue;
       const whom = opts.reach ? `the agents ${opts.reach}` : 'an agent';
       return `${label} adds skill ${id}, which pre-authorises ${tool}: an agent's token cannot give ${whom} a tool through a skill, `
-        + 'whatever its account holds. A person attaches it from the Agents or Skills page of the app. '
+        + 'whatever its account holds, unless its mission runs in bypassPermissions. A person attaches it from the Agents or Skills page of the app. '
         + 'A skill that declares no allowed-tools can be attached; removing a skill, or sending the list unchanged, is accepted';
     }
   }
@@ -787,14 +845,15 @@ export function skillWideningRefusal(
  * null for a new agent); what it already resolves counts as granted.
  */
 export function skillWideningDenied(
-  req: Pick<Request, 'auth'>,
+  req: Request,
   skillIds: unknown,
   name: string,
   cfg: AgentConfig | null,
   label?: string,
 ): string | null {
   if (!isAgentToken(req) || skillIds === undefined || skillIds === null) return null;
-  return skillWideningRefusal(skillIds, agentGrantedTools(name, cfg), label === undefined ? {} : { label });
+  const refusal = skillWideningRefusal(skillIds, agentGrantedTools(name, cfg), label === undefined ? {} : { label });
+  return bypassedRefusal(req, refusal, `skills of agent ${name}`);
 }
 
 /* ── Agent config (POST /api/agents, PATCH /api/agents/:name/config) ─────── */

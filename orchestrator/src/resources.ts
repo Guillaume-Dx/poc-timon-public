@@ -941,6 +941,12 @@ export function wrapMissionLaunch(
   return { ...getHost().confine(fenced.cmd, fenced.args, unit, target), fence: fenced.fence };
 }
 
+/** Whether a mission CLI runs in a systemd scope, whose cgroup takes every descendant with it:
+ *  the cases where nothing needs sweeping by mark (`host/mission-leftovers.ts`). */
+export function missionScopeActive(): boolean {
+  return guardEnabled() && hasSystemd() && wrapUsable !== false;
+}
+
 /** Probes the wrapper at start by launching `true` through it.
  *
  *  Reason for being: an argument error of `systemd-run` (one malformed property is

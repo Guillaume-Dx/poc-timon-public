@@ -505,6 +505,7 @@
     "computer_proposal_mission_unknown": "Cette mission est inconnue.",
     "computer_proposal_invalid": "Attendu : un agent, puis addApps (20 au plus), removeApps (20 au plus), enable ou note.",
     "computer_proposal_empty": "Rien à changer : indiquez addApps, removeApps ou enable.",
+    "computer_proposal_forbidden": "Autoriser le computer use demande la permission agents:manage, que ce compte n'a pas : demandez à l'utilisateur de l'activer depuis les Permissions de l'agent.",
     "a11y_element_stale": "Cet élément n'existe plus : la fenêtre a changé. Relisez l'arbre.",
     "a11y_action_unsupported": "{detail}",
     "a11y_unavailable": "L'arbre d'accessibilité n'est pas disponible sur cette machine. Travaillez à partir de captures d'écran.",

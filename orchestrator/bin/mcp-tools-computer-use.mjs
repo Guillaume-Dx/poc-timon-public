@@ -5,7 +5,9 @@
  * Nothing is granted from here. Widening `computer_use` or `computer_use_apps`
  * stays a person's decision: `computer_use_propose` raises a card in the
  * mission's conversation, the person allows or refuses it there, and the answer
- * comes back as a message. The daemon reads the mission from the token.
+ * comes back as a message. The daemon reads the mission from the token, and
+ * applies the proposal at once for a mission that runs in bypassPermissions
+ * (its free shell can already drive the screen) when its account may allow it.
  */
 
 export const tools = [
@@ -14,10 +16,12 @@ export const tools = [
     title: 'Ask to allow computer use',
     description:
       'Asks the user to let an agent control the computer (CLI `timon computer propose`): turn computer use on, add '
-      + 'applications it may click and type in, or remove some. It changes nothing by itself: it shows a card in THIS '
+      + 'applications it may click and type in, or remove some. Usually it changes nothing by itself: it shows a card in THIS '
       + 'conversation with the agent\'s current state and the state after, and only the user\'s click on Allow applies it '
-      + '(the proposal expires after 24 hours). Their decision comes back to you as a message. Returns {status: "pending"}: '
-      + 'never propose the same change twice. `agent` is the exact name from agent_list. Name an application as the user '
+      + '(the proposal expires after 24 hours). Their decision comes back to you as a message; the answer is then {status: "pending"}. '
+      + 'When this mission runs in bypassPermissions (no guardrails) and its account may allow computer use, it is applied at once, '
+      + 'with no card: the answer is {status: "applied"} and its message says what is in place. Either way, never propose the same '
+      + 'change twice. `agent` is the exact name from agent_list. Name an application as the user '
       + 'says it ("Discord") or, better, as the system names it (macOS bundle id `com.hnc.Discord`, Windows `Discord.exe`, '
       + 'Linux `discord`): the desktop accepts either. Each application is driven in the foreground (the user\'s screen, mouse and keyboard) or the background (accessibility only): the card shows the mode of each one. At most 20 applications per list, 200 characters each.',
     inputSchema: {

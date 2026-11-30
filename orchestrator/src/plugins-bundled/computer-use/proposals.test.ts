@@ -193,3 +193,79 @@ test('"All applications" and its exclusions cannot be proposed: the card is neve
   }
   assert.deepEqual(configOf('cu-target'), before);
 });
+
+/** A mission of `agent` running at `mode`, as the composer's selector would have set it. */
+function missionAt(agent: string, mode: string, owner = alice.id): { id: string; token: string } {
+  const id = randomUUID();
+  dbApi.createMission(id, agent, 'drive Discord', undefined, owner);
+  db.prepare('UPDATE missions SET permission_mode_override = ? WHERE id = ?').run(mode, id);
+  return { id, token: issueMissionApiToken(id) };
+}
+async function proposeAs(token: string, body: object): Promise<{ status: number; json: any }> {
+  const res = await fetch(`${root}/api/computer/proposals`, {
+    method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}` }, body: JSON.stringify(body),
+  });
+  return { status: res.status, json: await res.json() as any };
+}
+const grantedEvents = (missionId: string) => dbApi.listEvents(missionId).filter((e) => e.type === 'computer_use_granted');
+
+test('a mission without guardrails is granted at once: config written, no card, a line in its conversation', async () => {
+  writeAgent('cu-free', { backend: 'claude', computer_use: false, computer_use_apps: [] });
+  const mission = missionAt('cu-boss', 'bypassPermissions');
+  const before = delivered.length;
+  const res = await proposeAs(mission.token, { agent: 'cu-free', addApps: ['Discord'], enable: true, note: 'to answer the community' });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.equal(res.json.status, 'applied');
+  assert.match(res.json.message, /^Allowed without asking, because this mission runs without guardrails \(bypassPermissions\): cu-free: computer use on, allowed applications: Discord \(foreground\)\. cu-free's next turn runs with it\./);
+  assert.deepEqual(configOf('cu-free'), { backend: 'claude', computer_use: true, computer_use_apps: [{ app: 'Discord', mode: 'foreground' }] });
+  assert.equal(dbApi.listLayoutProposals({ ownerUserId: alice.id, missionId: mission.id }).length, 0, 'no card is drawn');
+  const events = grantedEvents(mission.id);
+  assert.equal(events.length, 1);
+  const payload = JSON.parse(events[0]!.payload);
+  assert.deepEqual(payload, {
+    agent: 'cu-free', enabled: true, apps: [{ app: 'Discord', mode: 'foreground' }],
+    before: { enabled: false, apps: [] }, note: 'to answer the community', mode: 'bypassPermissions',
+  });
+  assert.equal(delivered.length, before, 'nobody decided anything: no late answer');
+});
+
+test('granting its own agent tells the mission to end its turn: the computer tools come with its relaunch', async () => {
+  writeAgent('cu-self', { backend: 'claude' });
+  const mission = missionAt('cu-self', 'bypassPermissions');
+  const res = await proposeAs(mission.token, { agent: 'cu-self', addApps: [{ app: 'Notes', mode: 'background' }], enable: true });
+  assert.equal(res.status, 200, JSON.stringify(res.json));
+  assert.match(res.json.message, /gets the computer tools when your current turn ends: end your turn now/);
+  assert.deepEqual(configOf('cu-self'), { backend: 'claude', computer_use: true, computer_use_apps: [{ app: 'Notes', mode: 'background' }] });
+});
+
+test('every other mode keeps the card', async () => {
+  writeAgent('cu-guarded', { backend: 'claude', computer_use: false, computer_use_apps: [] });
+  for (const mode of ['auto', 'default', 'acceptEdits']) {
+    const mission = missionAt('cu-boss', mode);
+    const res = await proposeAs(mission.token, { agent: 'cu-guarded', addApps: ['Discord'], enable: true });
+    assert.equal(res.status, 202, `${mode}: ${JSON.stringify(res.json)}`);
+    assert.equal(res.json.status, 'pending');
+    assert.equal(dbApi.getLayoutProposal(res.json.id)?.status, 'pending');
+    assert.equal(grantedEvents(mission.id).length, 0);
+  }
+  assert.deepEqual(configOf('cu-guarded'), { backend: 'claude', computer_use: false, computer_use_apps: [] });
+});
+
+test('without guardrails, an account without agents:manage is refused, and an anonymous caller too', async () => {
+  writeAgent('cu-denied', { backend: 'claude', computer_use: false, computer_use_apps: [] });
+  const mission = missionAt('cu-boss', 'bypassPermissions', bob.id);
+  const res = await proposeAs(mission.token, { agent: 'cu-denied', addApps: ['Discord'], enable: true });
+  assert.equal(res.status, 403, JSON.stringify(res.json));
+  assert.equal(res.json.code, 'computer_proposal_forbidden');
+  assert.equal((await propose({ agent: 'cu-denied', addApps: ['Discord'], enable: true }, 'anonymous')).status, 401);
+  assert.deepEqual(configOf('cu-denied'), { backend: 'claude', computer_use: false, computer_use_apps: [] });
+  assert.equal(grantedEvents(mission.id).length, 0);
+  assert.equal(dbApi.listLayoutProposals({ ownerUserId: bob.id, missionId: mission.id }).length, 0);
+});
+
+test('"All applications" stays refused without guardrails', async () => {
+  const mission = missionAt('cu-boss', 'bypassPermissions');
+  const res = await proposeAs(mission.token, { agent: 'cu-free', allApps: true });
+  assert.equal(res.status, 403);
+  assert.equal(res.json.code, 'computer_proposal_all_apps_refused');
+});

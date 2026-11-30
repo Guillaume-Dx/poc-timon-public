@@ -42,7 +42,7 @@ import { skillReadStats } from '../../skill-reads.js';
 import { rejectIfDenied, rejectUnlessAny, viewerFromRequest } from '../../users/identity.js';
 import {
   agentConfigRefusal, isAgentToken, isPrivilegedCaller, overrideAuthority, PRIVILEGED_CONFIG_PERMISSION, promptRewriteRefusal, rejectOverride,
-  skillWideningDenied, skillWideningRefusal,
+  bypassedRefusal, skillWideningDenied, skillWideningRefusal,
 } from '../../users/privileged-overrides.js';
 
 const AGENT_READ = ['agents:read', 'agents:manage'] as const;
@@ -100,7 +100,8 @@ function writeRefusal(req: Request, scope: SkillAttachment['scope'], target: str
  * it passes when that agent already holds them; on a project, a role or every
  * agent, it reaches agents nobody named, so any declared tool is refused unless
  * the same attachment is already in force (a change of mode grants nothing).
- * Judged before the privileged exemption of `writeRefusal`: no account lifts it.
+ * Judged before the privileged exemption of `writeRefusal`: no account lifts it,
+ * only a mission in bypassPermissions whose account may grant it (`bypassMissionGrant`).
  */
 function skillReachRefusal(req: Request, skill: string, scope: SkillAttachment['scope'], target: string): string | null {
   if (!isAgentToken(req)) return null;
@@ -110,7 +111,8 @@ function skillReachRefusal(req: Request, skill: string, scope: SkillAttachment['
   }
   const inForce = listSkillAttachments({ scope, target, skill }).some((a) => !a.exclude);
   if (inForce) return null;
-  return skillWideningRefusal([skill], [], { label: 'skill', reach: scope === 'global' ? 'of every agent' : `of ${scope} ${target}` });
+  const refusal = skillWideningRefusal([skill], [], { label: 'skill', reach: scope === 'global' ? 'of every agent' : `of ${scope} ${target}` });
+  return bypassedRefusal(req, refusal, `skill ${skill} on ${scope} ${target}`);
 }
 
 export function registerSkillAttachmentRoutes(app: express.IRouter): void {

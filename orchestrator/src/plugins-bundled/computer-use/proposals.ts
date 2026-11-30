@@ -11,6 +11,13 @@
  * nothing else), and the daemon writes the target agent's config inside the
  * transaction that claims the card: a proposal applies once, and not after it
  * expired. The outcome reaches the mission as a message.
+ *
+ * Amendment (30/11/2026, the maintainer's rule after testers' complaints): a
+ * mission that runs in `bypassPermissions` already holds a free shell, which
+ * can drive the screen on its own. Asking there adds a click and no safety, so
+ * when its account holds `agents:manage` (what a click on Allow needs) the
+ * proposal is applied at once, with a line in the mission's conversation
+ * instead of a card. Every other mode keeps the card.
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -20,10 +27,14 @@ import {
   canonicalAgentName, COMPUTER_USE_APP_MAX_LENGTH, loadConfig, storedComputerUseApps, storedComputerUseMode,
   type ComputerUseApp, type ComputerUseMode,
 } from '../../agent-config.js';
-import { killRunningForAgent, patchAgentConfig } from '../../agent.js';
+import { killRunningForAgent, patchAgentConfig, relaunchBeforeNextMessage } from '../../agent.js';
 import { agentDir } from '../../paths.js';
 import { apiError } from '../../api-error.js';
-import type { LayoutProposalRow, LayoutProposalStatus } from '../../db.js';
+import { bus } from '../../bus.js';
+import { dbApi, type LayoutProposalRow, type LayoutProposalStatus, type MissionRow } from '../../db.js';
+import { deliverLate } from '../../late-delivery.js';
+import { missionPermissionState } from '../../mission-permission-mode.js';
+import { overrideAuthority } from '../../users/privileged-overrides.js';
 import { isPersonAuth, requestHasPermission, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { auditRequest } from '../../users/audit-actor.js';
@@ -35,6 +46,8 @@ export const COMPUTER_USE_PROPOSAL_KIND = 'computer-use';
 /** A card nobody answered for this long is no longer applied: the agent asks again. */
 export const COMPUTER_USE_PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000;
 export const COMPUTER_USE_PROPOSAL_APPS_MAX = 20;
+/** The line a proposal applied without asking leaves in the mission's conversation. */
+export const COMPUTER_USE_GRANTED_EVENT = 'computer_use_granted';
 
 const AppName = z.string().trim().min(1).max(COMPUTER_USE_APP_MAX_LENGTH);
 const Mode = z.enum(['foreground', 'background']);
@@ -175,6 +188,57 @@ function asksForEverything(raw: unknown): boolean {
   return !!raw && typeof raw === 'object' && EVERYTHING_KEYS.some((key) => Object.prototype.hasOwnProperty.call(raw, key));
 }
 
+/** The level the mission really runs in, as the composer shows it: only `bypassPermissions` skips the card. */
+function runsWithoutGuardrails(req: Request, missionId: string): boolean {
+  return missionPermissionState(missionId, overrideAuthority(req))?.mode === 'bypassPermissions';
+}
+
+type Grant = { agent: string; addApps: ComputerUseApp[]; removeApps: string[]; enable?: boolean; note?: string };
+
+/**
+ * The click on Allow, made by the daemon for a mission without guardrails: the
+ * same config write, the same restart of the agent's conversations, but the
+ * calling mission is spared (its tool call waits for this answer). When it is
+ * the agent that just got computer use, its process lacks the computer tools,
+ * attached at launch: it is relaunched on its session once this turn ends,
+ * and told so then.
+ */
+function grantWithoutAsking(req: Request, mission: MissionRow, grant: Grant, before: { enabled: boolean; apps: ComputerUseApp[]; defaultMode: ComputerUseMode }): { status: number; body: unknown } {
+  const apps = nextAllowedApps(before.apps, grant.addApps, grant.removeApps, before.defaultMode);
+  const enabled = grant.enable ?? before.enabled;
+  patchAgentConfig(grant.agent, { computer_use: enabled, computer_use_apps: apps });
+  killRunningForAgent(grant.agent, { except: mission.id });
+  const payload = {
+    agent: grant.agent, enabled, apps,
+    before: { enabled: before.enabled, apps: before.apps },
+    note: grant.note ?? null,
+    mode: 'bypassPermissions',
+  };
+  const event = dbApi.insertEvent(mission.id, COMPUTER_USE_GRANTED_EVENT, payload);
+  bus.publish({ kind: 'event', missionId: mission.id, type: COMPUTER_USE_GRANTED_EVENT, timestamp: event.timestamp, payload });
+  auditRequest(req, 'computer.proposal.granted_unguarded', grant.agent);
+  const listing = apps.length ? apps.map((entry) => `${entry.app} (${entry.mode})`).join(', ') : 'none';
+  const detail = `${grant.agent}: computer use ${enabled ? 'on' : 'off'}, allowed applications: ${listing}`;
+  const toolsArrive = mission.agent_name === grant.agent && enabled && !before.enabled;
+  if (toolsArrive) {
+    relaunchBeforeNextMessage(mission.id);
+    deliverLate(mission.id, '[computer-use proposal] Computer use is on for this conversation: the computer tools are attached now. Carry on with your task.');
+  }
+  return {
+    status: 200,
+    body: {
+      id: null,
+      status: 'applied',
+      message: `Allowed without asking, because this mission runs without guardrails (bypassPermissions): ${detail}. `
+        + (toolsArrive
+          ? 'This conversation gets the computer tools when your current turn ends: end your turn now, a message tells you once they are there.'
+          : `${grant.agent}'s next turn runs with it.`)
+        + ' Do not propose it again.',
+      granted: { agent: grant.agent, enabled, apps },
+    },
+  };
+}
+
 /** `POST /api/computer/proposals`: a mission's token only. Answers `{ status, body }` like the other proposal routes. */
 export function proposeComputerUse(req: Request, raw: unknown): { status: number; body: unknown } {
   const missionId = req.auth?.kind === 'api-token' ? req.auth.missionId : undefined;
@@ -203,9 +267,15 @@ export function proposeComputerUse(req: Request, raw: unknown): { status: number
   try { agent = canonicalAgentName(asked); } catch { return { status: 404, body: apiError('agent_not_found', 'agent not found') }; }
   const before = currentState(agent);
   if (!before) return { status: 404, body: apiError('agent_not_found', 'agent not found') };
-  const now = Date.now();
   // A bare name is settled now, so the card shows the mode it will get.
   const settled = addApps.map((entry) => withMode(entry, before.defaultMode));
+  if (runsWithoutGuardrails(req, missionId)) {
+    if (!requestHasPermission(req, 'agents:manage')) {
+      return { status: 403, body: apiError('computer_proposal_forbidden', 'Allowing computer use needs the agents:manage permission, which this account does not hold: ask the user to turn it on from the agent\'s Permissions.') };
+    }
+    return grantWithoutAsking(req, mission, { agent, addApps: settled, removeApps, ...(enable !== undefined ? { enable } : {}), ...(note !== undefined ? { note } : {}) }, before);
+  }
+  const now = Date.now();
   const payload: ComputerUseProposal = { agent, addApps: settled, removeApps, ...(enable !== undefined ? { enable } : {}), before, expiresAt: now + COMPUTER_USE_PROPOSAL_TTL_MS };
   const row = createLayoutProposal({ id: randomUUID(), kind: COMPUTER_USE_PROPOSAL_KIND, mission, owner, payload, note: note ?? null });
   auditRequest(req, 'computer.proposal.created', row.id);

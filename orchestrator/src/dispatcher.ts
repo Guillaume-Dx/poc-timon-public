@@ -59,7 +59,7 @@ import {
 } from './git-integration.js';
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
 import { chainLanding } from './chain-landing.js';
-import { spawnWideningRefusal } from './users/privileged-overrides.js';
+import { bypassMissionGrant, spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import { liveTaskHolder } from './task-launch-guard.js';
 import {
@@ -1367,7 +1367,10 @@ export function taskExtrasRefusal(
   };
   if (!extras.extra_allowed_tools && !extras.extra_mcp_servers && !extras.extra_skills) return null;
   const config = (() => { try { return loadConfig(agentName); } catch { return null; } })();
-  return spawnWideningRefusal(extras, config, agentName);
+  const refusal = spawnWideningRefusal(extras, config, agentName);
+  // The route let a mission in bypassPermissions write them (`bypassMissionGrant`):
+  // judged again on that mission's live mode, as the route would judge it now.
+  return refusal && bypassMissionGrant(task.creator_mission_id) ? null : refusal;
 }
 
 /**

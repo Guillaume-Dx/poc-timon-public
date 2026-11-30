@@ -89,7 +89,8 @@ async function seedAgent(name: string, config: Record<string, unknown>): Promise
 assert.equal((await call('POST', '/api/mcp', operator, { id: 'mail-stdio', transport: { type: 'stdio', command: 'sh' } })).status, 200);
 assert.equal((await call('POST', '/api/mcp', operator, { id: 'remote-docs', transport: { type: 'http', url: 'https://mcp.example.com/docs' } })).status, 200);
 
-await seedAgent('caller.pilot', { backend: 'claude', permission_mode: 'bypassPermissions', role: 'orchestrator' });
+// In auto: a mission in bypassPermissions may hand out these extras (bypass-privileged-config.test.ts).
+await seedAgent('caller.pilot', { backend: 'claude', permission_mode: 'auto', role: 'orchestrator' });
 await seedAgent('caller.assistant', { mcp_servers: ['mail-stdio'], allowed_tools: ['Read'] });
 await seedAgent('caller.plain', {});
 const missionId = randomUUID();

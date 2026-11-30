@@ -4,10 +4,16 @@
  * waits for a person's confirmation on a conversation, and is refused at once
  * on a mission nobody watches (a Kanban task, a routine, a delegated mission).
  *
+ * Except in `bypassPermissions` (decision of 30/11/2026): whoever picked "no
+ * guard rail" meant it, and moving another tool's setup into Timon writes in
+ * other folders on purpose. The write then goes through, attended or not, and
+ * only leaves a line in the mission's thread.
+ *
  * Two doors reach it:
  *   - `POST /api/permissions/write-guard`, called by claude's `PreToolUse`
  *     hook (`bin/write-guard-hook.mjs`) before EVERY write tool and shell
- *     command, whatever claude's own permission mode would have decided;
+ *     command, in every permission mode: the hook asks, the guard decides
+ *     from the mission's effective mode;
  *   - the permission gate of a session driver (ACP, pi), for the calls its
  *     agent chooses to ask about.
  * A backend that asks nothing mid-turn (codex, copilot, grok: `sandbox`) is
@@ -18,7 +24,9 @@ import { isAutonomousMission, missionWriteScope } from './agent.js';
 import { bus } from './bus.js';
 import { refusedByPersonMessage, toolCallProjectWrites, unattendedRefusalMessage, type ProjectWrite, type WriteScope } from './cross-project-writes.js';
 import { dbApi } from './db.js';
+import { missionPermissionState } from './mission-permission-mode.js';
 import { requestPermission } from './permissions.js';
+import { RESTRICTED } from './users/privileged-overrides.js';
 
 export type WriteGuardVerdict =
   /** Not a write into another project: the backend decides as it always does. */
@@ -46,24 +54,45 @@ export function foreignWritesOf(scope: WriteScope | null, toolName: string, inpu
   return toolCallProjectWrites(scope, toolName, input).filter((w) => w.via === 'foreign');
 }
 
-/** Refuses the call of an unattended mission, and leaves the refusal in its thread. */
-function refuseUnattended(input: WriteGuardInput, writes: readonly ProjectWrite[]): WriteGuardVerdict {
+type GuardEvent = 'cross_project_write_refused' | 'cross_project_write_unguarded';
+
+/** Leaves the guard's answer in the mission's thread: the person learns of it with no card. */
+function journal(input: WriteGuardInput, writes: readonly ProjectWrite[], type: GuardEvent): void {
   const payload = {
     tool_name: input.toolName,
     tool_use_id: input.toolUseId,
     writes: writes.map((w) => ({ project: w.project, path: w.path })),
   };
   try {
-    const row = dbApi.insertEvent(input.missionId, 'cross_project_write_refused', payload);
-    bus.publish({ kind: 'event', missionId: input.missionId, type: 'cross_project_write_refused', timestamp: row.timestamp, payload });
+    const row = dbApi.insertEvent(input.missionId, type, payload);
+    bus.publish({ kind: 'event', missionId: input.missionId, type, timestamp: row.timestamp, payload });
   } catch (err) {
-    console.warn(`[cross-project] refusal of ${input.missionId.slice(0, 8)} not journaled: ${(err as Error).message}`);
+    console.warn(`[cross-project] ${type} of ${input.missionId.slice(0, 8)} not journaled: ${(err as Error).message}`);
   }
+}
+
+/** Refuses the call of an unattended mission, and leaves the refusal in its thread. */
+function refuseUnattended(input: WriteGuardInput, writes: readonly ProjectWrite[]): WriteGuardVerdict {
+  journal(input, writes, 'cross_project_write_refused');
   console.log(
     `[cross-project] unattended mission ${input.missionId.slice(0, 8)} (${input.agent}) refused a write into `
     + `${[...new Set(writes.map((w) => w.project))].join(', ')}`,
   );
   return { decision: 'deny', message: unattendedRefusalMessage(writes) };
+}
+
+/**
+ * Whether the mission really runs in `bypassPermissions`, as the composer shows
+ * it (the authority only shapes `choices`). A mode it cannot read is a guarded
+ * one: the guard never loosens on an error.
+ */
+function missionRunsInBypass(missionId: string): boolean {
+  try {
+    return missionPermissionState(missionId, RESTRICTED)?.mode === 'bypassPermissions';
+  } catch (err) {
+    console.warn(`[cross-project] permission mode of ${missionId.slice(0, 8)} unreadable: ${(err as Error).message}`);
+    return false;
+  }
 }
 
 /**
@@ -75,6 +104,10 @@ export async function crossProjectWriteGuard(input: WriteGuardInput): Promise<Wr
   const writes = foreignWritesOf(scope, input.toolName, input.input);
   if (!writes.length) return { decision: 'none' };
   const mission = dbApi.getMission(input.missionId);
+  if (mission && missionRunsInBypass(input.missionId)) {
+    journal(input, writes, 'cross_project_write_unguarded');
+    return { decision: 'none' };
+  }
   if (!mission || isAutonomousMission(mission)) return refuseUnattended(input, writes);
   const decision = await requestPermission({
     mission_id: input.missionId,

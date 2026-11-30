@@ -76,7 +76,7 @@ import { expectProviders, providersLoaded } from './backends/registry.js';
 import { dbApi } from './db.js';
 import { noticeSuspendedAccounts } from './users/suspended-accounts.js';
 import { upgradeAuth } from './users/upgrade-auth.js';
-import { liveMissionBackends, reattachRemoteMissions, startReaper, sweepZombieMissions } from './agent.js';
+import { endOrphanMissionLeftovers, liveMissionBackends, reattachRemoteMissions, startReaper, sweepZombieMissions } from './agent.js';
 import { startReconcile } from './reconcile.js';
 import { createHttpPlugin } from './kernel/http-service.js';
 import { createHostPlugin } from './kernel/host-service.js';
@@ -329,6 +329,12 @@ export async function boot(opts: { listen?: boolean; catalog?: readonly ModuleDe
     if (leftovers.ended.length) console.log(`[timon] ended ${leftovers.ended.length} mission process(es) a previous daemon left running`);
   } catch (err) {
     console.warn('[timon] leftover mission process sweep failed:', (err as Error).message);
+  }
+  // The same for what a mission's CLI started and left behind, by the mark its descendants carry (#232).
+  try {
+    await endOrphanMissionLeftovers();
+  } catch (err) {
+    console.warn('[timon] leftover mission descendants sweep failed:', (err as Error).message);
   }
   try {
     const ids = sweepZombieMissions(reattached);

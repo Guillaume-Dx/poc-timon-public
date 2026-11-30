@@ -282,6 +282,8 @@ export type MissionOverrides = {
   model_override: string | null;
   /** Skills the code added to this mission's spawn (pasted whole). */
   extra_skills?: string | null;
+  /** The mission's own permission mode: the preamble depends on it. */
+  permission_mode_override?: string | null;
 };
 
 /**
@@ -300,6 +302,7 @@ export function buildInjections(
   // can run another backend or model than the agent's own.
   if (mission) cfg.model = missionModel(cfg, mission) ?? undefined;
   if (mission?.backend_override) cfg.backend = mission.backend_override as typeof cfg.backend;
+  if (mission?.permission_mode_override) cfg.permission_mode = mission.permission_mode_override;
   // A display, not a launch: an agent whose provider is gone still shows its prompt.
   let backend: ReturnType<typeof getBackend>;
   try { backend = getBackend(cfg.backend); } catch { backend = getBackend(undefined); }

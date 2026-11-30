@@ -4029,7 +4029,8 @@ function printBackupStatus(s) {
 /**
  * `timon computer propose` — asks the user to let an agent control the
  * computer, as the MCP tool `computer_use_propose` does: a card in the
- * mission's conversation, applied only by a person.
+ * mission's conversation, applied only by a person (at once for a mission
+ * that runs in bypassPermissions, whose account may allow it).
  */
 async function cmdComputer(argv) {
   const [sub, ...rest] = argv;

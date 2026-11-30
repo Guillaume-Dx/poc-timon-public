@@ -1,7 +1,8 @@
 /**
  * The guard on writes into another project's folder (TODO #1239): refused at
- * once on a mission nobody watches, a person's card on a conversation, and
- * nothing at all for a write in the mission's own project. The last tests run
+ * once on a mission nobody watches, a person's card on a conversation, only a
+ * line in the thread in `bypassPermissions`, and nothing at all for a write in
+ * the mission's own project. The last tests run
  * claude's real `PreToolUse` hook (`bin/write-guard-hook.mjs`) against the
  * real route, its authentication included.
  */
@@ -42,13 +43,23 @@ writeMeta('motion', { cwd: MOTION });
 writeMeta('site', { cwd: SITE });
 forgetProjectRoots();
 mkdirSync(agentDir('motion.main'), { recursive: true });
-writeFileSync(agentConfig('motion.main'), JSON.stringify({ cwd: MOTION, project: 'motion' }));
+writeFileSync(agentConfig('motion.main'), JSON.stringify({ cwd: MOTION, project: 'motion', backend: 'claude' }));
 
 const owner = createTestAccount(dbApi, { email: 'owner@example.test', name: 'Owner', passwordHash: 'x' });
 const CHAT = randomUUID();
 const NIGHT = randomUUID();
+const CHAT_BYPASS = randomUUID();
+const NIGHT_BYPASS = randomUUID();
+const TASK_AUTO = randomUUID();
 dbApi.createMission(CHAT, 'motion.main', 'fix the hero', { channel: 'chat' }, owner.id);
 dbApi.createMission(NIGHT, 'motion.main', 'nightly fix', { channel: 'routine' }, owner.id);
+dbApi.createMission(CHAT_BYPASS, 'motion.main', 'move the old setup in', { channel: 'chat' }, owner.id);
+dbApi.createMission(NIGHT_BYPASS, 'motion.main', 'nightly move', { channel: 'routine' }, owner.id);
+dbApi.createMission(TASK_AUTO, 'motion.main', 'kanban fix', { channel: 'dispatcher' }, owner.id);
+dbApi.setMissionPermissionModeOverride(CHAT_BYPASS, 'bypassPermissions');
+dbApi.setMissionPermissionModeOverride(NIGHT_BYPASS, 'bypassPermissions');
+dbApi.setMissionPermissionModeOverride(CHAT, 'auto');
+dbApi.setMissionPermissionModeOverride(TASK_AUTO, 'auto');
 const daemonToken = ensureDaemonToken();
 
 const editSite = { file_path: join(SITE, 'src', 'hero.css'), old_string: 'a', new_string: 'b' };
@@ -73,7 +84,27 @@ test('an unattended mission is refused a write into another project, with no car
   assert.deepEqual(JSON.parse(refused[0]!.payload).writes, [{ project: 'site', path: editSite.file_path }]);
 });
 
-test('a conversation waits for the person, on a card that names the project and remembers nothing', async () => {
+test('in bypassPermissions, a write into another project opens no card and leaves a line in the thread, attended or not', async () => {
+  for (const missionId of [CHAT_BYPASS, NIGHT_BYPASS]) {
+    const toolUseId = `tu-${randomUUID()}`;
+    const verdict = await crossProjectWriteGuard({ missionId, agent: 'motion.main', toolName: 'Edit', input: editSite, toolUseId });
+    assert.deepEqual(verdict, { decision: 'none' });
+    assert.ok(!listPending(missionId).some((p) => p.tool_use_id === toolUseId));
+    const events = dbApi.listEvents(missionId);
+    assert.ok(!events.some((e) => e.type === 'cross_project_write_refused'));
+    const noted = events.filter((e) => e.type === 'cross_project_write_unguarded');
+    assert.equal(noted.length, 1);
+    assert.deepEqual(JSON.parse(noted[0]!.payload).writes, [{ project: 'site', path: editSite.file_path }]);
+  }
+});
+
+test('a Kanban task in auto is still refused a write into another project', async () => {
+  const verdict = await crossProjectWriteGuard({ missionId: TASK_AUTO, agent: 'motion.main', toolName: 'Edit', input: editSite, toolUseId: `tu-${randomUUID()}` });
+  assert.equal(verdict.decision, 'deny');
+  assert.equal(dbApi.listEvents(TASK_AUTO).filter((e) => e.type === 'cross_project_write_refused').length, 1);
+});
+
+test('a conversation in auto waits for the person, on a card that names the project and remembers nothing', async () => {
   const toolUseId = `tu-${randomUUID()}`;
   const pending = crossProjectWriteGuard({
     missionId: CHAT, agent: 'motion.main', toolName: 'Bash', input: { command: `cd ${SITE} && git commit -am fit` }, toolUseId,
@@ -139,7 +170,7 @@ async function runHook(url: string, missionId: string, token: string | undefined
 const decisionOf = (out: string) =>
   (JSON.parse(out) as { hookSpecificOutput: { permissionDecision: string; permissionDecisionReason: string } }).hookSpecificOutput;
 
-test('the hook: an unattended commit in another repository is denied; an own write gets no opinion', async () => {
+test('the hook: an unattended commit in another repository is denied; an own write, or a bypass mission, gets no opinion', async () => {
   const server = await listen();
   try {
     const token = issueMissionApiToken(NIGHT);
@@ -152,6 +183,10 @@ test('the hook: an unattended commit in another repository is denied; an own wri
       hook_event_name: 'PreToolUse', tool_name: 'Write', tool_input: { file_path: join(MOTION, 'x.md'), content: 'x' }, tool_use_id: `tu-${randomUUID()}`,
     });
     assert.equal(own, '');
+    const unguarded = await runHook(server.url, NIGHT_BYPASS, issueMissionApiToken(NIGHT_BYPASS), {
+      hook_event_name: 'PreToolUse', tool_name: 'Bash', tool_input: { command: `cd ${SITE} && git commit -m x` }, tool_use_id: `tu-${randomUUID()}`,
+    });
+    assert.equal(unguarded, '', 'bypassPermissions: claude decides, the hook has no opinion');
   } finally {
     await server.close();
   }

@@ -102,7 +102,7 @@ Any other pattern or substring that reads the new name differently is left uncha
 | **Notification** | Sends a report or an alert to the notification center, optionally urgent. |
 | **Run a workflow** | Starts a workflow at one of its entry nodes. Offered only while the Workflows module is on. |
 | **Webhook (send)** | POSTs `{"type", "timestamp", "data"}` to an https address you choose, `data` being what the trigger received and `type` its event (or `webhook` / `schedule`). Needs the **Outbound HTTP calls** permission. |
-| **Script (run)** | Runs a program on your computer, with no agent and no model: a tick spends no token. Needs the **Run scripts on the host** permission; an agent can only propose one for you to approve. See [Running a script](#running-a-script). |
+| **Script (run)** | Runs a program on your computer, with no agent and no model: a tick spends no token. Needs the **Run scripts on the host** permission; an agent can only propose one for you to approve, unless its conversation runs in **Bypass**. See [Running a script](#running-a-script). |
 
 ### Sending a webhook
 
@@ -151,6 +151,8 @@ An agent that calls `trigger_create` with a script action creates nothing: Timon
 From a terminal, the same proposals are listed with `timon trigger proposals`, then `timon trigger approve <id>` or `timon trigger reject <id>`.
 
 What an agent can propose is limited: a schedule or an event source (never a webhook), and its other actions must be ones it could create on its own — approving lifts the script restriction and nothing else. An agent can never approve its own proposal, nor change or test a trigger that runs a script.
+
+**In Bypass, no card.** When the agent's conversation runs in **Bypass** (see [Permission mode of a conversation](./missions.md#permission-mode-of-a-conversation)) and your account holds **Run scripts on the host**, the trigger is created and switched on at once, as if you had approved the card: an agent in that mode can already run any command on its own, so the card would ask you nothing more. Its scripts are approved as they are at that moment, a line in the conversation names the trigger and the commands it runs, and it appears on the Triggers page, where you can review it or switch it off. The same limits apply (never a webhook source), and in every other mode, or without that permission on your account, the card is still shown.
 
 ### Running a workflow
 
@@ -256,7 +258,7 @@ The same holds when you publish the background service for [Machines](./machines
 
 ## For agents
 
-Agents can manage triggers with the MCP tools `trigger_create`, `trigger_list`, `trigger_test` and `trigger_remove`, and you can do the same from the command line with `timon trigger list|create|test|remove` (see the [CLI reference](./cli-reference.md)). A trigger created by an agent can only do what that agent was allowed to do, and an agent can never create a webhook without a secret, one that runs a workflow, or one that sends calls outside; a trigger that runs a script becomes a proposal you approve.
+Agents can manage triggers with the MCP tools `trigger_create`, `trigger_list`, `trigger_test` and `trigger_remove`, and you can do the same from the command line with `timon trigger list|create|test|remove` (see the [CLI reference](./cli-reference.md)). A trigger created by an agent can only do what that agent was allowed to do, and an agent can never create a webhook without a secret, one that runs a workflow, or one that sends calls outside; a trigger that runs a script becomes a proposal you approve, unless the agent's conversation runs in **Bypass** and you hold **Run scripts on the host**.
 
 A trigger keeps running after the conversation that created it has ended, so **a trigger an agent creates is saved switched off**: it shows dimmed in the list and runs only once you switch it on. Switching it on keeps it as the agent made it, limited to what that agent may do and to the agents it may hand work to. An agent cannot switch a trigger on, and when it changes what an enabled trigger does (its source, filter or actions), the trigger is switched off until you look at it again; renaming it or switching it off leaves it as it is. The same applies to routines.
 

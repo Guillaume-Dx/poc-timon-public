@@ -122,10 +122,11 @@ Without a fence (Windows, or **Off**), a read-only folder is only a request to t
 
 ## Writing into another project
 
-A mission works for its project. When it is about to write into the folder of **another project Timon knows**, outside its agent's and its project's read-and-write extra folders, Timon steps in, whatever the agent's permission mode:
+A mission works for its project. When it is about to write into the folder of **another project Timon knows**, outside its agent's and its project's read-and-write extra folders, Timon steps in:
 
 - **In a conversation**, a card asks you first. It names the other project and the files, and offers no "allow for the session" or "always": your answer covers that one write.
 - **On a mission nobody watches** (a Kanban task, a routine, a mission another agent started), the write is refused at once, with no card, and the conversation shows a line saying so. The agent is told to report it instead: an agent of that project should make the change, or you can add the folder to the agent's extra folders.
+- **In the Bypass permission mode** (`bypassPermissions`), Timon lets the write through, in a conversation or on a mission nobody watches, and only shows a line in the conversation saying which project it wrote into. Pick it for a mission meant to work across folders, such as moving another tool's setup into Timon.
 
 A write counts as one when a file tool names a file in that folder, or when a shell command runs there or writes there as far as its line says: `cd ../other-project && git commit`, `git -C`, a redirection, `rm`, `mv`, `cp` to it, `sed -i`. Reading another project never asks anything. A script that decides on its own where to write is not seen: this is a guard rail against an agent drifting into the wrong repository, not a sandbox. The fence above is what confines a process.
 
@@ -135,7 +136,7 @@ How each AI CLI is covered:
 
 | CLI | Before the write | Recorded afterwards |
 |---|---|---|
-| Claude Code, and the providers that run on it (GLM, Kimi) | yes, for every file tool and shell command, in every permission mode | yes |
+| Claude Code, and the providers that run on it (GLM, Kimi) | yes, for every file tool and shell command, in every permission mode (Bypass only records it) | yes |
 | opencode, Hermes, Antigravity, Qwen Code, Pi | only for the calls the agent itself asks you about: in a mode where it asks nothing, it writes without a card | yes |
 | Codex (Ollama Cloud included), GitHub Copilot, Grok | no: these CLIs ask nothing during a turn. Their own sandbox and the fence keep them in their folders | yes |
 | LLMTR, which has no permission system | no | yes, when it reports its tool calls |

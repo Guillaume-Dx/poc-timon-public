@@ -4,7 +4,9 @@
  * steered by injected text, it would put `Bash` in another agent's tools or
  * declare a command of its choosing, and run it on the host at that agent's
  * next turn with no card. It holds `agents:privileged-config` when a superadmin
- * launched it, so the refusal must not depend on what it holds.
+ * launched it, so the refusal must not depend on what it holds — unless the
+ * mission runs in bypassPermissions, where a shell already does all of it
+ * (decision of 30/11/2026, `bypass-privileged-config.test.ts`).
  *
  * Real auth middleware, isolated TIMON_HOME, witness on :0. Callers: a mission
  * of the superadmin (relaxed), the superadmin's browser session, the
@@ -102,8 +104,9 @@ async function seedAgent(name: string, config: Record<string, unknown>): Promise
   assert.equal(r.status, 200, JSON.stringify(r.json));
 }
 
-// The calling agent runs in bypassPermissions: no permission ceiling explains a refusal below.
-await seedAgent('caller.pilot', { backend: 'claude', permission_mode: 'bypassPermissions' });
+// The calling agent runs in auto: high enough that no permission ceiling explains a refusal below.
+// A mission in bypassPermissions may make these gestures (bypass-privileged-config.test.ts).
+await seedAgent('caller.pilot', { backend: 'claude', permission_mode: 'auto' });
 const missionId = randomUUID();
 dbApi.createMission(missionId, 'caller.pilot', 'work', undefined, adminId);
 const mission: Caller = { bearer: issueMissionApiToken(missionId) };

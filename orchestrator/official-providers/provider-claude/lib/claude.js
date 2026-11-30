@@ -54,8 +54,9 @@ function hookWord(word, platform) {
 
 /**
  * The settings that install the write guard (`bin/write-guard-hook.mjs`, TODO #1239): a
- * `PreToolUse` hook run before every write tool and shell command, whatever the permission mode,
- * that asks the daemon whether the call writes into another project's folder. It runs on the
+ * `PreToolUse` hook run before every write tool and shell command, in every permission mode,
+ * that asks the daemon whether the call writes into another project's folder (the daemon lets it
+ * through with a line in the thread when the mission runs in `bypassPermissions`). It runs on the
  * Node the forms server runs on, from the script next to the forms server's. `null` when there is
  * no forms server (a launch without Timon's MCP) or when the runtime needs a variable a Windows
  * shell line cannot set (Electron's binary as Node): the hook would start the app, not the script.
@@ -131,7 +132,8 @@ async function buildArgs(opts, thinkingArgs) {
    args.push('--mcp-config', scratch.resolve('mcp-config.json'));
  } else args.push('--mcp-config', mcpJson);
  if (plan.permissionTool) args.push('--permission-prompt-tool', plan.permissionTool);
- // A write into another project's folder waits for a person, whatever the mode (TODO #1239). Inline
+ // A write into another project's folder waits for a person, except in `bypassPermissions`, where
+ // the daemon only notes it in the thread (TODO #1239). The hook runs in every mode. Inline
  // where the fence may add its own `--settings` (merged by the core), a file on Windows, where a
  // `.cmd` shim would mangle the quotes of a JSON argument and no fence runs.
  const guard = opts.readOnlyTools ? null : writeGuardSettings(plan.servers, platform);

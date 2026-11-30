@@ -182,6 +182,8 @@ export type NewTrigger = {
   actingAgent: string | null;
   grants: string[];
   nextRunAt: number | null;
+  /** A person's consent, or what stands for it (an agent in no-safeguard mode). Absent: none. */
+  approvedAt?: number | null;
 };
 
 export function insertTrigger(t: NewTrigger): TriggerRow {
@@ -189,13 +191,13 @@ export function insertTrigger(t: NewTrigger): TriggerRow {
   const now = Date.now();
   db.prepare(
     `INSERT INTO triggers (id, name, slug, source, enabled, config, filter, actions, secret, owner_user_id,
-       created_by, creator_agent, acting_agent, grants, last_run_at, next_run_at, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`,
+       created_by, creator_agent, acting_agent, grants, last_run_at, next_run_at, approved_at, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, ?, ?, ?, ?)`,
   ).run(
     id, t.name, t.slug, t.source, t.enabled ? 1 : 0, JSON.stringify(t.config),
     t.filter ? JSON.stringify(t.filter) : null, JSON.stringify(t.actions),
     t.secret === null ? null : sealWithVault(t.secret, triggerSecretIdentity(id)), t.ownerUserId,
-    t.createdBy, t.creatorAgent, t.actingAgent, JSON.stringify(t.grants), t.nextRunAt, now, now,
+    t.createdBy, t.creatorAgent, t.actingAgent, JSON.stringify(t.grants), t.nextRunAt, t.approvedAt ?? null, now, now,
   );
   return getTriggerRow(id)!;
 }

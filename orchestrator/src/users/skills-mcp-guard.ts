@@ -10,7 +10,9 @@
  * refused. The operator (superadmin, daemon-token, verified developer-owner
  * mission) is exempt through `isPrivilegedCaller`, except from one rule: an
  * agent's token, whoever launched it, never adds a tool (a skill's
- * `allowed-tools`) nor declares a stdio MCP server — a person does.
+ * `allowed-tools`) nor declares a stdio MCP server — a person does, or a
+ * mission in `bypassPermissions` whose account may grant them
+ * (`bypassMissionGrant`, decision of 30/11/2026).
  */
 import type { Request, Response } from 'express';
 import { lstatSync, realpathSync } from 'node:fs';
@@ -27,7 +29,7 @@ import { FRONTMATTER_RE } from '../skill-registry.js';
 import { isSystemSkillId, SKILL_FRONTMATTER_RE } from '../skills.js';
 import { requestHasPermission } from './identity.js';
 import {
-  isAgentToken, isPrivilegedCaller, overrideAuthority, PRIVILEGED_CONFIG_PERMISSION, rejectOverride,
+  bypassedRefusal, isAgentToken, isPrivilegedCaller, overrideAuthority, PRIVILEGED_CONFIG_PERMISSION, rejectOverride,
 } from './privileged-overrides.js';
 
 export { conversionMissionOf, isMissionToken, type ConversionMission } from './conversion-mission.js';
@@ -149,10 +151,12 @@ export function skillWriteRefusal(
   // A skill's `allowed-tools` lands in the `--allowedTools` of every agent it
   // is attached to: adding a tool to an agent needs a person (decision of
   // 08/11/2026), so an agent's token never writes one, whatever it holds.
+  // A mission in bypassPermissions may (`bypassMissionGrant`), its other rules still apply.
   if (isAgentToken(req) && target.content !== undefined && declaresAllowedTools(target.content)) {
-    return 'allowed-tools (or allowed_tools) in a skill pre-authorises tools for the agents it is attached to: '
-      + 'an agent\'s token cannot write one, whatever its account holds. Leave the key out, '
-      + 'or ask a person to add it from the Skills page of the app';
+    const refusal = bypassedRefusal(req, 'allowed-tools (or allowed_tools) in a skill pre-authorises tools for the agents it is attached to: '
+      + 'an agent\'s token cannot write one, whatever its account holds, unless its mission runs in bypassPermissions. Leave the key out, '
+      + 'or ask a person to add it from the Skills page of the app', `skill ${target.path}`);
+    if (refusal) return refusal;
   }
   // Before the operator's exemption: a conversion mission stays bounded whoever launched it.
   const conversion = conversionMissionOf(req);
@@ -324,9 +328,9 @@ function hostCommandRefusal(req: Request, target: McpWriteTarget): string | null
   const transport = target.transport as { type?: unknown } | null;
   if (transport && typeof transport === 'object' && transport.type === 'http') return null;
   const kind = transport && typeof transport === 'object' ? String(transport.type) : 'non-http';
-  return `a ${kind} MCP server runs a command on the host, outside the permission classifier: `
-    + 'an agent\'s token cannot declare or change one, whatever its account holds. '
-    + 'A person declares it from the MCP servers page of the app. An http server (a url) is accepted from a mission';
+  return bypassedRefusal(req, `a ${kind} MCP server runs a command on the host, outside the permission classifier: `
+    + 'an agent\'s token cannot declare or change one, whatever its account holds, unless its mission runs in bypassPermissions. '
+    + 'A person declares it from the MCP servers page of the app. An http server (a url) is accepted from a mission', `mcp:${target.id}`);
 }
 
 /**

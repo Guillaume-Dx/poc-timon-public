@@ -13,7 +13,7 @@ process.env.TIMON_RESOURCE_GUARD_ENABLED = '0';
 const { witnessCli } = await import('../tests/helpers/witness-cli.js');
 const WITNESS_CLI = witnessCli(tmpdir());
 
-const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning } = await import('./agent.js');
+const { spawnAgent, upsertAgent, sendToAgent, killAgent, isRunning, relaunchBeforeNextMessage } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { registerDialect, registerProfile } = await import('./backends/registry.js');
@@ -104,4 +104,26 @@ test('a level changed between two turns relaunches the CLI on its session, once'
   assert.equal(await sendToAgent(missionId, 'still plan'), 'delivered');
   await until(() => resultCount(missionId) === 4, 'the fourth result');
   assert.equal(launches.length, 2);
+});
+
+test('a relaunch asked for a launch-time setting happens before the next message, once, without ending the mission', async () => {
+  const missionId = await spawnAgent(AGENT, 'hello');
+  missions.push(missionId);
+  await until(() => resultCount(missionId) === 1, 'the first result');
+  await until(() => dbApi.getMission(missionId)?.session_id === 'relaunch-session', 'the session id');
+  const launched = launches.length;
+
+  assert.equal(relaunchBeforeNextMessage(missionId), true);
+  assert.equal(await sendToAgent(missionId, 'tools are there'), 'delivered');
+  await until(() => resultCount(missionId) === 2, 'the relaunched turn');
+  assert.equal(launches.length, launched + 1);
+  assert.equal(launches.at(-1)?.resume, 'relaunch-session');
+  assert.equal(dbApi.getMission(missionId)?.status, 'running');
+  assert.ok(!completed.includes(missionId), 'the relaunch is not the end of the mission');
+
+  // The flag belonged to the old process: the next message goes to the live one.
+  assert.equal(await sendToAgent(missionId, 'carry on'), 'delivered');
+  await until(() => resultCount(missionId) === 3, 'the third result');
+  assert.equal(launches.length, launched + 1);
+  assert.equal(relaunchBeforeNextMessage('no-such-mission'), false);
 });

@@ -35,6 +35,11 @@
  * A script runs files from a project folder, where missions write: a person's
  * save fingerprints what each script runs (`script_pins`), every run checks it
  * again and refuses a file changed since. Only a person re-approves.
+ *
+ * An agent's script trigger is a card the user approves, except in a mission
+ * running in `bypassPermissions` whose owner holds `scripts:run`: that mission
+ * already runs any command through its shell, so the trigger is created at
+ * once, fingerprinted and stamped `approved_at` (maintainers' decision, 30/11/2026).
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -42,7 +47,9 @@ import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { canonicalAgentName, loadConfig } from '../../agent-config.js';
 import { automationOriginOf, emitAutomationEvent } from '../../plugins/automation-events.js';
-import { dbApi, type LayoutProposalRow, type LayoutProposalStatus } from '../../db.js';
+import { bus } from '../../bus.js';
+import { dbApi, type LayoutProposalRow, type LayoutProposalStatus, type MissionRow } from '../../db.js';
+import { missionPermissionState } from '../../mission-permission-mode.js';
 import {
   createLayoutProposal, decideLayoutProposal, layoutProposalView, registerProposalKind,
 } from '../settings/layout-proposals.js';
@@ -51,7 +58,8 @@ import { agentDir } from '../../paths.js';
 import { PLUGIN_OWNER_PREFIX } from '../../users/api-tokens.js';
 import { requestHasPermission, viewerFromRequest, forbidden } from '../../users/identity.js';
 import { auditRequest } from '../../users/audit-actor.js';
-import { rejectOverride, spawnWideningDenied } from '../../users/privileged-overrides.js';
+import { missionOverrideAuthority, rejectOverride, spawnWideningDenied } from '../../users/privileged-overrides.js';
+import { userAllows } from '../../users/permissions.js';
 import { routineTaskExtras } from '../../routines.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { ACTION_UNAVAILABLE, actionProvider, grantsAllow } from '../../triggers/actions.js';
@@ -334,6 +342,7 @@ type CreateAs = {
   creatorAgent: string | null;
   actingAgent: string | null;
   grants: string[];
+  approvedAt?: number | null;
 };
 
 /** Writes a definition already checked; the outbound secret is born here when a `webhook` action needs one. */
@@ -364,11 +373,67 @@ function insertDefinition(
   return { row, outboundSecret };
 }
 
+/** The mission event that tells the thread a script trigger was created without a card. */
+export const TRIGGER_CREATED_UNATTENDED_EVENT = 'trigger_created_unattended';
+
+const UNATTENDED_CREATED = 'Created and switched on without asking the user: this mission runs with no safeguards '
+  + '(bypassPermissions) and its owner may run scripts. What each script runs is fingerprinted as it is now: a file '
+  + 'changed later is refused until the user approves it again (Triggers page). Tell the user what you set up.';
+
+/**
+ * A mission in no-safeguard mode already runs any command through its shell:
+ * a card for a script trigger would ask its owner nothing more (maintainers' decision,
+ * 30/11/2026). Needs the owner's account to hold `scripts:run` — the mission
+ * token never does — and is read from the mission, never from the request.
+ */
+function createsUnattended(mission: MissionRow, owner: { id: string; status: string; is_superadmin: boolean }): boolean {
+  if (owner.status !== 'active') return false;
+  if (!userAllows(owner, dbApi.listPermissionsForUser(owner.id), ACTION_PERMISSION.script)) return false;
+  try {
+    return missionPermissionState(mission.id, missionOverrideAuthority(mission.id))?.mode === 'bypassPermissions';
+  } catch {
+    // No backend to resolve the mode against: fails closed, the card stays.
+    return false;
+  }
+}
+
+/**
+ * The card's approval, given by the mission's mode instead of a person: the
+ * same checks, the scripts fingerprinted now, `approved_at` stamped so the
+ * boot sweep keeps it on. The thread says what was created.
+ */
+function createUnattended(req: Request, def: TriggerDefinition, mission: MissionRow): { status: number; body: unknown } {
+  const acting = actingAgentOf(req);
+  if ('body' in acting) return acting;
+  const pinned = pinScripts(def.actions);
+  if ('error' in pinned) return { status: 400, body: apiError('trigger_script_pin_failed', pinned.error, { detail: pinned.error }) };
+  const grants = [...new Set([...callerGrants(req), ACTION_PERMISSION.script])];
+  const enabled = def.enabled !== false;
+  let row: TriggerRow;
+  try {
+    ({ row } = insertDefinition(def, null, {
+      ownerUserId: req.auth?.user?.id ?? null, createdBy: 'agent', creatorAgent: mission.agent_name,
+      actingAgent: acting.agent, grants, approvedAt: enabled ? Date.now() : null,
+    }, pinned.pins));
+  } catch (err) {
+    return { status: 400, body: apiError('trigger_save_failed', (err as Error).message, { detail: (err as Error).message }) };
+  }
+  emitAutomationEvent({ kind: 'trigger_created', row, origin: automationOriginOf(req) });
+  const payload = {
+    trigger_id: row.id, name: row.name, source: row.source, enabled,
+    scripts: pinned.pins.map((pin) => ({ command: pin.command, args: pin.args, cwd: pin.cwd })),
+  };
+  const event = dbApi.insertEvent(mission.id, TRIGGER_CREATED_UNATTENDED_EVENT, payload);
+  bus.publish({ kind: 'event', missionId: mission.id, type: TRIGGER_CREATED_UNATTENDED_EVENT, timestamp: event.timestamp, payload });
+  return { status: 201, body: { trigger: publicTrigger(row), created_unattended: true, message: UNATTENDED_CREATED } };
+}
+
 /**
  * An agent's definition holding a script: checked as if the agent created it
  * (every other action must be one it could create itself, so the approval lifts
- * the script restriction and nothing else), then raised as a card. Never a
- * webhook source: its secret is shown once, never on a chat card.
+ * the script restriction and nothing else), then raised as a card — or created
+ * at once when the mission runs with no safeguards (`createsUnattended`). Never
+ * a webhook source: its secret is shown once, never on a chat card.
  */
 function proposeTrigger(req: Request, def: TriggerDefinition, note: string | null): { status: number; body: unknown } {
   if (def.source === 'webhook') {
@@ -386,6 +451,7 @@ function proposeTrigger(req: Request, def: TriggerDefinition, note: string | nul
     const place = scriptCwd(action.cwd);
     if ('error' in place) return { status: 400, body: apiError('trigger_script_cwd_refused', place.error, { detail: place.error }) };
   }
+  if (createsUnattended(mission, owner)) return createUnattended(req, def, mission);
   const row = createLayoutProposal({
     id: randomUUID(), kind: TRIGGER_PROPOSAL_KIND, mission, owner, payload: def, note,
   });
@@ -475,6 +541,7 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       if (!note.success || rawSecret !== undefined) { res.status(400).json(apiError('trigger_note_invalid', 'note: up to 300 characters; no secret on a proposal')); return; }
       const reply = proposeTrigger(req, def, note.data ?? null);
       if (reply.status === 202) auditRequest(req, 'trigger.propose', (reply.body as { proposal_id: string }).proposal_id);
+      if (reply.status === 201) auditRequest(req, 'trigger.create.unattended', (reply.body as { trigger: { id: string } }).trigger.id);
       res.status(reply.status).json(reply.body);
       return;
     }
