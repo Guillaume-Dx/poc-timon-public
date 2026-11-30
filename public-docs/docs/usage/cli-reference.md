@@ -179,6 +179,17 @@ Tasks (Kanban backlog):
   timon task update <id> [--status ...] [--priority N] [--title ...] [--agent ...] [--type ...]
   timon task delete <id> [--chain]           --chain: also the verification chain it heads
 
+Kanban pipelines (what follows a task on its own: review, merge, doc):
+  timon task pipeline list                     built-ins first (read-only), then your account's
+  timon task pipeline get <id>
+  timon task pipeline create --name TEXT [--id ID] [--file PATH]
+                                               steps JSON from --file or stdin; needs kanban-pipelines:manage
+  timon task pipeline update <id> [--name TEXT] [--file PATH] [--version N]
+                                               increments the version; started chains keep theirs
+  timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]
+                                               the way to start from a built-in
+  timon task pipeline delete <id>              started chains keep running on their copy
+
   timon backends [--json]                      backends and models actually available
 
 Series fallback plan (quota exhausted during a project):
@@ -800,10 +811,48 @@ usage: timon task update <id> [--status ...] [--priority N] [--title ...] [--sch
 usage: timon task delete <id> [--chain]
 ```
 
+### timon task pipeline create --name TEXT [--id ID] [--file PATH]  (or pipe the JSON on …
+
+```text
+usage: timon task pipeline create --name TEXT [--id ID] [--file PATH]  (or pipe the JSON on stdin)
+       (the JSON: a steps array, or { "id"?, "name"?, "steps": [...] })
+```
+
+### timon task pipeline update id [--name TEXT] [--file PATH] [--version N]
+
+```text
+usage: timon task pipeline update <id> [--name TEXT] [--file PATH] [--version N]
+       (--file: the new steps, a steps array or { "steps": [...] }; --version: the version you started from)
+```
+
+### timon task pipeline get id
+
+```text
+usage: timon task pipeline get <id>
+```
+
+### timon task pipeline duplicate id [--id NEW_ID] [--name TEXT]
+
+```text
+usage: timon task pipeline duplicate <id> [--id NEW_ID] [--name TEXT]
+```
+
+### timon task pipeline delete id
+
+```text
+usage: timon task pipeline delete <id>
+```
+
+### timon task pipeline list|get|create|update|duplicate|delete …
+
+```text
+usage: timon task pipeline <list|get|create|update|duplicate|delete> …
+```
+
 ### timon task …
 
 ```text
-usage: timon task <list|get|create|done|block|mark-as-done|mark-as-failed|mark-merged|attach|update|delete> …
+usage: timon task <list|get|create|done|block|mark-as-done|mark-as-failed|mark-merged|attach|update|delete|pipeline> …
 ```
 
 ### timon series fallback set --scope orchestrator|code|review|merge|doc|chore|* 
