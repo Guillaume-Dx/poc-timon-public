@@ -139,7 +139,7 @@ An agent pinned to the role for the project (`timon project set-role <project> <
 
 An agent Timon creates this way runs on the backend and model of the orchestrator that created the task, so a mission on Codex gets Codex agents. Without that information it is a Claude agent. A task created by an orchestrator that is not on Claude, with no backend or model of its own, takes the orchestrator's backend and model, unless the series, the project's role, or the agent itself sets one. An account that may not choose a backend itself (no privileged-config permission) never gets one this way: its tasks run on the agent's own backend. The same account cannot name such a backend as a task's fallback or in a series' models and fallbacks either: only a backend that asks you before each tool use, or a remote one, is accepted there, and `none` (no fallback) always is.
 
-The model a task runs on is read, in this order: the task's own backend and model (`timon task create --backend --model`), then the choice made for its **group of workstreams** in the planner (`timon series role set --group`), then the choice made for the whole series (`timon series role set`), then the project's role (`timon project set-role`), then the agent's own configuration. Each level fills only what the level above left empty: a group that sets a model but no backend keeps the series' backend. The series and group choices live with the series and never change the project's roles. The agent's own model only goes with the agent's own backend: a task sent to another backend without a model (`--backend codex` on an agent set to Claude Opus) runs on that backend's default model.
+The model a task runs on is read, in this order: the task's own backend and model (`timon task create --backend --model`), then the choice made for its **group of workstreams** in the planner (`timon series role set --group`), then the choice made for the whole series (`timon series role set`), then, for a step of a [custom pipeline](#custom-pipelines), the step's own models, then the project's role (`timon project set-role`), then the agent's own configuration. Each level fills only what the level above left empty: a group that sets a model but no backend keeps the series' backend. The series and group choices live with the series and never change the project's roles. The agent's own model only goes with the agent's own backend: a task sent to another backend without a model (`--backend codex` on an agent set to Claude Opus) runs on that backend's default model.
 
 From the board, the task's own model is one picker: in the task form, under **Execution**, and on the model chip of a card. On a card, clicking the chip of a Pending or Blocked task opens the picker and saves your choice at once; the chip of a running or finished task only shows its model and settings. Pick a model to set both the backend and the model, or choose **Project role** to clear the task's own choice and let the levels above decide.
 
@@ -411,10 +411,12 @@ Some closings have no agent behind them:
   not checked, and a review needs a `verdict: pass` or `verdict:
   changes_requested` line in its comment, as in a built-in pipeline.
 
-The `backend` and `model` of a step apply only when nothing else chooses: the
-task's own override, the Kanban planner's choice (per group, then per role),
-the project's role and the agent's own settings all win over them. A step's
-`fallbackBackend` stands in for a task that sets none.
+The `backend` and `model` of a step pre-fill the models of its task: they
+win over the project's role and the agent's own settings. What you choose at
+launch still wins over the pipeline: the Kanban planner's choice (per group,
+then per role) and the task's own override. A step's model only goes with its
+own backend: a task sent to another backend runs on that backend's model. A
+step's `fallbackBackend` stands in for a task that sets none.
 
 If a step goes missing (Timon stopped between two steps), Timon recreates it
 within six hours, as it does for the built-ins; never past a loop's last round,

@@ -1,9 +1,10 @@
 /**
  * The LLM of a user pipeline step's task (`userStepLlmOf`, `resolveRoleSpec`,
- * `resolveTaskLlm`): the step's backend and model apply only where the agent's
- * own setting leaves the choice open, and the series plan override (per role,
- * then per group) and the task's own override still win over both. Built-in
- * steps never read anything from a pipeline.
+ * `resolveTaskLlm`): the pipeline pre-fills the models, so the step's backend
+ * and model win over the agent's own setting (its config, the project role);
+ * the series plan override (per group, then per role), chosen at launch, and
+ * the task's own override win over the step. Built-in steps never read
+ * anything from a pipeline.
  */
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
@@ -17,6 +18,7 @@ const { upsertAgent } = await import('./agent.js');
 const { dbApi } = await import('./db.js');
 const { resolveRoleSpec, resolveTaskLlm } = await import('./dispatcher.js');
 const { createKanbanPipeline } = await import('./kanban-pipelines.js');
+const { setRole } = await import('./projects.js');
 const { taskFallbackOf, userStepLlmOf } = await import('./user-pipeline-step.js');
 
 function agent(name: string, config: Record<string, unknown>): void {
@@ -25,6 +27,7 @@ function agent(name: string, config: Record<string, unknown>): void {
 agent('llm.bare', {});
 agent('llm.own-model', { backend: 'claude', model: 'opus' });
 agent('llm.own-backend', { backend: 'claude' });
+agent('llm.role.coder', { backend: 'claude', model: 'opus', project: 'llmrole' });
 
 const flow = createKanbanPipeline({
   id: 'model-flow',
@@ -44,7 +47,7 @@ function root(agentName: string, opts: { pipeline?: string; seriesId?: string } 
   return dbApi.getTask(id)!;
 }
 
-test('an agent with no model of its own runs the step\'s model; with no backend either, the step\'s backend', () => {
+test('an agent with no LLM of its own runs the step\'s backend and model', () => {
   const task = root('llm.bare');
   assert.deepEqual(userStepLlmOf(task), { backend: 'claude', model: 'sonnet', fallbackBackend: 'none', fallbackModel: undefined });
   const spec = resolveRoleSpec(task);
@@ -53,21 +56,30 @@ test('an agent with no model of its own runs the step\'s model; with no backend 
   assert.deepEqual(resolveTaskLlm(task), { backend: 'claude', model: 'sonnet' });
 
   const ownBackend = root('llm.own-backend');
-  assert.equal(resolveRoleSpec(ownBackend).backend, null, 'the agent\'s backend is left to the spawn');
-  assert.equal(resolveRoleSpec(ownBackend).model, 'sonnet', 'same backend, no model of its own: the step\'s');
+  assert.equal(resolveRoleSpec(ownBackend).backend, 'claude');
+  assert.equal(resolveRoleSpec(ownBackend).model, 'sonnet');
 });
 
-test('the agent\'s own model wins over the step\'s', () => {
+test('the step\'s model wins over the agent\'s own model', () => {
   const task = root('llm.own-model');
-  assert.equal(resolveRoleSpec(task).model, null, 'nothing above the agent: the spawn reads its config');
-  assert.deepEqual(resolveTaskLlm(task), { backend: 'claude', model: 'opus' });
+  assert.equal(resolveRoleSpec(task).model, 'sonnet', 'the spawn runs the step\'s model, not the agent\'s opus');
+  assert.deepEqual(resolveTaskLlm(task), { backend: 'claude', model: 'sonnet' });
+});
+
+test('the step\'s model wins over the project role\'s', () => {
+  setRole('llmrole', 'code', { agent: 'llm.role.coder', backend: 'claude', model: 'opus' });
+  const task = root('llm.role.coder');
+  assert.equal(resolveRoleSpec(task).model, 'sonnet');
+  assert.deepEqual(resolveTaskLlm(task), { backend: 'claude', model: 'sonnet' });
+  const builtin = root('llm.role.coder', { pipeline: 'full' });
+  assert.equal(resolveRoleSpec(builtin).model, 'opus', 'a built-in step keeps the role\'s model');
 });
 
 test('the series plan override wins over the step, per role then per group, and the task\'s own over all', () => {
   const seriesId = randomUUID();
   dbApi.setSeriesRole(seriesId, 'code', null, 'haiku');
-  const task = root('llm.bare', { seriesId });
-  assert.equal(resolveRoleSpec(task).model, 'haiku');
+  const task = root('llm.own-model', { seriesId });
+  assert.equal(resolveRoleSpec(task).model, 'haiku', 'the series plan wins over the step and the agent');
   assert.equal(resolveTaskLlm(task).model, 'haiku');
 
   dbApi.updateTask(task.id, { modelOverride: 'opus' });

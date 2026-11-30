@@ -52,7 +52,7 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
-import { taskFallbackOf, userPipelineStepOf, userStepLlmOf, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
+import { taskFallbackOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
 import type { OutputField, PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
@@ -783,8 +783,11 @@ export type SeriesLlmChoice = { backend: string | null; model: string | null };
  *   (`--group`, see `seriesLlmChoice`).
  *
  * Resolution chain (symmetric backend/model):
- *   backend = task.backend_override ?? group.backend ?? series.backend ?? roleSpec.backend ?? null  (null → agent config)
- *   model   = task.model_override   ?? group.model   ?? series.model   ?? roleSpec.model   ?? null  (null → backend default)
+ *   backend = task.backend_override ?? group.backend ?? series.backend ?? step.backend ?? roleSpec.backend ?? null  (null → agent config)
+ *   model   = task.model_override   ?? group.model   ?? series.model   ?? step.model   ?? roleSpec.model   ?? null  (null → backend default)
+ * where `step` is the user pipeline step the task runs (none for a built-in):
+ * the pipeline pre-fills the models over the agent's own setting, and the
+ * person still overrides them at launch through the series plan.
  *
  * Anti-mismatch guard: a model whose origin doesn't match the effective
  * backend is cancelled (the CLI would crash otherwise, e.g.
@@ -797,10 +800,11 @@ export function resolveRoleSpec(
   const slug = taskProjectSlug(task, cfg);
   const spec = slug ? readRoleSpec(slug, task.type) : undefined;
   const series = readSeriesRole(task);
-  // A user pipeline step's LLM: only where everything above it, the agent's
-  // own config included, leaves the choice open (`userStepLlmOf`).
+  // A user pipeline step's LLM pre-fills the choice: over the project role
+  // and the agent's own config, under the series plan and the task's own
+  // override, which the person picks at launch (`userStepLlmOf`).
   const step = userStepLlmOf(task);
-  const named = task.backend_override ?? series?.backend ?? spec?.backend ?? cfg.backend ?? step?.backend;
+  const named = task.backend_override ?? series?.backend ?? step?.backend ?? spec?.backend ?? cfg.backend;
   assertBackendEnabled(named);
   // A backend that is named but not there (a provider mid-load, uninstalled, or
   // refused for failing its checks) is a refusal, never the default backend:
@@ -808,20 +812,13 @@ export function resolveRoleSpec(
   if (named && !isBackendName(named)) {
     throw new Error(`Backend ${named} is not available (uninstalled, still loading, or refused) — the task will not run on another provider`);
   }
-  const backend = asBackendName(task.backend_override) ?? asBackendName(series?.backend) ?? spec?.backend
-    ?? (cfg.backend ? null : asBackendName(step?.backend)) ?? null;
-  let model = task.model_override ?? series?.model ?? spec?.model ?? null;
+  const backend = asBackendName(task.backend_override) ?? asBackendName(series?.backend)
+    ?? asBackendName(step?.backend) ?? spec?.backend ?? null;
   // Effective backend (override → role → agent config → registry
   // default) to judge model consistency. If incompatible, cancel the
   // model → backend default.
   const effectiveBackend = backend ?? asBackendName(cfg.backend) ?? defaultBackendName();
-  // The step's model, under the agent's own model on that backend; the
-  // consistency check below judges it like any other.
-  // Only with its own backend, or none named: a step's model is never moved
-  // onto another backend.
-  if (!model && step?.model && (!step.backend || step.backend === effectiveBackend) && !agentModelOn(cfg, effectiveBackend)) {
-    model = step.model;
-  }
+  let model = task.model_override ?? series?.model ?? stepModelOn(step, effectiveBackend) ?? spec?.model ?? null;
   // `catalogClaimsModel` first: several backends may serve the same model
   // (an aggregator and the model's own vendor). `backendForModel` only
   // designates one — trusting it alone would wrongly cancel a model the
@@ -841,6 +838,13 @@ export function resolveRoleSpec(
     permissionMode: task.permission_mode_override ?? spec?.permission_mode ?? null,
     roleMcpServers: spec?.mcp_servers ?? [],
   };
+}
+
+/** A user pipeline step's model, when the task runs on the step's own backend
+ *  (or the step names none): a step's model is never moved onto another
+ *  backend than the one it was chosen for. */
+function stepModelOn(step: StepLlm | null, backend: string): string | null {
+  return step?.model && (!step.backend || step.backend === backend) ? step.model : null;
 }
 
 export type TaskLlmCache = {
@@ -924,17 +928,16 @@ export function resolveTaskLlm(
     cache?.series?.set(seriesKey, series);
   }
 
-  // A user pipeline step's pair sits under the agent's own, as at spawn
-  // (`resolveRoleSpec`).
+  // A user pipeline step's pair sits between the series plan and the project
+  // role, as at spawn (`resolveRoleSpec`).
   const step = userStepLlmOf(task, cache ? (cache.steps ??= {}) : undefined);
   const backend = task.backend_override ??
     series?.backend ??
+    asBackendName(step?.backend) ??
     spec?.backend ??
     cfg.backend ??
-    asBackendName(step?.backend) ??
     (cache ? (cache.defaultBackend ??= defaultBackendName()) : defaultBackendName());
-  const stepModel = step?.model && (!step.backend || step.backend === backend) ? step.model : null;
-  const model = task.model_override ?? series?.model ?? spec?.model ?? agentModelOn(cfg, backend) ?? stepModel;
+  const model = task.model_override ?? series?.model ?? stepModelOn(step, backend) ?? spec?.model ?? agentModelOn(cfg, backend);
   return { backend, model: modelOnBackend(backend, model, cache) };
 }
 

@@ -47,10 +47,12 @@ export type StepLlmCache = { userRoots?: ReadonlySet<string> };
 
 /**
  * The LLM a user pipeline step asks for, for `task`, or null. Where it sits
- * in the resolution: under the agent's own setting (the task's override, the
- * series plan, the project role, the agent's config all win over it), above
- * the backend's default (`dispatcher.ts`, `resolveRoleSpec`). Null for every
- * built-in step, and for a step that sets none.
+ * in the resolution (`dispatcher.ts`, `resolveRoleSpec`): the pipeline
+ * pre-fills the models, so the step wins over the agent's own setting (the
+ * project role, the agent's config); the series plan override (per group,
+ * then per role), which the person chooses at launch, and the task's own
+ * override win over the step. Null for every built-in step, and for a step
+ * that sets none.
  *
  * Cheap on a board of built-in chains: a task is only resolved when a user
  * chain exists at all (one query, memoised in `cache`), or when it names a
