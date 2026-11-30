@@ -2484,8 +2484,10 @@ async function readKanbanPipelineFile(argv, usage) {
   let parsed;
   try {
     parsed = JSON.parse(raw);
-  } catch (e) {
-    process.stderr.write(`timon: invalid JSON: ${e.message}\n`);
+  } catch {
+    // The parser's message quotes the text around the fault, which may be a
+    // credential pasted into the definition: say only that it is not JSON.
+    process.stderr.write('timon: the pipeline file is not valid JSON\n');
     usage();
   }
   if (Array.isArray(parsed)) return { steps: parsed };
@@ -2526,16 +2528,21 @@ async function cmdTaskPipelineCreate(argv) {
 async function cmdTaskPipelineUpdate(argv) {
   const id = argv.shift();
   const name = takeFlag(argv, 'name');
+  // Looked for before it is taken: `--version` given last, with no value,
+  // reads as absent to `takeFlag`, and the PATCH would then go out without
+  // the guard the caller asked for.
+  const versionGiven = argv.some((a) => a === '--version' || a.startsWith('--version='));
   const version = takeFlag(argv, 'version');
+  if (versionGiven && (typeof version !== 'string' || !/^[1-9]\d*$/.test(version))) {
+    process.stderr.write('timon task pipeline update: --version needs a version number\n');
+    usageTaskPipelineUpdate();
+  }
   const hasFile = argv.some((a) => a === '--file' || a.startsWith('--file='));
   if (!id || id.startsWith('--') || (!name && !hasFile)) usageTaskPipelineUpdate();
   const body = {};
   if (name) body.name = name;
   if (hasFile) body.steps = (await readKanbanPipelineFile(argv, usageTaskPipelineUpdate)).steps;
-  if (version !== undefined && version !== null) {
-    if (!/^[1-9]\d*$/.test(version)) { process.stderr.write('timon task pipeline update: --version must be a version number\n'); usageTaskPipelineUpdate(); }
-    body.version = Number(version);
-  }
+  if (versionGiven) body.version = Number(version);
   const j = await http('PATCH', `/api/kanban/pipelines/${encodeURIComponent(id)}`, body);
   process.stdout.write(JSON.stringify(j.pipeline, null, 2) + '\n');
 }
