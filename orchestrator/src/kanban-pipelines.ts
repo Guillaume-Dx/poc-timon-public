@@ -132,14 +132,40 @@ function invalid(issues: KanbanPipelineIssue[]): KanbanPipelineError {
  * skip ahead, which is a branch. Checked here rather than in the schema, so
  * the built-ins (and every frozen copy already stored) parse exactly as
  * before. Job steps sit outside the line and carry no transition (schema).
+ *
+ * The line must also be walkable: a step followed by another part step leads
+ * to it on `pass`, otherwise the chain ends there (`no_transition`) and the
+ * steps after it, the terminal one included, are never reached, so the chain's
+ * dependents are never released. And the evaluator identifies a finished task
+ * by its kind alone (`partStepOf`): two daemon part steps of the same kind
+ * would both resolve to the first one, and the line after it would loop or
+ * stall. Until the evaluator identifies a task by its step, a kind appears
+ * once on the line.
  */
-function branchIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
+function lineIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
   const issues: KanbanPipelineIssue[] = [];
   const line = def.steps
     .map((step, index) => ({ step, index }))
     .filter(({ step }) => step.scope === 'part');
+  const firstOfKind = new Map<string, string>();
   line.forEach(({ step, index }, position) => {
+    if (step.createdBy === 'daemon') {
+      const first = firstOfKind.get(step.kind);
+      if (first === undefined) firstOfKind.set(step.kind, step.id);
+      else {
+        issues.push({
+          path: ['steps', index, 'kind'],
+          message: `step "${first}" is already a ${step.kind} step: a pipeline has one step per kind`,
+        });
+      }
+    }
     const next = line[position + 1]?.step.id;
+    if (next !== undefined && step.on.pass === undefined) {
+      issues.push({
+        path: ['steps', index, 'on', 'pass'],
+        message: `a pass transition to the next step "${next}" is required: without it the chain stops here`,
+      });
+    }
     for (const event of ['pass', 'timeout'] as const) {
       const target = step.on[event];
       if (target === undefined || target === next) continue;
@@ -181,7 +207,7 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });
-  issues.push(...branchIssues(def));
+  issues.push(...lineIssues(def));
   if (issues.length) throw invalid(issues);
   return def;
 }
