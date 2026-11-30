@@ -23,7 +23,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { dbApi, type TaskRow } from './db.js';
 import { isCodeOnlyPipeline } from './pipeline-modes.js';
-import type { ChainDefinition } from './pipeline-chain.js';
+import { isDaemonChainStep, type ChainDefinition } from './pipeline-chain.js';
 import { documentsStep } from './pipeline-evaluator.js';
 import { listAgents, loadConfig } from './agent.js';
 import { taskProjectSlug } from './task-project.js';
@@ -121,22 +121,6 @@ function buildDocDescription(task: TaskRow, projectSlug: string | null): string 
 }
 
 /**
- * Is the task a step the daemon created for its chain? The root itself, a
- * review or repair iteration it tagged with `verification_root_id`, or the
- * merge it chained after one of those reviews (`parent_task_id`, never a
- * landing merge), or, in a user pipeline with no review, after the code step. Anything else hanging under the chain (a review or merge
- * created by hand, the grouped merge, the merge that lands a job) is not.
- */
-function isDaemonChainStep(task: TaskRow, rootId: string, mergesAfterCode: boolean): boolean {
-  if (task.id === rootId || task.verification_root_id === rootId) return true;
-  if (task.type !== 'merge' || task.landing || !task.parent_task_id) return false;
-  const parent = dbApi.getTask(task.parent_task_id);
-  if (parent?.type === 'review') return parent.verification_root_id === rootId;
-  // A user pipeline with no review chains its merge after the code step.
-  return mergesAfterCode && parent?.type === 'code' && (parent.id === rootId || parent.verification_root_id === rootId);
-}
-
-/**
  * Does the task's chain document it? A step the daemon created for a code
  * chain asks the evaluator: its definition must have a doc step. Any other
  * task (a `chore`, a follow-up created by hand, a job's grouped or landing
@@ -145,7 +129,7 @@ function isDaemonChainStep(task: TaskRow, rootId: string, mergesAfterCode: boole
  * `pipeline`: those rows name their mode themselves.
  */
 function chainDocuments(task: TaskRow, chain: ChainDefinition): boolean {
-  if (chain.source !== 'frozen' || chain.rootId === null || !isDaemonChainStep(task, chain.rootId, !chain.definition.builtin)) {
+  if (chain.source !== 'frozen' || chain.rootId === null || !isDaemonChainStep(task, chain.rootId, !chain.definition.builtin, (id) => dbApi.getTask(id))) {
     return !isCodeOnlyPipeline(task.pipeline);
   }
   return documentsStep(chain.definition, task.type);
