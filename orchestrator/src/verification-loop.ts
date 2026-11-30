@@ -74,6 +74,15 @@ function chainOf(task: TaskRow, chain?: ChainDefinition): ChainDefinition {
   return chain ?? dbApi.chainDefinitionOf(task);
 }
 
+/** The chain of a task the catch-up rules may repair: only a built-in
+ *  definition. These rules are hard-coded recoveries of the built-in chain
+ *  (`full`); a chain following a definition of its own is left to its
+ *  nominal path, never re-driven by them. */
+function builtinChainOf(task: TaskRow): ChainDefinition | null {
+  const chain = dbApi.chainDefinitionOf(task);
+  return chain.definition.builtin ? chain : null;
+}
+
 /** Bound of the repair loop of a chain: the `maxIterations` of its review
  *  step, shown in the review brief. */
 function maxIterations(chain: ChainDefinition): number {
@@ -624,8 +633,9 @@ export async function reconcileMissingMerges(): Promise<void> {
     if (task.updated_at < cutoff) continue;
     if (!task.verification_root_id) continue;
     if (parseReviewVerdict(task.done_comment).verdict !== 'pass') continue;
-    // Only a chain whose definition merges after a passing review.
-    const chain = dbApi.chainDefinitionOf(task);
+    // Only a built-in chain whose definition merges after a passing review.
+    const chain = builtinChainOf(task);
+    if (!chain) continue;
     if (!spawnsNext(nextStep(chain.definition, { taskType: 'review', outcome: 'pass', iteration: task.iteration }), 'merge')) continue;
     if (hasChildTask(task.id, 'merge')) continue;
     // We do not start a further iteration here: if the root has already moved
@@ -666,8 +676,9 @@ export async function reconcileMissingReviews(): Promise<void> {
   for (const task of dbApi.listTasks('DONE')) {
     if (task.type !== 'code') continue;
     if (task.updated_at < cutoff) continue;
-    // Only a chain whose definition reviews the code step.
-    const chain = dbApi.chainDefinitionOf(task);
+    // Only a built-in chain whose definition reviews the code step.
+    const chain = builtinChainOf(task);
+    if (!chain) continue;
     if (!spawnsNext(nextStep(chain.definition, { taskType: 'code', outcome: 'pass', iteration: task.iteration }), 'review')) continue;
     if (hasChildTask(task.id, 'review')) continue;
     // Already integrated by its coder (merge by reference into a series
@@ -719,9 +730,11 @@ export async function reconcileMissingChangesRequested(): Promise<void> {
     if (task.updated_at < cutoff) continue;
     if (!task.verification_root_id) continue;
     if (parseReviewVerdict(task.done_comment).verdict !== 'changes_requested') continue;
-    // The evaluator answers both former filters: a chain with no repair loop,
-    // and a review whose loop is at its bound (left to the nominal path).
-    const chain = dbApi.chainDefinitionOf(task);
+    // Only a built-in chain. The evaluator answers both former filters: a
+    // chain with no repair loop, and a review whose loop is at its bound
+    // (left to the nominal path).
+    const chain = builtinChainOf(task);
+    if (!chain) continue;
     if (!spawnsNext(nextStep(chain.definition, { taskType: 'review', outcome: 'fail', iteration: task.iteration }), 'code')) continue;
     const root = dbApi.getTask(task.verification_root_id);
     if (!root || root.status === 'BLOCKED') continue;
