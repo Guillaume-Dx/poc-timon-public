@@ -8,6 +8,15 @@ import { cn } from '@/lib/utils';
 import { DESTRUCTIVE_MENU_ITEM } from '@/components/ui/dropdown-menu';
 import { NativeViewCover } from '@/lib/native-view-cover';
 
+/** One icon-only button of a row of choices (`FileMenuItem.actions`). */
+export type FileMenuAction = {
+  key: string;
+  /** Read by a screen reader and shown on hover: the button has no text. */
+  label: string;
+  icon: ReactNode;
+  onSelect: () => void;
+};
+
 export type FileMenuItem = {
   key: string;
   label: string;
@@ -20,10 +29,20 @@ export type FileMenuItem = {
   title?: string;
   /** Choosing the row shows these instead of selecting (`onSelect` is then ignored). */
   submenu?: FileMenuItem[];
+  /** A row of choices: the label, then one icon button per action (`onSelect` is then ignored). */
+  actions?: FileMenuAction[];
 };
 
 const ITEM =
   'flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-[12.5px] outline-none transition-colors hover:bg-muted focus-visible:bg-muted';
+/** A button of a row of choices: no colour of its own, so its picto follows the row's text. */
+const ACTION =
+  'grid size-6 shrink-0 place-items-center rounded-md outline-none transition-colors hover:bg-muted focus-visible:bg-muted';
+
+/** The menu's buttons, in reading order: the arrow keys walk them. */
+function menuButtons(root: HTMLElement): HTMLButtonElement[] {
+  return Array.from(root.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]'));
+}
 
 /**
  * Right-click menu of a row of the Files widget. Hand-rolled, like the agent
@@ -59,7 +78,16 @@ export function FileContextMenu({
   }, [x, y, sub]);
 
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') { onClose(); return; }
+      const el = box.current;
+      const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
+      if (!el || !step || !el.contains(document.activeElement)) return;
+      const buttons = menuButtons(el);
+      const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+      e.preventDefault();
+      buttons[(at + step + buttons.length) % buttons.length]?.focus();
+    };
     // Capture phase: an element that stops the mousedown's propagation would
     // hide the click from a bubbling listener (TIM-0123).
     const onDown = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) onClose(); };
@@ -85,7 +113,26 @@ export function FileContextMenu({
       className="fixed z-[80] min-w-48 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-elev-3"
     >
       <NativeViewCover />
-      {shown.map((it) => (
+      {shown.map((it) => it.actions ? (
+        <div key={it.key} role="group" aria-label={it.label} className="flex items-center gap-2 py-0.5 pl-2.5 pr-1 text-[12.5px]">
+          {it.icon}
+          <span className="min-w-0 flex-1 truncate">{it.label}</span>
+          {it.actions.map((a) => (
+            <button
+              key={a.key}
+              type="button"
+              role="menuitem"
+              title={a.label}
+              aria-label={a.label}
+              data-menu-action={a.key}
+              className={ACTION}
+              onClick={() => { onClose(); a.onSelect(); }}
+            >
+              {a.icon}
+            </button>
+          ))}
+        </div>
+      ) : (
         <button
           key={it.key}
           type="button"

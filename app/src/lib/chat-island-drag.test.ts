@@ -60,6 +60,18 @@ test('one entry per edge, a single "open" below 768 px; each opens the chat', as
   assert.equal(sources.canDragToIsland({ present: true, narrow: true, tabs: [] }), false);
 });
 
+test('a menu may offer only some edges, in its own order; below 768 px it is still one tab', async (t) => {
+  const { bus, sources, handle, opened } = await setup(t);
+  const withdraw = bus.announceIslandWorkspace(handle);
+  t.after(withdraw);
+  const quick = sources.chatSplitActions({ present: true, narrow: false, tabs: [] }, 'initech.coder', 'm-1', undefined, sources.QUICK_OPEN_EDGES);
+  assert.deepEqual(quick.map((a) => a.edge), ['float', 'right', 'left']);
+  quick[2]!.onSelect();
+  assert.equal(opened.at(-1)!.edge, 'left');
+  const narrow = sources.chatSplitActions({ present: true, narrow: true, tabs: [] }, 'initech.coder', 'm-1', undefined, sources.QUICK_OPEN_EDGES);
+  assert.deepEqual(narrow.map((a) => a.edge), ['center']);
+});
+
 test('a drag carries the multichat type first, then ours, with the chat as content', async (t) => {
   const { drag, sources } = await setup(t);
   const dataTransfer = new FakeDataTransfer();

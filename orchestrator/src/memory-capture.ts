@@ -7,8 +7,9 @@
  * (mechanism 3) generalises them into candidate rules, and the recall
  * surfaces the recent raw pitfalls.
  *
- * Gating: env `TIMON_FACT_CAPTURE_ENABLED=1` (default off), ≥3 user turns,
- * doc/librarian missions are skipped (archiving, no lesson). `oneShotPrompt`
+ * Gating: env `TIMON_FACT_CAPTURE_ENABLED=1` (default off), ≥3 messages sent
+ * into the mission (`missionWorthCapturing`), doc/librarian missions are
+ * skipped (archiving, no lesson). `oneShotPrompt`
  * creates no mission, no event and no bus traffic → no risk of a loop.
  *
  * Idempotency: dbApi.missionHasLearnings(missionId) before capture.
@@ -77,18 +78,28 @@ export function parseFacts(out: string): Fact[] {
   return facts;
 }
 
+/**
+ * Whether a finished mission is worth an extraction, before any LLM is paid.
+ * Messages, not `user` events: a CLI echoes every tool result back as one, so
+ * a single brief worked through two tool calls already counted as 3 turns —
+ * 76 % of the missions ever captured on a maintainer's home passed that way.
+ */
+export function missionWorthCapturing(missionId: string): boolean {
+  const mission = dbApi.getMission(missionId);
+  if (!mission) return false;
+  // Skip archiving / system missions (no lesson, and avoids wasting the LLM).
+  if (mission.agent_name === LIBRARIAN_NAME) return false;
+  const task = dbApi.getTaskByMission(missionId);
+  if (task && task.type === 'doc') return false;
+  if (dbApi.countUserMessages(missionId) < MIN_USER_TURNS) return false;
+  return !dbApi.missionHasLearnings(missionId);
+}
+
 async function captureMission(missionId: string): Promise<void> {
+  if (!missionWorthCapturing(missionId)) return;
   const mission = dbApi.getMission(missionId);
   if (!mission) return;
   const agent = mission.agent_name;
-
-  // Skip archiving / system missions (no lesson, and avoids wasting the LLM).
-  if (agent === LIBRARIAN_NAME) return;
-  const task = dbApi.getTaskByMission(missionId);
-  if (task && task.type === 'doc') return;
-
-  if (dbApi.countUserTurns(missionId) < MIN_USER_TURNS) return;
-  if (dbApi.missionHasLearnings(missionId)) return;
 
   const transcript = renderTranscript(dbApi.listEvents(missionId));
   if (!transcript.trim()) return;

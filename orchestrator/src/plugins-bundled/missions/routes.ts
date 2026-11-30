@@ -17,7 +17,7 @@ import { cooldownReason, fallbackFor } from '../../backend-fallback.js';
 import { messageDateTime } from '../../message-dates.js';
 import { asBackendName, defaultBackendName } from '../../backends/index.js';
 import { config } from '../../config/load.js';
-import { db, dbApi, SPAN_CURSOR_PATTERN, viewerSeesAll, type EventRow, type MissionRow } from '../../db.js';
+import { db, dbApi, MISSION_ARCHIVED_FILTERS, SPAN_CURSOR_PATTERN, viewerSeesAll, type EventRow, type MissionRow } from '../../db.js';
 import { handleSpawn } from '../../http-helpers.js';
 import { agentCommunicationAllowed, developerAutoAllows } from '../../users/agent-permissions.js';
 import { createDelegationHandler } from '../../mission-delegation.js';
@@ -28,6 +28,7 @@ import { ServerTiming, sendTimedJson } from '../../server-timing.js';
 import { isDeltaQuery, parseHistoryQuery, readHistoryDelta, readHistoryPage, readHistoryPrelude, readLaterResolutions } from '../../mission-history-page.js';
 import { MISSION_ORIGIN_FILTERS, isMissionOriginFilter } from '../../mission-origin.js';
 import { parseTimeBound } from '../../mission-search.js';
+import { EXCERPT_CLOSE, EXCERPT_OPEN, groupMissionResults, missionIdPrefix } from '../../mission-search-results.js';
 import { APPROVAL_SCOPES } from '../../backends/types.js';
 import { DENY_REASONS, expirePendingForMission, listPending as listPendingPermissions, parseDecisionOrigin, pendingPermissionSummary, requestPermission, resolvePermission, type PermissionAnswer, type PermissionDecision } from '../../permissions.js';
 import { decideAccess } from '../terminal-web/access.js';
@@ -42,9 +43,11 @@ import {
 } from '../../chat-attachments.js';
 import { attachmentsRefusal } from '../../backends/capabilities.js';
 import { forkMission, summarizeMission } from '../../summary.js';
+import { forkTitleFor, missionNameOf } from '../../mission-title-fork.js';
 import { CompactBodySchema, compactOperation, defaultCompactDeps, startCompaction, type CompactDeps } from '../../mission-compact.js';
 import { join } from 'node:path';
-import { openGeneratedMedia } from '../../chat-media.js';
+import { forgetMissionMedia, openGeneratedMedia } from '../../chat-media.js';
+import { purgeMissionFiles, purgeMissionRows } from '../../mission-purge.js';
 import { sendMedia } from '../../media-send.js';
 import { MediaRequestSchema, addMissionMedia, mediaErrorResponse } from '../../chat-media-block.js';
 import { ChatPostRequestSchema, MAX_CHAT_POST_CHARS, postAgentMessage } from '../../chat-post.js';
@@ -80,6 +83,18 @@ const WriteGuardBodySchema = z.object({
   tool_use_id: z.string().min(1).max(200),
   tool_input: z.unknown().optional(),
 });
+
+/** The Missions widget's search (`GET /api/missions/find`). */
+const MissionFindQuerySchema = z.object({
+  q: z.string().trim().min(1).max(500),
+  limit: z.coerce.number().int().min(1).max(50).default(30),
+  agent: z.string().min(1).max(200).optional(),
+  project: z.string().min(1).max(200).optional(),
+}).strict();
+
+/** Fragments read per mission shown: a mission holds several matching turns,
+ *  and grouping them must still leave `limit` distinct missions. */
+const FIND_FRAGMENTS_PER_ROW = 5;
 
 const TitleBodySchema = z.object({ title: z.string().max(200).nullable().optional() });
 const PermissionModeBodySchema = z.object({ mode: z.string().trim().min(1).max(40) }).strict();
@@ -202,7 +217,81 @@ const MissionListQuerySchema = z.object({
       return { startedAt: Number(startedAt), id: id as string };
     })
     .optional(),
+  /** `1`: also return, under `ancestors`, the parents the page names without carrying them. */
+  ancestors: z.enum(['0', '1']).optional().transform((v) => v === '1'),
+  /** The caller's own archive (TODO #1228); only a person has one. */
+  archived: z.enum(MISSION_ARCHIVED_FILTERS).default('hide'),
+  /**
+   * `1`: the first page also returns, under `pinned_missions`, the caller's
+   * pinned missions it does not carry (older than the page), with the same
+   * filters. A pin must head the list however long ago the mission ran.
+   */
+  pinned: z.enum(['0', '1']).optional().transform((v) => v === '1'),
 });
+
+/** How many pinned missions `?pinned=1` returns past the page: pins are a handful, not a list. */
+export const MISSION_PINNED_MAX = 100;
+
+/**
+ * How far `?ancestors=1` climbs above a page. A task, its review, a mission the
+ * coder spawned and a wake chain stay well under it; a deeper or cyclic chain
+ * (corrupt data) stops here instead of walking the table.
+ */
+export const MISSION_ANCESTOR_DEPTH = 8;
+
+/**
+ * The missions `rows` name as parents without carrying them, and their own
+ * parents, up to `MISSION_ANCESTOR_DEPTH` levels. `read` returns what the
+ * caller may see, so an ancestor of another account stays out and the chain
+ * stops there, as it did before.
+ */
+export function missingMissionAncestors<R extends { id: string; parent_mission_id: string | null }>(
+  rows: readonly R[],
+  read: (ids: string[]) => R[],
+): R[] {
+  const known = new Set(rows.map((r) => r.id));
+  const found: R[] = [];
+  let frontier: readonly R[] = rows;
+  for (let depth = 0; depth < MISSION_ANCESTOR_DEPTH; depth++) {
+    const wanted = [...new Set(frontier.map((r) => r.parent_mission_id).filter((id): id is string => !!id && !known.has(id)))];
+    if (!wanted.length) break;
+    for (const id of wanted) known.add(id);
+    frontier = read(wanted);
+    found.push(...frontier);
+  }
+  return found;
+}
+
+/** An archive or pin gesture carries no field: the mission is in the path, the account is the caller. */
+const ArchiveBodySchema = z.object({}).strict();
+
+/** Deleting for good carries no field either: the dialog already asked. */
+const PurgeBodySchema = z.object({}).strict();
+
+/**
+ * A fork: every field optional. No `agent` keeps the source's agent (the
+ * Missions widget's "Fork"); no `title` names it `<source name> (fork)`.
+ */
+const ForkBodySchema = z.object({
+  agent: z.string().trim().min(1).max(200).optional(),
+  message: z.string().max(100_000).optional(),
+  backend: z.string().min(1).max(100).optional(),
+  model: z.string().min(1).max(200).optional(),
+  reasoning_effort: z.string().max(50).nullable().optional(),
+  title: z.string().max(200).optional(),
+}).strict();
+
+/** What the fork route runs; a seam so its test spawns nothing. */
+export type ForkRunner = (opts: Parameters<typeof forkMission>[0]) => Promise<{ missionId: string; cached: boolean }>;
+
+/**
+ * The account whose archive a request reads and writes: a person at a screen
+ * (session, paired device). An agent, the CLI's daemon token or a plugin job
+ * has none, and keeps seeing every mission (TODO #1228).
+ */
+function archiveOwner(req: Request): string | null {
+  return isPersonAuth(req.auth) && req.auth.user ? req.auth.user.id : null;
+}
 
 /** The cursor of the page after the one ending on `row`. */
 export function missionListCursor(row: { started_at: number; id: string }): string {
@@ -530,6 +619,7 @@ export function registerRoutes(
   app: express.IRouter,
   delegate = createDelegationHandler(),
   compactDeps: CompactDeps = defaultCompactDeps(),
+  runFork: ForkRunner = forkMission,
 ): void {
   /**
    * Technical stop of one agent or one project (`scope-stop.ts`). Explicit
@@ -622,16 +712,20 @@ export function registerRoutes(
       limit: req.query.limit,
       task_id: req.query.task_id,
       before: req.query.before,
+      archived: req.query.archived,
+      ancestors: req.query.ancestors,
+      pinned: req.query.pinned,
     });
     if (!query.success) {
       res.status(400).json({ ...apiError('invalid_query', 'invalid query'), issues: query.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`) });
       return;
     }
-    const { limit, task_id: taskFilter, before } = query.data;
+    const { limit, task_id: taskFilter, before, archived, ancestors: withAncestors, pinned: withPinned } = query.data;
+    const archivedFor = archiveOwner(req) ?? undefined;
     const projectFilter = typeof req.query.project === 'string' ? req.query.project : null;
     const agentFilter = typeof req.query.agent === 'string' ? req.query.agent : null;
     // A project's list also shows the missions of other projects that wrote into it (TODO #1239).
-    const page = { taskId: taskFilter, before, ...(projectFilter && !agentFilter ? { wroteInto: projectFilter } : {}) };
+    const page = { taskId: taskFilter, before, archived, archivedFor, ...(projectFilter && !agentFilter ? { wroteInto: projectFilter } : {}) };
     // Statuses actually represented by the `missions.status` column. REJECT an
     // unknown value instead of filtering it silently: an empty list is
     // indistinguishable from an idle system, while a 400 explains the problem.
@@ -663,7 +757,19 @@ export function registerRoutes(
     const rows = hasMore ? fetched.slice(0, limit) : fetched;
     const last = rows[rows.length - 1];
     const nextCursor = hasMore && last ? missionListCursor(last) : null;
-    const projectWrites = projectWritesOf(rows.map((m) => m.id));
+    // The person's pins the first page does not carry, read with its filters
+    // (scope, project, status, origin, archive). A later page adds none: the
+    // first one already did.
+    const pageIds = new Set(rows.map((m) => m.id));
+    const pinnedRows = withPinned && !before && archivedFor
+      ? scope.listMissions(MISSION_PINNED_MAX, agentNames, statusFilter ?? undefined, originFilter, { ...page, pinnedOnly: true })
+        .filter((m) => !pageIds.has(m.id))
+      : [];
+    // Read past the page's filters (project, origin, status, limit) but within
+    // the viewer's scope: a child whose parent fell outside the page would
+    // otherwise be drawn flat by the Missions widget.
+    const ancestorRows = withAncestors ? missingMissionAncestors([...rows, ...pinnedRows], (ids) => scope.listMissionRowsByIds(ids)) : [];
+    const projectWrites = projectWritesOf([...rows, ...pinnedRows, ...ancestorRows].map((m) => m.id));
     timing.mark('db');
     // Group pending permission requests by mission so each card can flag
     // "action required" and deep-link to the earliest unresolved request.
@@ -682,9 +788,23 @@ export function registerRoutes(
       if (!c) { try { c = loadConfig(name); } catch { c = {}; } cfgCache.set(name, c); }
       return c;
     };
-    const missions = rows.map((m) => {
+    // The name of a fork's source, read within the viewer's scope: a viewer
+    // only learns the name of a mission it may see. Forks are few: per source, once.
+    const forkSourceNames = new Map<string, string | null>();
+    const forkSourceName = (id: string): string | null => {
+      if (!forkSourceNames.has(id)) {
+        const src = scope.getMission(id);
+        forkSourceNames.set(id, src ? missionNameOf(src) || null : null);
+      }
+      return forkSourceNames.get(id) ?? null;
+    };
+    const shape = (m: (typeof rows)[number]) => {
       const pa = pendingByMission.get(m.id) ?? null;
       const cfg = cfgFor(m.agent_name);
+      // Whether the caller archived or pinned it. Read per row: an ancestor
+      // (`?ancestors=1`) is read past the archive filter, so the filter alone
+      // does not say it.
+      const own = dbApi.missionUserState(archivedFor, m.id);
       // Read off the row (mission_stats): per-row lookups here were most of
       // the cost of a 300-row page. Same predicate as `missionTurnEnded`.
       const resultModel = m.stats_ready === 1 ? m.last_result_model : dbApi.getLastResultModel(m.id);
@@ -745,6 +865,13 @@ export function registerRoutes(
         // The mission that launched this one (mission_spawn, or the series
         // orchestrator for a Kanban task): the chat rail groups by it.
         parent_mission_id: m.parent_mission_id ?? null,
+        // The conversation this one was forked from, and its name when the
+        // viewer sees it: the row shows the link.
+        forked_from: m.forked_from ?? null,
+        forked_from_title: m.forked_from ? forkSourceName(m.forked_from) : null,
+        archived: own.archived_at !== null,
+        pinned: own.pinned_at !== null,
+        pinned_at: own.pinned_at,
         task_type: m.task_type,
         last_event_at: m.last_event_at,
         agent_emoji: cfg.emoji ?? null,
@@ -754,11 +881,19 @@ export function registerRoutes(
         agent_role_emoji: null,
         model: resultModel ?? missionModel(cfg, m),
       };
-    });
+    };
+    const missions = rows.map(shape);
     // Per-row reads (liveness, pending work, event count, agent config).
     timing.mark('enrich');
-    // Fields next to `missions`: existing clients read only that key.
-    const body = { missions, has_more: hasMore, next_cursor: nextCursor };
+    // Fields next to `missions`: existing clients read only that key. The
+    // ancestors are context, outside the page: no cursor or count covers them.
+    const body = {
+      missions,
+      has_more: hasMore,
+      next_cursor: nextCursor,
+      ...(withAncestors ? { ancestors: ancestorRows.map(shape) } : {}),
+      ...(withPinned ? { pinned_missions: pinnedRows.map(shape) } : {}),
+    };
     // A reader confined to its own missions gets no timing: the `db` phase of
     // a `?task_id=` page, even an empty one, would measure work done on rows
     // it cannot see (TIM-0161). One who sees every mission learns nothing new.
@@ -769,7 +904,8 @@ export function registerRoutes(
   /**
    * The mission a chat binds when its URL names none (`?agent=` required):
    * the agent's running mission with the most recent activity, else its most
-   * recent one, setup conversations excluded — the pick the chat made from the
+   * recent one, setup conversations and the person's archived missions
+   * excluded — the pick the chat made from the
    * 300-row list, which it no longer has to wait for. Same window and owner
    * scope as `GET /api/missions?agent=`. Explicit authentication: an anonymous
    * caller is refused. `{ mission: null }` when the agent has none.
@@ -784,7 +920,8 @@ export function registerRoutes(
       res.status(400).json(apiError('agent_query_required', 'expected ?agent=NAME'));
       return;
     }
-    const pick = pickLatestMission(scopedDb(viewerFromRequest(req)).listLatestMissionCandidates(agent), isRunning);
+    const candidates = scopedDb(viewerFromRequest(req)).listLatestMissionCandidates(agent, undefined, archiveOwner(req) ?? undefined);
+    const pick = pickLatestMission(candidates, isRunning);
     res.json({
       mission: pick
         ? {
@@ -819,6 +956,10 @@ export function registerRoutes(
     const delegations = scope
       .listChildMissions(parent.id)
       .filter((c) => c.status === 'running' && c.return_notified === 0)
+      // No return will ever come from a child placed here without being
+      // delegated (a wake, a plugin's mission), nor from one of the pilot's own
+      // agent: `enqueueMissionReturn` skips both.
+      .filter((c) => c.parent_agent !== null && c.parent_agent !== c.agent_name)
       .map((c) => ({ child: c, task: c.task_id ? scope.getTask(c.task_id) : null }))
       // A child running a task reports through the TASK path
       // (`wake.ts handleTaskDone`), and `enqueueMissionReturn` then returns
@@ -866,6 +1007,50 @@ export function registerRoutes(
       res.json({ q, count: hits.length, hits, progress: dbApi.missionSearchProgress() });
     } catch (err) {
       res.status(500).json(apiError('mission_search_failed', (err as Error).message, { detail: (err as Error).message }));
+    }
+  });
+
+  /**
+   * The Missions widget's search: by id (full or prefix) and full text over
+   * the brief and the user/assistant turns, one row per mission, in the
+   * viewer's scope. `/api/missions/search` stays the agent tool's: it
+   * answers per fragment, with guillemets an agent reads.
+   *
+   * Explicit authentication: an anonymous caller is refused even where the
+   * API is still open (first-run setup).
+   */
+  app.get('/api/missions/find', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    const query = MissionFindQuerySchema.safeParse(req.query);
+    if (!query.success) {
+      res.status(400).json({ ...apiError('invalid_query', 'invalid query'), issues: query.error.issues.map((issue) => `${issue.path.join('.')}: ${issue.message}`) });
+      return;
+    }
+    const { q, limit, agent, project } = query.data;
+    const agents = agent
+      ? [agent]
+      : project
+        ? listAgents().filter((a) => a.project === project).map((a) => a.name)
+        : undefined;
+    const scope = scopedDb(viewerFromRequest(req));
+    const prefix = missionIdPrefix(q);
+    try {
+      const idMatches = prefix ? scope.findMissionsByIdPrefix({ prefix, agents, limit }) : [];
+      const hits = scope.searchMissions({
+        q,
+        agents,
+        limit: Math.min(200, limit * FIND_FRAGMENTS_PER_ROW),
+        marks: { open: EXCERPT_OPEN, close: EXCERPT_CLOSE },
+      });
+      const progress = dbApi.missionSearchProgress();
+      // `indexing`: until the backfill is done, no result does not mean none exists.
+      // An archived mission still answers a search: the widget badges it (TODO #1228).
+      const archivedFor = archiveOwner(req);
+      const results = groupMissionResults(idMatches, hits, limit)
+        .map((r) => ({ ...r, archived: dbApi.missionArchivedAt(archivedFor, r.mission_id) !== null }));
+      res.json({ q, results, indexing: !progress.done });
+    } catch (err) {
+      res.status(500).json(apiError('mission_search_failed', 'mission search failed', { detail: (err as Error).message }));
     }
   });
 
@@ -1286,6 +1471,134 @@ export function registerRoutes(
     res.json({ ok: true, outcome });
   });
 
+  /**
+   * Archives a mission for the person asking, and for them alone (TODO #1228):
+   * it leaves their lists (`GET /api/missions`, `archived=hide`), and nothing
+   * else changes — not its run, its events, the memory or `mission_search`,
+   * where agents keep finding it. Explicit authentication: anonymous is a 401;
+   * an agent or the daemon token, which has no list of its own, is a 403.
+   */
+  // Each route below resolves its mission with `ownedMissionOr404` in its own
+  // handler, after the person checks: `owned-routes.test.ts` reads every
+  // mutation head for that call, and a shared factory would hide it.
+  const archiveCaller = (req: Request, res: Response): string | null => {
+    if (!requireAuth(req, res)) return null;
+    const userId = archiveOwner(req);
+    if (!userId) {
+      res.status(403).json(apiError('archive_person_only', 'only a signed-in person archives missions: the archive is per account'));
+      return null;
+    }
+    if (!ArchiveBodySchema.safeParse(req.body ?? {}).success) {
+      res.status(400).json(apiError('archive_body_invalid', 'expected an empty body'));
+      return null;
+    }
+    return userId;
+  };
+  const archiveReply = (req: Request, res: Response, userId: string, missionId: string, archive: boolean): void => {
+    const archivedAt = dbApi.setMissionArchived(userId, missionId, archive);
+    auditRequest(req, archive ? 'mission.archive' : 'mission.unarchive', missionId);
+    res.json({ ok: true, id: missionId, archived: archive, archived_at: archivedAt });
+  };
+  app.post('/api/missions/:id/archive', (req, res) => {
+    const userId = archiveCaller(req, res);
+    if (!userId) return;
+    const owned = ownedMissionOr404(req, res);
+    if (!owned) return;
+    archiveReply(req, res, userId, owned.id, true);
+  });
+  app.post('/api/missions/:id/unarchive', (req, res) => {
+    const userId = archiveCaller(req, res);
+    if (!userId) return;
+    const owned = ownedMissionOr404(req, res);
+    if (!owned) return;
+    archiveReply(req, res, userId, owned.id, false);
+  });
+
+  /**
+   * Pins a mission for the person asking, and for them alone: it heads their
+   * lists (`pinned`, `pinned_at` on each row of `GET /api/missions`), and
+   * leaves their archive if it was there. Nothing else about the mission
+   * changes. Same authentication as the archive: anonymous is a 401; an agent
+   * or the daemon token, which has no list of its own, is a 403.
+   */
+  const pinCaller = (req: Request, res: Response): string | null => {
+    if (!requireAuth(req, res)) return null;
+    const userId = archiveOwner(req);
+    if (!userId) {
+      res.status(403).json(apiError('pin_person_only', 'only a signed-in person pins missions: the pin is per account'));
+      return null;
+    }
+    if (!ArchiveBodySchema.safeParse(req.body ?? {}).success) {
+      res.status(400).json(apiError('pin_body_invalid', 'expected an empty body'));
+      return null;
+    }
+    return userId;
+  };
+  const pinReply = (req: Request, res: Response, userId: string, missionId: string, pin: boolean): void => {
+    const pinnedAt = dbApi.setMissionPinned(userId, missionId, pin);
+    auditRequest(req, pin ? 'mission.pin' : 'mission.unpin', missionId);
+    res.json({ ok: true, id: missionId, pinned: pin, pinned_at: pinnedAt });
+  };
+  app.post('/api/missions/:id/pin', (req, res) => {
+    const userId = pinCaller(req, res);
+    if (!userId) return;
+    const owned = ownedMissionOr404(req, res);
+    if (!owned) return;
+    pinReply(req, res, userId, owned.id, true);
+  });
+  app.post('/api/missions/:id/unpin', (req, res) => {
+    const userId = pinCaller(req, res);
+    if (!userId) return;
+    const owned = ownedMissionOr404(req, res);
+    if (!owned) return;
+    pinReply(req, res, userId, owned.id, false);
+  });
+
+  /**
+   * Deletes a mission for good (TODO #252): its rows, by the table of
+   * `mission-purge.ts`, in one transaction, then its folders. Not
+   * `DELETE /api/missions/:id`, which STOPS a mission and that two screens use
+   * as their stop button. Explicit authentication: anonymous is a 401; only a
+   * person at a screen purges (an agent or the daemon token is a 403), and only
+   * a mission they own unless they are a superadmin. A running mission is a
+   * 409: it would keep writing into a conversation that no longer exists.
+   */
+  app.post('/api/missions/:id/purge', (req, res) => {
+    if (!requireAuth(req, res)) return;
+    const auth = req.auth;
+    if (!isPersonAuth(auth) || !auth.user) {
+      res.status(403).json(apiError('purge_person_only', 'only a signed-in person deletes a mission for good'));
+      return;
+    }
+    if (!PurgeBodySchema.safeParse(req.body ?? {}).success) {
+      res.status(400).json(apiError('purge_body_invalid', 'expected an empty body'));
+      return;
+    }
+    const mission = scopedDb(viewerFromRequest(req)).getMission(req.params.id as string);
+    if (!mission) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    if (mission.owner_user_id !== auth.user.id && !auth.isSuperadmin) {
+      res.status(403).json(apiError('purge_owner_only', 'only the mission\'s owner or a superadmin deletes it'));
+      return;
+    }
+    if (isRunning(mission.id) || turnPreparing(mission.id)) {
+      res.status(409).json(apiError('mission_running', 'stop the mission before deleting it'));
+      return;
+    }
+    const removed = purgeMissionRows(mission.id);
+    if (!removed) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    expirePendingForMission(mission.id);
+    forgetMissionMedia(mission.id);
+    const filesLeft = purgeMissionFiles(mission.id, mission.agent_name).length;
+    auditRequest(req, 'mission.purge', mission.id);
+    res.json({ ok: true, id: mission.id, removed, files_left: filesLeft });
+  });
+
   app.post('/api/missions/:id/summarize', async (req, res) => {
     const owned = ownedMissionOr404(req, res);
     if (!owned) return;
@@ -1298,31 +1611,37 @@ export function registerRoutes(
     }
   });
 
+  /**
+   * Fork a conversation into a new mission seeded with its summary. Explicit
+   * authentication: an anonymous caller is refused even on the first-run open
+   * API. A browser reaches it through the app's proxy with its session cookie,
+   * the CLI and the MCP tool `mission_fork` with their token. The source must
+   * be visible to the caller (404 otherwise), or the read scope is bypassed.
+   */
   app.post('/api/missions/:id/fork', async (req, res) => {
-    const body = (req.body ?? {}) as {
-      agent?: string;
-      message?: string;
-      backend?: string;
-      model?: string;
-      reasoning_effort?: string | null;
-    };
-    if (!body.agent) {
-      res.status(400).json(apiError('fork_agent_required', 'agent (target name) required'));
+    if (!requireAuth(req, res)) return;
+    const parsed = ForkBodySchema.safeParse(req.body ?? {});
+    if (!parsed.success) {
+      res.status(400).json(apiError('invalid_body', 'expected { agent?, message?, backend?, model?, reasoning_effort?, title? } (strings)'));
       return;
     }
-    // The fork copies the source transcript into a mission of the caller:
-    // the source must be visible to them, or the read scope is bypassed.
-    const owned = ownedMissionOr404(req, res);
-    if (!owned) return;
+    const source = scopedDb(viewerFromRequest(req)).getMission(req.params.id as string);
+    if (!source) {
+      res.status(404).json(apiError('mission_not_found', 'mission not found'));
+      return;
+    }
+    const body = parsed.data;
     try {
-      const out = await forkMission({
-        sourceMissionId: owned.id,
-        targetAgent: body.agent,
+      const out = await runFork({
+        sourceMissionId: source.id,
+        targetAgent: body.agent ?? source.agent_name,
         continuation: body.message,
         backendOverride: body.backend ?? null,
         modelOverride: body.model ?? null,
         reasoningEffort: body.reasoning_effort ?? null,
+        title: body.title?.trim() || forkTitleFor(source),
       });
+      auditRequest(req, 'mission.fork', source.id);
       res.json(out);
     } catch (err) {
       res.status(400).json(apiError('fork_failed', (err as Error).message, { detail: (err as Error).message }));

@@ -4117,6 +4117,7 @@
     "groupByOrchestrator": "按协调器分组",
     "expandSubagents": "展开子智能体",
     "avatar": "头像",
+    "open": "打开",
     "newMission": "新建任务会话",
     "working": "正在处理",
     "expandGroup": "显示此组的 {count} 个会话",

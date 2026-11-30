@@ -86,6 +86,7 @@ import {
   isRunning,
   isResumableBackend,
   isResumableBackendName,
+  oneShotStillExiting,
   respawnWithResume,
   sendToAgent,
   spawnAgent,
@@ -317,6 +318,10 @@ type WakeState = {
    *  (wakeMissions still empty) → two wake missions for the same agent, same
    *  content. The flag closes that window. */
   flushing: boolean;
+  /** A flush was asked for while another one ran (a one-shot process exiting
+   *  while the previous flush deferred its delivery): run it once that one
+   *  ends, instead of leaving the batch to the recurring sweep. */
+  rerun: boolean;
   /** Consecutive failed wake spawns for this agent; reset by a spawn that works
    *  or when nothing is left to deliver. */
   spawnFailures: number;
@@ -346,6 +351,7 @@ function stateFor(agent: string): WakeState {
       backpressureEscalated: false,
       heldCount: 0,
       flushing: false,
+      rerun: false,
       spawnFailures: 0,
       retryAfter: 0,
     };
@@ -667,28 +673,41 @@ async function routeToOwnerMissions(
     else byMission.set(owner, [msg]);
   }
 
+  // The mission cannot take the batch now: it stays `pending` for the next
+  // flush — unless that lasts too long, in which case it falls back to spawn.
+  const defer = (missionId: string, msgs: AgentMessageRow[], exactReply: boolean, why: string): void => {
+    const tries = (routeDeferrals.get(missionId) ?? 0) + 1;
+    routeDeferrals.set(missionId, tries);
+    if (exactReply || tries <= MAX_ROUTE_DEFERRALS) {
+      console.log(
+        `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy (${why}) — delivery deferred ` +
+        `(${tries}/${MAX_ROUTE_DEFERRALS}, ${msgs.length} msg)`,
+      );
+      return;
+    }
+    console.warn(
+      `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy (${why}) after ${tries} ` +
+      `attempts; falling back to a new wake mission`,
+    );
+    routeDeferrals.delete(missionId);
+    unrouted.push(...msgs);
+  };
+
   for (const [missionId, batch] of byMission) {
     const msgs = requestDeliveryBatch(batch);
     const exactReply = msgs.some(isPinnedExchange);
     // Turn in progress: injecting now would clobber the turn accounting
-    // (turnActive/turnSince), the very one the hung and turn budget reaps read. We
-    // defer — unless it lasts too long, in which case we fall back to spawn.
+    // (turnActive/turnSince), the very one the hung and turn budget reaps read.
     if (getTurnState(missionId)?.turnActive) {
-      const tries = (routeDeferrals.get(missionId) ?? 0) + 1;
-      routeDeferrals.set(missionId, tries);
-      if (exactReply || tries <= MAX_ROUTE_DEFERRALS) {
-        console.log(
-          `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy — delivery deferred ` +
-          `(${tries}/${MAX_ROUTE_DEFERRALS}, ${msgs.length} msg)`,
-        );
-        continue;
-      }
-      console.warn(
-        `[wake] ${agent}: mission ${missionId.slice(0, 8)} busy after ${tries} ` +
-        `attempts; falling back to a new wake mission`,
-      );
-      routeDeferrals.delete(missionId);
-      unrouted.push(...msgs);
+      defer(missionId, msgs, exactReply, 'turn in progress');
+      continue;
+    }
+    // A one-shot backend publishes `turn_complete` on its `result`, while its
+    // process stays registered until it exits: neither a send nor a resume
+    // can reach the mission before that. Its exit wakes this agent again
+    // (`turn_complete` or `mission_complete`), so the batch leaves then.
+    if (oneShotStillExiting(missionId)) {
+      defer(missionId, msgs, exactReply, 'process still exiting');
       continue;
     }
 
@@ -717,13 +736,29 @@ async function routeToOwnerMissions(
         dbApi.seriesIdForMission(missionId),
         origin,
       );
-      // The chat names the real author of the return, not the human.
-      if (!delivered) delivered = (await sendToAgent(missionId, prompt, undefined, origin)) === 'delivered';
+      if (!delivered) {
+        // The chat names the real author of the return, not the human.
+        const sent = await sendToAgent(missionId, prompt, undefined, origin);
+        // A live mission that cannot take input right now is busy, not lost:
+        // resuming it would be refused and the batch would wrongly leave for
+        // a wake mission, outside the pilot's conversation.
+        if (sent === 'turn_in_flight') {
+          defer(missionId, msgs, exactReply, 'turn in flight');
+          continue;
+        }
+        delivered = sent === 'delivered';
+      }
       if (!delivered) {
         // Dead process (idle reap, crash, orchestrator restart): resume
         // the mission IN PLACE — same id, same session — to recover the
         // plan context. Age does not matter: that is the whole point.
         delivered = await respawnWithResume(missionId, prompt, undefined, origin);
+      }
+      if (!delivered && isRunning(missionId)) {
+        // A process came back or has not exited yet: the resume was refused
+        // because it is alive, which says nothing about the session.
+        defer(missionId, msgs, exactReply, 'process still exiting');
+        continue;
       }
       if (!delivered) {
         console.warn(
@@ -841,12 +876,20 @@ async function flushWake(agent: string): Promise<void> {
   const st = stateFor(agent);
   // Synchronous in-flight guard: closes the race window before
   // `wakeMissions` is populated (see WakeState.flushing). Set BEFORE any await.
-  if (st.flushing) return;
+  if (st.flushing) {
+    st.rerun = true;
+    return;
+  }
   st.flushing = true;
   try {
     await flushWakeInner(agent, st);
   } finally {
     st.flushing = false;
+    // A stopped wake loop dropped this state: nothing to run again.
+    if (st.rerun && wakeStates.get(agent) === st) {
+      st.rerun = false;
+      scheduleWake(agent);
+    }
   }
 }
 
@@ -1006,7 +1049,12 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
     // missions on 2026-08-20 (each return woke a `.main` with no quota).
     // The series these returns come from may carry an orchestrator-specific
     // fallback plan; failing that we fall back to the global setting.
-    const wakeSeries = deliverable.map((m) => workSeriesOf(m, agent)?.seriesId).find(Boolean) ?? null;
+    const series = deliverable.map((m) => workSeriesOf(m, agent));
+    const wakeSeries = series.map((s) => s?.seriesId).find(Boolean) ?? null;
+    // The mission piloting the series these returns come from: the wake is
+    // its continuation, so the Missions widget nests it there. Outside a
+    // series, a wake answering a request goes under the mission that asked.
+    const wakeParent = series.map((s) => s?.pilotMissionId).find(Boolean) ?? requestSenderMission(deliverable);
     const redirect = await redirectIfStillDry(loadConfig(agent).backend ?? null, {
       seriesId: wakeSeries,
       scope: 'orchestrator',
@@ -1034,6 +1082,9 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
       },
     );
     if (resumesUserSession) dbApi.markMissionUserEngaged(missionId);
+    // Placement only: no `parentAgent`, so `enqueueMissionReturn` never sends
+    // the end of this wake back to its own agent as a delegation return.
+    if (wakeParent && wakeParent !== missionId) dbApi.setMissionLineage(missionId, { parentMissionId: wakeParent });
     // Delivery = injection into the prompt. `spawnAgent` did NOT throw → the first
     // turn was dispatched → the content is in the agent's transcript (durable).
     // So we mark picked RIGHT NOW: that is the correct "delivered" signal.
@@ -1058,6 +1109,18 @@ async function flushWakeInner(agent: string, st: WakeState): Promise<void> {
   } catch (err) {
     recordSpawnFailure(agent, st, deliverable, err);
   }
+}
+
+/**
+ * The mission that sent the one request of a wake batch (`requestDeliveryBatch`
+ * never mixes a request with anything), when it is a conversation of the same
+ * account. The daemon's own `system` rows are not: they only hold what it sends.
+ */
+function requestSenderMission(batch: AgentMessageRow[]): string | null {
+  const [request] = batch;
+  if (batch.length !== 1 || !request || request.kind !== 'request' || request.from_agent === WAKE_SENDER) return null;
+  const sender = dbApi.getMission(request.from_mission);
+  return sender && sender.source_channel !== 'system' && sender.owner_user_id === request.owner_user_id ? sender.id : null;
 }
 
 function agentExists(agent: string): boolean {

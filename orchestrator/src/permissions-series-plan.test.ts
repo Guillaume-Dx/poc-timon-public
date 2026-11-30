@@ -37,6 +37,12 @@ test('the mission the user pilots still opens the planner', () => {
   assert.equal(seriesPlanRefusal(ask('pilot')), null);
 });
 
+test('a wake nested under the series pilot is not a delegated mission', () => {
+  dbApi.createMission('wake', 'acme.main', 'digest', { channel: 'wake', meta: { parent_agent: 'acme.main' } });
+  dbApi.setMissionLineage('wake', { parentMissionId: 'parent' });
+  assert.equal(seriesPlanRefusal(ask('wake')), null);
+});
+
 test('a plain ask_user in a delegated mission is not affected', () => {
   const questions = { questions: [{ question: 'Which?', header: 'h', options: [{ label: 'a' }, { label: 'b' }] }] };
   assert.equal(seriesPlanRefusal({ ...ask('child'), input: questions }), null);

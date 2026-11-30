@@ -36,6 +36,7 @@ import { getLocale, t } from '@/lib/i18n';
 import { dateTimeFormat, numberFormat } from '@/lib/intl';
 import { chatHref } from '@/lib/chat-island-params';
 import { forgetChatMission } from '@/lib/chat-mission-cache';
+import { nestMissionRows } from '@/lib/missions-page-groups';
 
 type RawMission = {
   id: string;
@@ -58,6 +59,7 @@ type RawMission = {
   pending_messages?: number;
   open_deliveries?: number;
   project_writes?: unknown;
+  parent_mission_id?: string | null;
 };
 
 type Row = {
@@ -77,6 +79,8 @@ type Row = {
   item: MissionItem;
   /** The other projects this mission wrote into: it is listed under them too. */
   wroteInto: ProjectWriteSummary[];
+  /** The mission that launched or continues this one: the table nests it there. */
+  parentId: string | null;
 };
 
 type Agent = { name: string; color?: string; project?: string | null };
@@ -184,6 +188,7 @@ function shape(m: RawMission): Row {
     origin: isMissionOrigin(m.origin) ? m.origin : null,
     item: toMissionItem(m),
     wroteInto: projectWritesOf(m.project_writes),
+    parentId: m.parent_mission_id ?? null,
   };
 }
 
@@ -222,6 +227,9 @@ export function MissionsClient() {
     dateTime: dateTimeFormat({ month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' }, locale),
   }), [locale]);
   const [missions, setMissions] = useState<Row[]>([]);
+  // The parents the page names without carrying them (`?ancestors=1`): they
+  // head their children's group, as in the Missions widget, never a row alone.
+  const [ancestors, setAncestors] = useState<Row[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [filters, setFilters] = useState({
     agent: 'all',
@@ -249,7 +257,7 @@ export function MissionsClient() {
   originRef.current = filters.origin;
   const fetchAll = useCallback(async () => {
     const origin = originRef.current;
-    const qs = new URLSearchParams({ limit: '200' });
+    const qs = new URLSearchParams({ limit: '200', ancestors: '1' });
     if (origin !== 'all') qs.set('origin', origin);
     try {
       const [mr, ar] = await Promise.all([
@@ -264,6 +272,7 @@ export function MissionsClient() {
       if (origin !== originRef.current) return;
       const shaped = (mr.missions || []).map((m: RawMission) => shape(m));
       setMissions(shaped);
+      setAncestors(Array.isArray(mr.ancestors) ? mr.ancestors.map((m: RawMission) => shape(m)) : []);
       setAgents(ar.agents || []);
     } catch {
       /* keep state */
@@ -408,6 +417,13 @@ export function MissionsClient() {
     });
     return filtered;
   }, [missions, filters, sort]);
+
+  // Nested as the widget nests them: the rows the filters left out and the
+  // ancestors only head a group, so the count above still counts `rows`.
+  const nested = useMemo(() => {
+    const kept = new Set(rows.map((r) => r.fullId));
+    return nestMissionRows(rows, [...missions.filter((m) => !kept.has(m.fullId)), ...ancestors]);
+  }, [rows, missions, ancestors]);
 
   const stats = useMemo(() => {
     const done = missions.filter((m) => m.status === 'done').length;
@@ -596,12 +612,16 @@ export function MissionsClient() {
             </tr>
           </thead>
           <tbody>
-            {rows.map((m, i) => (
+            {nested.map(({ row: m, child, context }, i) => (
               <tr
                 key={m.fullId}
                 onClick={() => select(m)}
+                data-nested={child ? 'child' : undefined}
+                data-context={context ? 'true' : undefined}
                 className={cn(
                   'cursor-pointer transition-colors',
+                  // A head shown only to place its children, as in the widget.
+                  context && 'opacity-60',
                   // The stripe that guides the eye across a wide row; at 1.5%
                   // it vanished on the dark card, so dark takes twice that.
                   i % 2 === 1 && 'bg-foreground/[0.015] dark:bg-foreground/[0.03]',
@@ -611,7 +631,7 @@ export function MissionsClient() {
                 )}
               >
                 <Td className="text-[11.5px] text-muted-foreground">{m.id}</Td>
-                <Td className="max-w-[380px] truncate font-medium text-foreground">
+                <Td className={cn('max-w-[380px] truncate font-medium text-foreground', child && 'pl-8')}>
                   {m.origin && <MissionOriginIcon origin={m.origin} className="mr-1.5 align-[-1px]" />}
                   {m.title}
                 </Td>

@@ -86,6 +86,26 @@ test('a child whose TASK already reported is gone, though its process lives on',
   assert.equal(after.body.delegations?.some((d) => d.id === withTask), false);
 });
 
+test('a child no return will come from is nested, never listed as a delegation', async () => {
+  // A wake of the pilot's own agent and a plugin's mission are placed under the
+  // pilot for the Missions widget only: `enqueueMissionReturn` skips both, so
+  // listing them would leave a line waiting for a return that never comes.
+  const wake = randomUUID();
+  dbApi.createMission(wake, 'timon.main', 'digest', { channel: 'wake', meta: { parent_agent: 'timon.main' } });
+  dbApi.setMissionLineage(wake, { parentMissionId: parent });
+  const placed = randomUUID();
+  dbApi.createMission(placed, 'growth.main', 'plugin job', { channel: 'plugin:growth' });
+  dbApi.setMissionLineage(placed, { parentMissionId: parent });
+  const self = randomUUID();
+  dbApi.createMission(self, 'timon.main', 'self delegation');
+  dbApi.setMissionLineage(self, { parentMissionId: parent, parentAgent: 'timon.main' });
+
+  const r = await get(`/api/missions/${parent}/delegations`);
+  const listed = new Set(r.body.delegations?.map((d) => d.id));
+  for (const id of [wake, placed, self]) assert.equal(listed.has(id), false);
+  assert.ok(listed.size > 0, 'a real delegation is still listed');
+});
+
 test('an unknown parent answers 404, never an empty list', async () => {
   const r = await get(`/api/missions/${randomUUID()}/delegations`);
   assert.equal(r.status, 404);

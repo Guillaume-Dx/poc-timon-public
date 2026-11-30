@@ -42,6 +42,12 @@ export type PluginRequestIdentity = {
    * account (`integrationRequestIdentity`) has no caller to report.
    */
   caller?: PluginCaller;
+  /**
+   * The mission whose token made this request, when one did. A mission the
+   * plugin spawns while serving it is placed under it in the Missions widget.
+   * Only `identityFromRequest` sets it, from the authenticated token.
+   */
+  callerMissionId?: string;
 };
 
 const pluginRequestAls = new AsyncLocalStorage<PluginRequestIdentity>();
@@ -62,6 +68,7 @@ export function identityFromRequest(req: Request): PluginRequestIdentity {
     ownerUserId: auth?.user?.id ?? null,
     ...(isPersonAuth(auth) && auth.user ? { person: true as const } : {}),
     ...(auth ? { caller: callerOf(auth) } : {}),
+    ...(auth?.kind === 'api-token' && auth.missionId ? { callerMissionId: auth.missionId } : {}),
   };
 }
 
@@ -101,6 +108,11 @@ export function pluginCallByPerson(): boolean {
 
 export function currentPluginUser(): PluginUser | undefined {
   return pluginRequestAls.getStore()?.user;
+}
+
+/** The mission that made the request this call serves; undefined in a job or for a person. */
+export function currentPluginCallerMission(): string | undefined {
+  return pluginRequestAls.getStore()?.callerMissionId;
 }
 
 /** A fresh object per call: a plugin that mutates it changes nothing for the next one. */

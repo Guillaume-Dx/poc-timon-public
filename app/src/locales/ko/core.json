@@ -4050,6 +4050,7 @@
     "groupByOrchestrator": "오케스트레이터별 그룹화",
     "expandSubagents": "하위 에이전트 펼치기",
     "avatar": "아바타",
+    "open": "열기",
     "newMission": "새 미션",
     "working": "작업 중",
     "expandGroup": "미션 {count}개 표시",

@@ -130,3 +130,96 @@ test('a mission without owner (pre-setup, user removed) exposes owner: null', as
   assert.equal(detail.status, 200);
   assert.equal((detail.json as { owner: Owner }).owner, null);
 });
+
+// `?ancestors=1`: the parents a page names without carrying them, so the
+// Missions widget can nest a child whose orchestrator fell outside the page.
+type AncestorBody = ListBody & { ancestors?: Array<{ id: string; parent_mission_id: string | null }> };
+
+function chain(owners: { root: string; wake: string; task: string }, agent: string) {
+  const root = randomUUID();
+  dbApi.createMission(root, `${agent}.main`, 'pilot', undefined, owners.root);
+  const wake = randomUUID();
+  dbApi.createMission(wake, `${agent}.main`, 'digest', { channel: 'wake' }, owners.wake);
+  dbApi.setMissionLineage(wake, { parentMissionId: root });
+  const task = randomUUID();
+  dbApi.createMission(task, `${agent}.coder`, 'code', { channel: 'dispatcher' }, owners.task);
+  dbApi.setMissionLineage(task, { parentMissionId: wake, parentAgent: `${agent}.main` });
+  return { root, wake, task };
+}
+
+test('?ancestors=1 returns the whole missing chain beside the page, never inside it', async () => {
+  const { root, wake, task } = chain({ root: adminId, wake: adminId, task: adminId }, 'anc');
+  const cookie = await login('admin@example.com', 'admin-secret');
+  const plain = await call('GET', '/api/missions?agent=anc.coder', { cookie });
+  assert.equal(plain.status, 200);
+  assert.equal('ancestors' in (plain.json as object), false, 'opt-in: existing clients get the same body');
+
+  const r = await call('GET', '/api/missions?agent=anc.coder&ancestors=1', { cookie });
+  assert.equal(r.status, 200);
+  const body = r.json as AncestorBody;
+  assert.deepEqual(body.missions.map((m) => m.id), [task]);
+  assert.deepEqual(new Set(body.ancestors?.map((m) => m.id)), new Set([wake, root]));
+  assert.equal(body.ancestors?.find((m) => m.id === wake)?.parent_mission_id, root);
+});
+
+test('?ancestors=1 stays within the viewer\'s missions', async () => {
+  const { task } = chain({ root: adminId, wake: beaId, task: beaId }, 'mixed');
+  const cookie = await login('bea@example.com', 'bea-secret');
+  const r = await call('GET', '/api/missions?agent=mixed.coder&ancestors=1', { cookie });
+  assert.equal(r.status, 200);
+  const body = r.json as AncestorBody;
+  assert.deepEqual(body.missions.map((m) => m.id), [task]);
+  assert.equal(body.ancestors?.length, 1, 'her own wake only: the admin\'s pilot stays out');
+  assert.ok(!JSON.stringify(body).includes('Admin'));
+});
+
+test('an ancestor carries its archive and pin, for the person who set them only', async () => {
+  // Read past the archive filter, an archived head must still say it is
+  // archived, or the widget offers "Archive" again after a reload.
+  const { root, wake, task } = chain({ root: beaId, wake: beaId, task: beaId }, 'kept');
+  dbApi.setMissionArchived(beaId, root, true);
+  const pinnedAt = dbApi.setMissionPinned(beaId, wake, true);
+  type StateBody = { ancestors?: Array<{ id: string; archived: boolean; pinned: boolean; pinned_at: number | null }> };
+  const stateOf = (body: StateBody, id: string) => {
+    const m = body.ancestors?.find((a) => a.id === id);
+    assert.ok(m, `ancestor ${id} missing`);
+    return { archived: m.archived, pinned: m.pinned, pinned_at: m.pinned_at };
+  };
+
+  const bea = await login('bea@example.com', 'bea-secret');
+  const own = await call('GET', '/api/missions?agent=kept.coder&ancestors=1', { cookie: bea });
+  assert.equal(own.status, 200);
+  assert.deepEqual((own.json as AncestorBody).missions.map((m) => m.id), [task]);
+  assert.deepEqual(stateOf(own.json as StateBody, root), { archived: true, pinned: false, pinned_at: null });
+  assert.deepEqual(stateOf(own.json as StateBody, wake), { archived: false, pinned: true, pinned_at: pinnedAt });
+
+  // The superadmin sees the same chain, untouched by Bea's choices.
+  const admin = await login('admin@example.com', 'admin-secret');
+  const other = await call('GET', '/api/missions?agent=kept.coder&ancestors=1', { cookie: admin });
+  assert.equal(other.status, 200);
+  assert.deepEqual(stateOf(other.json as StateBody, root), { archived: false, pinned: false, pinned_at: null });
+  assert.deepEqual(stateOf(other.json as StateBody, wake), { archived: false, pinned: false, pinned_at: null });
+});
+
+test('?ancestors= refuses an anonymous caller and an unknown value', async () => {
+  assert.equal((await call('GET', '/api/missions?ancestors=1')).status, 401);
+  const cookie = await login('admin@example.com', 'admin-secret');
+  assert.equal((await call('GET', '/api/missions?ancestors=yes', { cookie })).status, 400);
+});
+
+test('the ancestor walk is bounded, even on a cyclic chain', async () => {
+  const { missingMissionAncestors, MISSION_ANCESTOR_DEPTH } = await import('./routes.js');
+  type R = { id: string; parent_mission_id: string | null };
+  const reads: string[][] = [];
+  // An endless chain: every read invents a new parent.
+  const endless = (ids: string[]): R[] => { reads.push(ids); return ids.map((id) => ({ id, parent_mission_id: `${id}+` })); };
+  const found = missingMissionAncestors<R>([{ id: 'c', parent_mission_id: 'p' }], endless);
+  assert.equal(reads.length, MISSION_ANCESTOR_DEPTH);
+  assert.equal(found.length, MISSION_ANCESTOR_DEPTH);
+  // A cycle back into the page stops at once.
+  const cyclic = missingMissionAncestors<R>(
+    [{ id: 'a', parent_mission_id: 'b' }],
+    (ids) => ids.map((id) => ({ id, parent_mission_id: 'a' })),
+  );
+  assert.deepEqual(cyclic.map((m) => m.id), ['b']);
+});

@@ -128,6 +128,10 @@ export type ChatRailValue = {
   projectColor?: string | null;
   projectIcon?: string | null;
   missions: MissionSummary[];
+  /** Parents the missions name without the list carrying them: they head groups in the rail. */
+  missionAncestors: MissionSummary[];
+  /** The person's pinned missions older than the list: the rail heads with them. */
+  missionPins?: MissionSummary[];
   /**
    * The child missions of the conversation whose return has not come back
    * yet. The page reads them ONCE (`useDelegations`) and passes them down
@@ -142,6 +146,8 @@ export type ChatRailValue = {
   /** The project's agents a New button offers (TODO #344); absent = one click. */
   newMission?: NewMissionOptions | null;
   onKill?: (id: string) => Promise<void>;
+  /** Reads the missions list again (after an archive or a restore, TODO #1228). */
+  onMissionsChanged?: () => void;
 };
 
 /**
@@ -198,12 +204,16 @@ function MissionsWidget() {
     <MissionRail
       agentId={chat.agentId}
       missions={chat.missions}
+      ancestors={chat.missionAncestors}
+      pinned={chat.missionPins}
       currentMissionId={chat.currentMissionId}
       thinking={chat.thinking}
       onPick={chat.onPick}
       onNew={chat.onNew}
       newMission={chat.newMission}
       onKill={chat.onKill}
+      archiveScope={{ project: chat.agent.project ?? null }}
+      onMissionsChanged={chat.onMissionsChanged}
     />
   );
 }

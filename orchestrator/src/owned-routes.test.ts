@@ -25,7 +25,7 @@ const OWNED_READS = [
   'listBrowserSessions', 'getBrowserSession',
   'listPendingProposals', 'getProposal',
   'listDreamProposals', 'listActiveDreams', 'getDreamProposal', 'countActiveDreams',
-  'listMissions', 'getMission', 'searchMissions', 'listChildMissions', 'listMissionsByTask',
+  'listMissions', 'getMission', 'searchMissions', 'findMissionsByIdPrefix', 'listChildMissions', 'listMissionsByTask',
   'getStats',
 ];
 
