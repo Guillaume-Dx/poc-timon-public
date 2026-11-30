@@ -1,5 +1,6 @@
 import { migrateTodoOutcomeColumns } from './todo-outcome-migration.js';
-import { isSelfMergePipeline } from './pipeline-modes.js';
+import { definitionFor, isSelfMergePipeline } from './pipeline-modes.js';
+import { chainDefinitionOf, freezePipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
 import { permissionsFromSource } from './users/permission-source.js';
 import { emitAccountChange } from './users/account-changes.js';
@@ -2054,6 +2055,20 @@ if (!taskCols.includes('base_ref')) db.exec(`ALTER TABLE tasks ADD COLUMN base_r
 // of merging a task branch into it (`docs/KANBAN-PR-PIPELINE.md` §2.4). Set at
 // creation, never inherited by another task. NULL = an ordinary task.
 if (!taskCols.includes('landing')) db.exec(`ALTER TABLE tasks ADD COLUMN landing TEXT`);
+// The pipeline definition a code chain follows, frozen when its root code task
+// starts (`pipeline-chain.ts`): editing or removing a definition later never
+// changes a chain in flight. A side table rather than a column, so task rows,
+// their events and the task API stay exactly as they were. Written once per
+// root (`INSERT OR IGNORE`); a chain started before this table existed has no
+// row and resolves from `tasks.pipeline`. Goes with its root task.
+db.exec(`
+CREATE TABLE IF NOT EXISTS chain_pipelines (
+  root_task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  pipeline_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  definition TEXT NOT NULL,
+  created_at INTEGER NOT NULL
+)`);
 // One row per integration branch of a repository. The branch is created here
 // (state 'branch'); the later steps of the pull request pipeline fill the PR
 // columns and move the state to 'open', 'merged' or 'closed'. Keyed by the
@@ -3499,6 +3514,15 @@ const rearmReturnNotifiedStmt = db.prepare(
 const setTaskParentStmt = db.prepare(`UPDATE tasks SET parent_task_id = ? WHERE id = ?`);
 // Only the first dispatch writes: `changes` says whether this one was it.
 const markTaskStartedStmt = db.prepare(`UPDATE tasks SET started_at = ? WHERE id = ? AND started_at IS NULL`);
+// Once per chain root: a requeue or a re-dispatch of the root keeps the copy
+// its chain started with.
+const insertChainPipelineStmt = db.prepare(
+  `INSERT OR IGNORE INTO chain_pipelines (root_task_id, pipeline_id, version, definition, created_at)
+   VALUES (?, ?, ?, ?, ?)`,
+);
+const getChainPipelineStmt = db.prepare(
+  `SELECT pipeline_id, version, definition FROM chain_pipelines WHERE root_task_id = ?`,
+);
 const markTaskSilentReturnStmt = db.prepare(
   `UPDATE tasks SET silent_return = 1, return_notified = 1 WHERE id = ?`,
 );
@@ -5722,9 +5746,27 @@ export const dbApi = {
     // fresh attempt counter, including after an abandon in CHAIN_FAILED: re-dispatch is
     // precisely how to replay a permanently abandoned chain.
     resetChainStmt.run(id);
+    // A root code task freezes the definition its whole chain will follow.
+    // Repair iterations carry `verification_root_id`: they are not roots.
+    if (prev?.type === 'code' && !prev.verification_root_id) {
+      const copy = freezePipelineCopy(definitionFor(prev.pipeline));
+      insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, Date.now());
+    }
     const firstStart = markTaskStartedStmt.run(Date.now(), id).changes === 1;
     publishTaskDiff(prev);
     if (firstStart) bus.publish({ kind: 'task_started', taskId: id, followUp: !!prev?.parent_task_id });
+  },
+  /** The frozen pipeline copy a chain root carries, if it started since copies exist. */
+  getChainPipeline(rootId: string): FrozenPipelineCopy | undefined {
+    return getChainPipelineStmt.get(rootId) as FrozenPipelineCopy | undefined;
+  },
+  /** The pipeline definition a task follows, read from its chain root
+   *  (`pipeline-chain.ts`): the root's frozen copy, else its `pipeline`. */
+  chainDefinitionOf(task: TaskRow): ChainDefinition {
+    return chainDefinitionOf(task, {
+      getTask: (taskId) => getTaskStmt.get(taskId) as TaskRow | undefined,
+      getCopy: (rootId) => getChainPipelineStmt.get(rootId) as FrozenPipelineCopy | undefined,
+    });
   },
   /** Rename every reference to an agent (the name is the identity key).
    *  Called by renameAgent (agent.ts) after moving the directory. Returns what
