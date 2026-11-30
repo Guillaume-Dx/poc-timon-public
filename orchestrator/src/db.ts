@@ -1,6 +1,7 @@
 import { migrateTodoOutcomeColumns } from './todo-outcome-migration.js';
 import { backfillWakeParentsOnce } from './wake-parent-backfill.js';
-import { definitionFor, isSelfMergePipeline, setUserPipelineResolver } from './pipeline-modes.js';
+import { builtinDefinitionFor, definitionFor, isBuiltinPipelineId, isSelfMergePipeline, setUserPipelineResolver } from './pipeline-modes.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { partStepOf } from './pipeline-evaluator.js';
 import { chainDefinitionOf, freezePipelineCopy, readPipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
@@ -5906,6 +5907,19 @@ export const dbApi = {
       getTask: (taskId) => getTaskStmt.get(taskId) as TaskRow | undefined,
       getCopy: (rootId) => getChainPipelineStmt.get(rootId) as FrozenPipelineCopy | undefined,
     });
+  },
+  /**
+   * The definition the dependency gate judges a `code` dependency on
+   * (`merge-gate.ts`): its own row's built-in, as the gate always read it, or,
+   * for a row naming a user pipeline, its chain's frozen copy. A user
+   * pipeline's chain without a copy (deleted before its root started) runs as
+   * `full`, and is judged as `full`.
+   */
+  gateDefinitionOf(dep: { id: string; pipeline?: string | null }): PipelineDefinition {
+    if (dep.pipeline == null || isBuiltinPipelineId(dep.pipeline)) return builtinDefinitionFor(dep.pipeline);
+    const row = getTaskStmt.get(dep.id) as TaskRow | undefined;
+    const chain = row ? dbApi.chainDefinitionOf(row) : null;
+    return chain?.source === 'frozen' ? chain.definition : builtinDefinitionFor(dep.pipeline);
   },
   /** Rename every reference to an agent (the name is the identity key).
    *  Called by renameAgent (agent.ts) after moving the directory. Returns what

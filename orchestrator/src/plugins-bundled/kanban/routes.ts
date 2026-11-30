@@ -1239,7 +1239,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         attachment_count: attachmentCounts.get(t.id) ?? 0,
         ...(runner ? { run_by: runner } : {}),
         ...withPendingPermission(t, pending),
-        ...(codeAwaitsMerge(t, listChain) ? { awaiting_merge: true } : {}),
+        ...(codeAwaitsMerge(t, listChain, (dep) => dbApi.gateDefinitionOf(dep)) ? { awaiting_merge: true } : {}),
         // Only on a chain merged into an integration branch: 'integrated'
         // until that branch lands, then 'landed' (or 'closed').
         ...(usesIntegrationBranch(t.integration_mode) ? { landing: chainLanding(t) } : {}),

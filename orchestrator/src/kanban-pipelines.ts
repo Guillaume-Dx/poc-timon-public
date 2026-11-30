@@ -220,6 +220,53 @@ function lineIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
   return issues;
 }
 
+/** The order the step kinds run in on a line: what each kind needs exists
+ *  before it (a review needs a branch, a merge an approved or finished one,
+ *  a doc a chain that has ended). */
+const KIND_ORDER: Readonly<Record<string, number>> = { code: 0, review: 1, merge: 2, doc: 3 };
+
+/**
+ * What the daemon needs to run a user pipeline's chain, beyond its shape. The
+ * built-in behaviours of each step kind stay in code (`STEP_KIND_BEHAVIOURS`),
+ * so a line only runs when its steps meet them:
+ *  - the kinds come in the order code, review, merge, doc (any of the last
+ *    three may be left out): a review reads a branch, a merge integrates one,
+ *    and the doc is written once the chain has ended (`doc-task.ts`);
+ *  - the doc step is never terminal: it documents the terminal step;
+ *  - a review hands over a verdict its `review_verdict` proof reads, the only
+ *    outcome a review can fail on, and a merge proves its `merged_sha`, which
+ *    the merge guard refuses a DONE without;
+ *  - only a review can fail, so only a review carries a `fail` transition.
+ * Each message names the faulty step and field, never a value the caller sent.
+ */
+function runIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
+  const issues: KanbanPipelineIssue[] = [];
+  let previous: PipelineStep | undefined;
+  def.steps.forEach((step, index) => {
+    if (step.scope !== 'part' || step.createdBy !== 'daemon') return;
+    if (previous && KIND_ORDER[step.kind]! < KIND_ORDER[previous.kind]!) {
+      issues.push({
+        path: ['steps', index, 'kind'],
+        message: `a ${step.kind} step cannot come after the ${previous.kind} step "${previous.id}": the kinds run in the order code, review, merge, doc`,
+      });
+    }
+    previous = step;
+    if (step.kind === 'doc' && step.terminal) {
+      issues.push({ path: ['steps', index, 'terminal'], message: 'a doc step is never terminal: it documents the chain once it has ended' });
+    }
+    if (step.kind === 'review' && !step.proof.some((p) => p.id === 'review_verdict')) {
+      issues.push({ path: ['steps', index, 'proof'], message: 'a review step needs a review_verdict proof: its verdict is what it passes or fails on' });
+    }
+    if (step.kind === 'merge' && !step.proof.some((p) => p.id === 'merged_sha')) {
+      issues.push({ path: ['steps', index, 'proof'], message: 'a merge step needs a merged_sha proof: the merge guard refuses a merge closed without its sha' });
+    }
+    if (step.kind !== 'review' && step.on.fail !== undefined) {
+      issues.push({ path: ['steps', index, 'on', 'fail'], message: `a ${step.kind} step never fails: only a review step has a fail transition` });
+    }
+  });
+  return issues;
+}
+
 /**
  * Checks a definition that is about to be stored: the slice 1 schema, then
  * what only matters for a user pipeline (not a built-in id, roles that exist,
@@ -242,7 +289,7 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });
-  issues.push(...lineIssues(def));
+  issues.push(...lineIssues(def), ...runIssues(def));
   if (issues.length) throw invalid(issues);
   return def;
 }

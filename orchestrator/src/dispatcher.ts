@@ -297,6 +297,7 @@ function depsGate(task: TaskRow): DepGate {
       const row = dbApi.getTask(dep.id);
       return row ? chainLanding(row) : 'local';
     },
+    (dep) => dbApi.gateDefinitionOf(dep),
   );
 }
 

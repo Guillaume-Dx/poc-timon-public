@@ -247,12 +247,19 @@ async function handleCodeDone(task: TaskRow, resolved?: ChainDefinition): Promis
   // Without a frozen copy a code task reads its own `pipeline`, as it always
   // did (a repair iteration carries the root's).
   const definition = definitionOf(chainOf(task, resolved), task.pipeline);
+  const next = nextStep(definition, { taskType: 'code', outcome: 'pass', iteration: task.iteration });
+  // A user pipeline may merge right after its code step. No built-in does, so
+  // their path below is unchanged.
+  if (spawnsNext(next, 'merge')) {
+    await handleCodeToMerge(task);
+    return;
+  }
   // "Code only" pipelines (daytime mode): their definition has no review after
   // the code step. The user explicitly asked for neither a review nor a
   // verification loop. This is the ONLY automatic path to BLOCKED (iteration
   // cap): cutting it here also cuts automatic blocking, which is exactly what
   // the mode intends.
-  if (!spawnsNext(nextStep(definition, { taskType: 'code', outcome: 'pass', iteration: task.iteration }), 'review')) {
+  if (!spawnsNext(next, 'review')) {
     console.log(`[verification] code ${task.id} pipeline=${task.pipeline} — skip review`);
     return;
   }
@@ -333,21 +340,27 @@ async function handleCodeDone(task: TaskRow, resolved?: ChainDefinition): Promis
     ``,
     `## Original mission (root ${rootId})`,
     root.description ?? root.title,
-    ``,
-    `## Expected format for your \`timon task done --comment\``,
-    `**FIRST LINE MANDATORY, in plain text** (it alone carries the verdict — it survives any truncation):`,
-    '```',
-    `verdict: pass`,
-    '```',
-    `or \`verdict: changes_requested\`. The JSON details below are optional (the verdict does NOT depend on them):`,
-    '```json',
-    `{`,
-    `  "findings": ["finding 1", "finding 2"],`,
-    `  "suggested_fixes": "actionable instructions for the coder if changes_requested, otherwise empty"`,
-    `}`,
-    '```',
-    `If the comment is long, pass it via \`--comment-file PATH\` or \`--comment-stdin\` rather than as an inline shell argument (avoids quoting truncation).`,
-    `If \`changes_requested\`, the coder will be respawned automatically with your \`suggested_fixes\` injected into its prompt — be precise and actionable.`,
+    // How a built-in review closes. A review of a user pipeline closes on its
+    // own step's contract instead, which the dispatcher writes among the
+    // closing rules (`stepClosingRules`): its verdict field and values are the
+    // pipeline's, not these.
+    ...(definition.builtin ? [
+      ``,
+      `## Expected format for your \`timon task done --comment\``,
+      `**FIRST LINE MANDATORY, in plain text** (it alone carries the verdict — it survives any truncation):`,
+      '```',
+      `verdict: pass`,
+      '```',
+      `or \`verdict: changes_requested\`. The JSON details below are optional (the verdict does NOT depend on them):`,
+      '```json',
+      `{`,
+      `  "findings": ["finding 1", "finding 2"],`,
+      `  "suggested_fixes": "actionable instructions for the coder if changes_requested, otherwise empty"`,
+      `}`,
+      '```',
+      `If the comment is long, pass it via \`--comment-file PATH\` or \`--comment-stdin\` rather than as an inline shell argument (avoids quoting truncation).`,
+      `If \`changes_requested\`, the coder will be respawned automatically with your \`suggested_fixes\` injected into its prompt — be precise and actionable.`,
+    ] : []),
   ].join('\n');
 
   dbApi.createTask(reviewId, `review iter:${iteration} — ${root.title}`, reviewer, {
@@ -402,6 +415,12 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
     console.log(`[verification] review ${review.id} pass → merge already exists, skip`);
     return;
   }
+  // `review` is the step the merge follows: a passing review, or the code task
+  // itself in a user pipeline with no review before its merge. Only the first
+  // line of the brief and the log tell the two apart.
+  const after = review.type === 'code'
+    ? `Automatic merge: code task [${review.id}] finished, and its pipeline merges with no review before. The branch was produced by code task [${review.verification_root_id ?? review.id}].`
+    : null;
   const rootId = review.verification_root_id ?? review.id;
   const root = dbApi.getTask(rootId) ?? review;
   const project = projectOfTask(review);
@@ -417,7 +436,7 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
   const base = knownBase ?? 'main';
   const mergeId = randomUUID();
   const description = [
-    `Automatic merge: review [${review.id}] approved (verdict pass) the branch produced by code task [${rootId}].`,
+    after ?? `Automatic merge: review [${review.id}] approved (verdict pass) the branch produced by code task [${rootId}].`,
     ``,
     `**Branch to integrate**: \`${branch}\` → \`${base}\``,
     ``,
@@ -460,9 +479,33 @@ async function spawnMergeTask(review: TaskRow): Promise<void> {
     creatorMissionId: root.creator_mission_id,
     parentTaskId: review.id,
   });
-  console.log(`[verification] review ${review.id} pass → merge ${mergeId} (merger=${merger})`);
+  console.log(after
+    ? `[verification] code ${review.id} DONE → merge ${mergeId} (merger=${merger}, no review in its pipeline)`
+    : `[verification] review ${review.id} pass → merge ${mergeId} (merger=${merger})`);
   const created = dbApi.getTask(mergeId);
   if (created) warnSandboxCascadeAhead(created);
+}
+
+/**
+ * A code step a user pipeline merges right after (no review in between). The
+ * code kind's own behaviours still apply, as before a review: nothing after a
+ * branch already marked merged, nothing for a branch with no changes (the
+ * chain ends there, and the doc follows if the pipeline has one), no second
+ * merge on the same code task.
+ */
+async function handleCodeToMerge(task: TaskRow): Promise<void> {
+  if (hasChildTask(task.id, 'merge')) return;
+  if (task.merged_commit_sha) {
+    console.log(`[verification] code ${task.id} marked merged (${task.merged_commit_sha}) — skip merge`);
+    return;
+  }
+  const diff = await diffSummary(task);
+  const integrated = diff && !diff.hasChanges ? await integratedWork(task) : null;
+  if (!diff || (!diff.hasChanges && !integrated)) {
+    console.log(`[verification] code ${task.id} DONE with no diff — skip merge`);
+    return;
+  }
+  await spawnMergeTask(task);
 }
 
 async function handleReviewDone(task: TaskRow, resolved?: ChainDefinition): Promise<void> {
