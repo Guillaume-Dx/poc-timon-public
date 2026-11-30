@@ -20,6 +20,7 @@
  * `npm test -- src/verification-loop-rules.test.ts`
  */
 import './test-home.js';
+import '../tests/helpers/isolated-git.js';
 import '../tests/helpers/no-load-gate.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

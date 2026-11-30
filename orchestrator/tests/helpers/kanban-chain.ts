@@ -4,8 +4,10 @@
  * byte-identical on every machine, and small readers of the chain.
  *
  * Import it AFTER `./test-home.js`: it loads `db.ts`, which opens SQLite under
- * `TIMON_HOME` when the module loads.
+ * `TIMON_HOME` when the module loads. It loads `./isolated-git.js` too; a suite
+ * whose daemon code runs git before this module loads imports that one itself.
  */
+import './isolated-git.js';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';

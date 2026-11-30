@@ -24,6 +24,7 @@
  * `npm test -- src/kanban-dispatch-briefs.test.ts`
  */
 import './test-home.js';
+import '../tests/helpers/isolated-git.js';
 import '../tests/helpers/paid-license.js';
 import '../tests/helpers/no-load-gate.js';
 import { after, test } from 'node:test';

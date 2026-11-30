@@ -21,6 +21,7 @@
  * `npm test -- src/kanban-chain-scenarios.test.ts`
  */
 import './test-home.js';
+import '../tests/helpers/isolated-git.js';
 import '../tests/helpers/no-load-gate.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
