@@ -117,8 +117,11 @@ function answerError(res: Response, err: unknown, steps: unknown): void {
         return;
     }
   }
-  // Not echoed: an unexpected failure may carry a stored definition.
-  console.error('[kanban] Kanban pipeline request failed:', (err as Error).message);
+  // Neither answered nor logged as text: an unexpected failure may quote the
+  // body or a stored definition (a parser, a constraint). Its class is enough
+  // to know where to look.
+  const kind = err instanceof Error ? err.name : typeof err;
+  console.error(`[kanban] Kanban pipeline request failed (${kind})`);
   res.status(500).json(apiError('kanban_pipeline_failed', 'the Kanban pipeline request failed'));
 }
 

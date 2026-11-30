@@ -58,7 +58,7 @@ test('an unknown step kind is refused, a declared but unimplemented one too', ()
 test('a proof on a field missing from the output is refused', () => {
   const def = fullCopy();
   def.steps[2]!.output = {};
-  assert.match(refusal(def), /proof on a field missing from the output: "merged_sha"/);
+  assert.match(refusal(def), /steps\.2\.proof\.0\.field: proof on a field missing from the output$/m);
 });
 
 test('a proof on a field of the wrong type, or an impossible value, is refused', () => {
@@ -68,13 +68,15 @@ test('a proof on a field of the wrong type, or an impossible value, is refused',
 
   const wrongValue = fullCopy();
   wrongValue.steps[1]!.proof = [{ id: 'review_verdict', field: 'verdict', equals: 'approved' }];
-  assert.match(refusal(wrongValue), /"approved" is not a value of verdict/);
+  assert.match(refusal(wrongValue), /steps\.1\.proof\.0\.equals: not a value of the enum field verdict/);
+  assert.doesNotMatch(refusal(wrongValue), /approved/, 'the refused value is never repeated');
 });
 
 test('a transition to a missing step, or to itself, is refused', () => {
   const missing = fullCopy();
   missing.steps[1]!.on = { pass: 'deploy', fail: 'code' };
-  assert.match(refusal(missing), /transition to an unknown step "deploy"/);
+  assert.match(refusal(missing), /steps\.1\.on\.pass: transition to an unknown step$/m);
+  assert.doesNotMatch(refusal(missing), /deploy/, 'the refused target is never repeated');
 
   const loop = fullCopy();
   loop.steps[1]!.on = { fail: 'review' };

@@ -148,12 +148,16 @@ export const pipelineDefinitionSchema = z.strictObject({
   });
 
   let terminals = 0;
+  // A message never repeats a value that was refused (an unknown target, a
+  // wrong verdict value, a missing field): the path already says where it is,
+  // and a credential pasted into the wrong field must not travel back in an
+  // error. Only ids the schema has accepted as existing are quoted.
   def.steps.forEach((step, i) => {
     const at = (...rest: (string | number)[]) => ['steps', i, ...rest];
     for (const [event, target] of Object.entries(step.on)) {
       if (target === undefined) continue;
       const targetIndex = indexOf.get(target);
-      if (targetIndex === undefined) ctx.addIssue({ code: 'custom', path: at('on', event), message: `transition to an unknown step "${target}"` });
+      if (targetIndex === undefined) ctx.addIssue({ code: 'custom', path: at('on', event), message: 'transition to an unknown step' });
       else if (target === step.id) ctx.addIssue({ code: 'custom', path: at('on', event), message: 'a step cannot transition to itself' });
       // A job step is created by the pilot, outside the part's chain: no
       // transition of a part may lead there, and it leads nowhere itself.
@@ -171,13 +175,13 @@ export const pipelineDefinitionSchema = z.strictObject({
     step.proof.forEach((proof, p) => {
       const field = step.output[proof.field];
       if (!field) {
-        ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: `proof on a field missing from the output: "${proof.field}"` });
+        ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: 'proof on a field missing from the output' });
         return;
       }
       if (field.type !== PROOF_FIELD_TYPE[proof.id]) {
         ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: `proof ${proof.id} needs a ${PROOF_FIELD_TYPE[proof.id]} field` });
       } else if (proof.id === 'review_verdict' && field.type === 'enum' && !field.values.includes(proof.equals)) {
-        ctx.addIssue({ code: 'custom', path: at('proof', p, 'equals'), message: `"${proof.equals}" is not a value of ${proof.field}` });
+        ctx.addIssue({ code: 'custom', path: at('proof', p, 'equals'), message: `not a value of the enum field ${proof.field}` });
       }
     });
     if (step.scope === 'job' && step.createdBy !== 'pilot') {

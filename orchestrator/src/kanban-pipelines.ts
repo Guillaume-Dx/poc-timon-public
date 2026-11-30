@@ -112,8 +112,31 @@ export const catalogueModelCheck: StepModelCheck = (step) => {
   return issues;
 };
 
+/**
+ * A key the caller sent, repeated in an issue only when it reads as a field
+ * name: every field of a definition fits (`fallbackBackend`, an output slug),
+ * while a pasted credential is longer or carries other characters. Zod puts
+ * the caller's keys in two places, the path (a refused record key) and the
+ * message of an unknown field; its own messages never carry a value.
+ */
+const FIELD_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,31}$/;
+const HIDDEN_KEY = '(unnamed field)';
+
+function safeKey(key: PropertyKey): string | number {
+  if (typeof key === 'number') return key;
+  const text = String(key);
+  return FIELD_NAME.test(text) ? text : HIDDEN_KEY;
+}
+
 function issuesOf(error: z.ZodError, prefix: (string | number)[] = []): KanbanPipelineIssue[] {
-  return error.issues.map((i) => ({ path: [...prefix, ...i.path.map((p) => (typeof p === 'symbol' ? String(p) : p))], message: i.message }));
+  return error.issues.map((i) => {
+    const path = [...prefix, ...i.path.map(safeKey)];
+    if (i.code === 'unrecognized_keys') {
+      const keys = i.keys.map((k) => String(safeKey(k)));
+      return { path, message: `unknown field${keys.length > 1 ? 's' : ''}: ${keys.join(', ')}` };
+    }
+    return { path, message: i.message };
+  });
 }
 
 function describe(issues: KanbanPipelineIssue[]): string {
@@ -203,7 +226,7 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
   if (def.builtin) issues.push({ path: ['builtin'], message: 'a user pipeline is never built-in' });
   def.steps.forEach((step, i) => {
     if (!KNOWN_ROLES.includes(step.role)) {
-      issues.push({ path: ['steps', i, 'role'], message: `unknown role "${step.role}" (expected: ${KNOWN_ROLES.join(' | ')})` });
+      issues.push({ path: ['steps', i, 'role'], message: `unknown role (expected: ${KNOWN_ROLES.join(' | ')})` });
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });

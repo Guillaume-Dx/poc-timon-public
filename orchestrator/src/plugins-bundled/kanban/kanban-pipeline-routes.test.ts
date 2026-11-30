@@ -30,6 +30,7 @@ const { registerKanbanPipelineRoutes, KANBAN_PIPELINES_MANAGE } = await import('
 const boss = createTestAccount(dbApi, { email: 'boss@example.test', name: 'Boss', passwordHash: 'x', isSuperadmin: true });
 const editor = createTestAccount(dbApi, { email: 'editor@example.test', name: 'Editor', passwordHash: 'x' });
 const reader = createTestAccount(dbApi, { email: 'reader@example.test', name: 'Reader', passwordHash: 'x' });
+const stranger = createTestAccount(dbApi, { email: 'stranger@example.test', name: 'Stranger', passwordHash: 'x' });
 grantTestPermissions(dbApi, editor.id, ['kanban:read', 'kanban:write', KANBAN_PIPELINES_MANAGE]);
 grantTestPermissions(dbApi, reader.id, ['kanban:read', 'kanban:write']);
 
@@ -52,6 +53,8 @@ const CALLERS = {
   boss: { cookie: sessionOf(boss.id) },
   editor: { cookie: sessionOf(editor.id) },
   reader: { cookie: sessionOf(reader.id) },
+  // An account with no grant at all: not even `kanban:read`.
+  stranger: { cookie: sessionOf(stranger.id) },
   // A superadmin's mission: the widest a mission token gets.
   bossMission: { authorization: `Bearer ${missionTokenOf(boss.id)}` },
   editorMission: { authorization: `Bearer ${missionTokenOf(editor.id)}` },
@@ -162,6 +165,16 @@ for (const name of ROUTE_NAMES.filter((n) => routes('x').find((r) => r.name === 
     assert.deepEqual({ row: stored(id), count: dbApi.listKanbanPipelines().length }, before);
   });
 }
+
+test('reading needs kanban:read: an account without it gets 403 on list and get', async () => {
+  const id = await seed();
+  for (const route of routes(id).filter((r) => !r.write)) {
+    const r = await call(route.method, route.path, 'stranger', route.body);
+    assert.equal(r.status, 403, `${route.name}: ${r.text}`);
+    assert.equal(r.json.permission, 'kanban:read');
+    assert.equal(r.text.includes('steps'), false);
+  }
+});
 
 test('the permission is outside the mission token cap', () => {
   assert.equal((MISSION_TOKEN_PERMISSIONS as readonly string[]).includes(KANBAN_PIPELINES_MANAGE), false);
@@ -286,4 +299,37 @@ test('a refusal never repeats a value pasted into a model field', async () => {
   assert.equal(r.status, 400, r.text);
   assert.equal(r.text.includes(secret), false, r.text);
   assert.equal(r.json.issues!.some((i) => i.step === 'code' && i.path.join('.') === 'steps.0.backend'), true, r.text);
+});
+
+test('a refusal never repeats a refused value or an unusual key, and still names the step and field', async () => {
+  // Synthetic sentinels, one fault per request: the schema stops at the first
+  // layer that fails, so each check must be the only one to refuse.
+  const slugLike = 'sentinelzq7x9k2wrole';
+  const verdictLike = 'sentinel_qz8v3m1equals';
+  const targetLike = 'sentinelzq7x9k2wtarget';
+  const keyLike = 'SENTINEL_KEY_0123456789abcdefghijklmnop';
+  const cases: { label: string; edit: (s: Record<string, unknown>[]) => unknown; sentinel: string; path: string; step?: string }[] = [
+    { label: 'role', sentinel: slugLike, path: 'steps.1.role', step: 'review',
+      edit: (s) => { s[1] = { ...s[1], role: slugLike }; return s; } },
+    { label: 'proof.equals', sentinel: verdictLike, path: 'steps.1.proof.0.equals', step: 'review',
+      edit: (s) => { s[1] = { ...s[1], proof: [{ id: 'review_verdict', field: 'verdict', equals: verdictLike }] }; return s; } },
+    { label: 'transition target', sentinel: targetLike, path: 'steps.0.on.pass', step: 'code',
+      edit: (s) => { s[0] = { ...s[0], on: { pass: targetLike } }; return s; } },
+    { label: 'output key', sentinel: keyLike, path: 'steps.2.output', step: 'merge',
+      edit: (s) => { s[2] = { ...s[2], output: { ...(s[2]!.output as object), [keyLike]: { type: 'text' } } }; return s; } },
+    { label: 'unknown step field', sentinel: keyLike, path: 'steps.0', step: 'code',
+      edit: (s) => { s[0] = { ...s[0], [keyLike]: true }; return s; } },
+  ];
+  for (const c of cases) {
+    const r = await call('POST', '/api/kanban/pipelines', 'editor', { name: `Sentinel ${c.label}`, steps: c.edit(steps() as Record<string, unknown>[]) });
+    assert.equal(r.status, 400, `${c.label}: ${r.text}`);
+    assert.equal(r.text.includes(c.sentinel), false, `${c.label} leaked: ${r.text}`);
+    const issue = r.json.issues!.find((i) => i.path.join('.').startsWith(c.path));
+    assert.ok(issue, `${c.label}: no issue at ${c.path}: ${r.text}`);
+    assert.equal(issue.step, c.step, `${c.label}: ${r.text}`);
+  }
+  // An unknown field that reads as a field name is still named.
+  const named = await call('POST', '/api/kanban/pipelines', 'editor', { name: 'Named', steps: steps(), owner: keyLike });
+  assert.match(String(named.json.error), /unknown field: owner/);
+  assert.equal(named.text.includes(keyLike), false);
 });
