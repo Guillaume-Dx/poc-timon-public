@@ -1,8 +1,10 @@
 /**
  * `timon task pipeline create|update|duplicate`: an option that expects a
  * value never takes the next option as its value, and every argument is
- * checked before a request goes out. A mistake is a usage error (exit 64)
- * with no request at all, and a value the caller typed is never repeated.
+ * checked before a request goes out (`delete` included: a misspelt option
+ * never deletes a pipeline). A mistake is a usage error (exit 64) with no
+ * request at all, and a value the caller typed is never repeated, not even
+ * the positional id of a request the daemon refuses.
  *
  * HTTP witness on `127.0.0.1:0`, never the daemon of the machine.
  */
@@ -24,15 +26,15 @@ writeFileSync(STEPS_FILE, JSON.stringify([{ id: 'code', kind: 'code', role: 'cod
 
 type Run = { code: number | null; stdout: string; stderr: string; requests: { method: string; url: string; body: string }[] };
 
-function run(args: string[]): Promise<Run> {
+function run(args: string[], status = 200): Promise<Run> {
   const requests: Run['requests'] = [];
   const server = http.createServer((req, res) => {
     let body = '';
     req.on('data', (c: Buffer | string) => { body += String(c); });
     req.on('end', () => {
       requests.push({ method: req.method ?? '', url: req.url ?? '', body });
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ pipeline: { id: 'sample' } }));
+      res.writeHead(status, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(status === 200 ? { pipeline: { id: 'sample' } } : { error: 'refused' }));
     });
   });
   return new Promise((resolve, reject) => {
@@ -83,6 +85,11 @@ test('a stray argument, a repeated option or a bad version is refused before any
     ['create', '--name', typed, '--file', STEPS_FILE, '--version', '2'],
     ['duplicate', 'sample', '--name', typed, '--force'],
     ['update', '--name', typed],
+    ['delete', 'sample', '--forse'],
+    ['delete', 'sample', typed],
+    ['rm', 'sample', '--force'],
+    ['delete', '--force'],
+    ['delete'],
   ];
   for (const args of cases) {
     const r = await run(args);
@@ -113,4 +120,29 @@ test('well-formed commands send exactly what was asked', async () => {
   assert.equal(dup.code, 0, dup.stderr);
   assert.deepEqual(dup.requests.map((q) => [q.method, q.url]), [['POST', '/api/kanban/pipelines/review-merge/duplicate']]);
   assert.deepEqual(JSON.parse(dup.requests[0]!.body), { id: 'copy', name: 'Copy' });
+});
+
+test('a refused request names a fixed route, never the id the caller typed', async () => {
+  const cases: [string[], string][] = [
+    [['get', typed], 'GET /api/kanban/pipelines/:id'],
+    [['update', typed, '--name', 'Renamed'], 'PATCH /api/kanban/pipelines/:id'],
+    [['duplicate', typed], 'POST /api/kanban/pipelines/:id/duplicate'],
+    [['delete', typed], 'DELETE /api/kanban/pipelines/:id'],
+    [['rm', typed], 'DELETE /api/kanban/pipelines/:id'],
+  ];
+  for (const [args, route] of cases) {
+    const r = await run(args, 404);
+    assert.equal(r.code, 2, `${args.join(' ')}: ${r.stderr}`);
+    assert.equal(r.requests.length, 1, `${args.join(' ')} sent ${JSON.stringify(r.requests)}`);
+    assert.ok(r.stderr.includes(`${route} → 404`), `${args.join(' ')}: ${r.stderr}`);
+    assert.equal(r.stderr.includes(typed), false, `${args.join(' ')} echoed: ${r.stderr}`);
+  }
+});
+
+test('a well-formed delete sends one DELETE', async () => {
+  for (const sub of ['delete', 'rm']) {
+    const r = await run([sub, 'sample']);
+    assert.equal(r.code, 0, r.stderr);
+    assert.deepEqual(r.requests.map((q) => [q.method, q.url]), [['DELETE', '/api/kanban/pipelines/sample']]);
+  }
 });
