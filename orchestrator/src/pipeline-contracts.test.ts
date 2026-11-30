@@ -6,7 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  readCodeOutput, readDocOutput, readMergeOutput, readReviewOutput, readStepOutput, type ContractSource,
+  readBuiltinStepOutput, readCodeOutput, readDocOutput, readMergeOutput, readReviewOutput, readStepOutput, type ContractSource,
 } from './pipeline-contracts.js';
 import { IMPLEMENTED_STEP_KINDS } from './pipeline-definition.js';
 import { BUILTIN_PIPELINES } from './pipeline-modes.js';
@@ -100,18 +100,34 @@ test('each parser hands over only fields its built-in step declares, the require
   const t = task('verdict: changes_requested\n{"findings":["x"],"suggested_fixes":"y"}', 'c'.repeat(40));
   for (const def of BUILTIN_PIPELINES) {
     for (const step of def.steps) {
-      const reading = readStepOutput(step.kind, t);
+      const reading = readBuiltinStepOutput(step, t);
       assert.ok(reading.ok, `${def.id}/${step.id}`);
       const declared = Object.keys(step.output);
       const handed = Object.entries(reading.output).filter(([, v]) => v !== null).map(([k]) => k);
-      // The code parser reads the merged sha for every pipeline; only
-      // code-self declares it (elsewhere a code task never carries one).
       const undeclared = handed.filter((key) => !declared.includes(key));
-      assert.deepEqual(undeclared, step.kind === 'code' && def.id !== 'code-self' ? ['merged_sha'] : [], `${def.id}/${step.id}`);
+      assert.deepEqual(undeclared, [], `${def.id}/${step.id}`);
       for (const [key, field] of Object.entries(step.output)) {
         if (field.required) assert.ok(handed.includes(key), `${def.id}/${step.id} misses the required "${key}"`);
       }
     }
   }
   assert.deepEqual([...IMPLEMENTED_STEP_KINDS], ['code', 'review', 'merge', 'doc']);
+});
+
+test('a merged sha stored on a code task reaches the next step only where the contract declares it', () => {
+  // The close route accepts a merged sha on any code task: only code-self declares it.
+  for (const sha of ['d'.repeat(40), 'fe2dd84']) {
+    for (const def of BUILTIN_PIPELINES) {
+      const code = def.steps.find((step) => step.kind === 'code');
+      assert.ok(code, def.id);
+      const reading = readBuiltinStepOutput(code, task('done', sha));
+      assert.ok(reading.ok, def.id);
+      if (def.id === 'code-self') {
+        assert.equal(reading.output.merged_sha, sha, `${def.id} keeps the sha as written`);
+      } else {
+        assert.ok(!('merged_sha' in reading.output), `${def.id} must not hand over an undeclared merged_sha`);
+      }
+      if ('summary' in code.output) assert.equal(reading.output.summary, 'done', `${def.id} keeps its declared summary`);
+    }
+  }
 });

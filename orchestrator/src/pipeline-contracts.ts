@@ -11,7 +11,7 @@
  * Pure: no SQLite, no I/O; only the review comment parsers, themselves pure.
  */
 import { parsePlainSuggestedFixes, parseReviewJsonDetails, parseReviewVerdict } from './review-verdict.js';
-import type { ImplementedStepKind } from './pipeline-definition.js';
+import type { ImplementedStepKind, PipelineStep } from './pipeline-definition.js';
 
 /** The task fields a built-in contract is read from. */
 export type ContractSource = {
@@ -81,4 +81,25 @@ const READERS: { [K in ImplementedStepKind]: (task: ContractSource) => ContractR
 /** The output of a built-in step of kind `kind`, read from its task. */
 export function readStepOutput<K extends ImplementedStepKind>(kind: K, task: ContractSource): ContractReading<OutputOf[K]> {
   return READERS[kind](task);
+}
+
+/**
+ * What a built-in step hands over: its kind's reading, kept to the fields its
+ * contract declares. A task can carry more than its step declares (the close
+ * route accepts a merged sha on any code task, so a `full` or `code-group`
+ * part may hold one); the next step must only see the declared fields, or the
+ * contract would not be what the definition says.
+ */
+export function readBuiltinStepOutput(
+  step: Pick<PipelineStep, 'kind' | 'output'>,
+  task: ContractSource,
+): ContractReading<Record<string, unknown>> {
+  const reading = readStepOutput(step.kind, task);
+  if (!reading.ok) return reading;
+  const declared = new Set(Object.keys(step.output));
+  const output: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(reading.output)) {
+    if (declared.has(key)) output[key] = value;
+  }
+  return { ok: true, output };
 }
