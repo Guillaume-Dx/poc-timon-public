@@ -165,3 +165,29 @@ test('ids, names and versions are bounded', () => {
   long.steps[0]!.instructions = 'x'.repeat(8001);
   assert.match(refusal(long), /instructions/);
 });
+
+test('a step may name its models; built-ins name none', () => {
+  const def = fullCopy();
+  def.steps[0]!.backend = 'claude';
+  def.steps[0]!.model = 'vendor/model:tag';
+  def.steps[1]!.fallbackBackend = 'none';
+  const parsed = pipelineDefinitionSchema.safeParse(def);
+  assert.ok(parsed.success, parsed.error?.message);
+  assert.equal(parsed.data.steps[0]!.model, 'vendor/model:tag');
+  // Optional, not defaulted: a step that names none keeps no key at all.
+  assert.equal('backend' in parsed.data.steps[2]!, false);
+  for (const builtin of BUILTIN_PIPELINES) {
+    for (const step of builtin.steps) assert.equal('model' in step || 'backend' in step, false, `${builtin.id}.${step.id}`);
+  }
+});
+
+test('a model id with spaces, or a fallback model with no fallback allowed, is refused', () => {
+  const spaced = fullCopy();
+  spaced.steps[0]!.model = 'gpt 5';
+  assert.match(refusal(spaced), /steps\.0\.model: one token/);
+
+  const contradictory = fullCopy();
+  contradictory.steps[0]!.fallbackBackend = 'none';
+  contradictory.steps[0]!.fallbackModel = 'gpt-5.5';
+  assert.match(refusal(contradictory), /steps\.0\.fallbackModel: no fallback model when the fallback backend is "none"/);
+});
