@@ -50,7 +50,7 @@ Whatever the `timon` command does in a terminal, a tool of the same name does fo
 | Follow a mission and write to it: `mission_send` never stops the running turn, `mission_steer` redirects it now ([Writing while the agent works](missions.md#writing-while-the-agent-works)) | `mission_wait`, `mission_status`, `mission_send`, `mission_steer`, `mission_kill`, `stop_scope`, `mission_summarize`, `mission_fork`, `mission_permission_mode_get`, `mission_permission_mode_set` |
 | Read the browser recording a **Learn** mission was started for ([Teach an agent by recording a browser flow](browser-recording.md)) | `browser_recording_get` |
 | Read the annotations you sent from the built-in browser, and mark each one resolved or dismissed ([Point at a page and tell the agent what to change](browser-annotations.md)) | `browser_annotations_get`, `browser_annotations_resolve` |
-| Run multi-agent pipeline templates | `pipeline_list`, `pipeline_get`, `pipeline_create`, `pipeline_run`, `pipeline_run_status`, `pipeline_delete` |
+| Run legacy multi-agent pipeline templates (deprecated: use the Kanban pipelines below) | `pipeline_list`, `pipeline_get`, `pipeline_create`, `pipeline_run`, `pipeline_run_status`, `pipeline_delete` |
 | Read the Kanban pipelines, the steps that follow a task; write them from outside a mission ([Custom pipelines](kanban.md#custom-pipelines)) | `kanban_pipeline_list`, `kanban_pipeline_get`, `kanban_pipeline_create`, `kanban_pipeline_update`, `kanban_pipeline_duplicate`, `kanban_pipeline_delete` |
 | Schedule a recurring task with a routine | `routine_list`, `routine_create`, `routine_update`, `routine_delete` |
 | React to a schedule, a webhook or an event ([Triggers](triggers.md)) | `trigger_create`, `trigger_list`, `trigger_test`, `trigger_remove` |
@@ -298,6 +298,10 @@ When the project's roles will hand the task to another agent than the
 `timon task create` prints the same warning on stderr.
 
 ### Pipelines and routines
+
+:::caution Deprecated
+The `pipeline_*` tools and `timon pipeline` are deprecated: use `kanban_pipeline_*` and `timon task pipeline`, the [Kanban pipelines](kanban.md#custom-pipelines) that replace them. The legacy templates keep working as before; `timon pipeline` says so once on stderr, and the `/api/pipelines` routes answer with a `Deprecation` header.
+:::
 
 A **pipeline** is a reusable template of steps for several agents. `pipeline_create` takes a `name`, an optional `description` and a `definition` of the form `{ steps: [...] }`; `pipeline_run` runs one (optionally with an `input` object) and produces Kanban tasks wired together by their dependencies, and `pipeline_run_status` follows a run by its `run_id`. `pipeline_list`, `pipeline_get` and `pipeline_delete` do what they say. The CLI equivalents are `timon pipeline list|get|create|run|run-status|delete`.
 
