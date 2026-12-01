@@ -43,8 +43,11 @@ const LEGACY_LIBRARIAN = 'TIMON.librarian';
  * It was hard-coded to `TIMON.librarian`. An install whose librarian was
  * called anything else simply got no doc task, with a warning naming an agent
  * the user had never heard of.
+ *
+ * Exported for the project roles preview: a screen that says who documents a
+ * project's tasks must give the agent this function would pick.
  */
-function librarianFor(slug: string | null): string | null {
+export function librarianFor(slug: string | null): string | null {
   const librarians = listAgents().filter((a) => a.role === 'librarian');
   const onProject = slug
     ? librarians.find((a) => a.project?.toLowerCase() === slug.toLowerCase())
