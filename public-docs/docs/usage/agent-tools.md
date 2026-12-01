@@ -405,7 +405,7 @@ When the parts differ in difficulty, the agent can sort them into named groups (
 
 On the Kanban, a group may also follow another pipeline than the rest of the job (any but `code-group`, and not when the whole job runs `code-group`): its rows then show the roles of that pipeline.
 
-The commands the agent gets back carry it all: `timon series role set --group <name>` and `timon series fallback set --group <name>` for the group's choices, `timon task create --plan-group <name>` on the group's tasks, and `--pipeline <id>` on every coding task, the group's pipeline when it has one. When you picked a pipeline of your own, the agent also gets, per pipeline, the roles it runs and the models its steps set. An agent never picks a pipeline itself: the choice is yours, on the card. See [Which agent and model run a task](kanban.md#which-agent-and-model-run-a-task) for the order in which these choices are read.
+The commands the agent gets back carry it all: `timon series role set --group <name>` and `timon series fallback set --group <name>` for the group's choices, `timon task create --plan-group <name>` on the group's tasks, and `--pipeline <id>` on every coding task, the group's pipeline when it has one. When you picked a pipeline, the agent also gets, per pipeline, the project roles its steps run on and the models each step sets. The agent may propose a pipeline you asked for (`pipeline`, and `group_pipelines` per group): the card opens on it, a pipeline your account cannot use is ignored, and the choice stays yours, on the card. See [Which agent and model run a task](kanban.md#which-agent-and-model-run-a-task) for the order in which these choices are read.
 
 ### Getting the right form
 

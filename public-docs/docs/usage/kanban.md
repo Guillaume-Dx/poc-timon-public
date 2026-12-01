@@ -153,6 +153,7 @@ The **Presets** bar sits at the top of the general settings, and in the panel of
 
 - **Save**: choose the models of a column, press the floppy disk icon next to its **Model** or **Fallback** heading, check the list of models it will keep and give it a name. A name already taken (upper or lower case alike) asks **Replace it?** before replacing that preset.
 - **Apply**: click a preset, then choose **Primary** or **Fallback** to put its models on that column. The roles the preset does not set keep their current model, and so do the roles the form does not show for the chosen way of running the work and the orchestrator's primary model, which is the mission already running. Applied in a group, the preset gives that group its **Own models**.
+- **Pipeline**: on the Kanban, a preset also keeps the [pipeline](#custom-pipelines) it was saved for (the group's own, for a preset saved in a group), and applying it picks that pipeline again before setting its models. If that pipeline has been deleted since, the job falls back to `full` (a group to the job's pipeline) and the planner says so under the bar. A preset saved before presets kept a pipeline leaves the pipeline as it is.
 - **Rename or delete**: the **…** button next to a preset.
 
 A preset whose model is no longer offered, or whose account is no longer connected, still applies its other roles: the planner names the roles it skipped under the bar, with the reason when you hover them. You can keep up to 50 presets.
@@ -394,16 +395,27 @@ group of parts can follow another one from its fold-out (any but `code-group`,
 whose single merge gathers the whole job, and none when the whole job runs
 `code-group`). Each part's `timon task create` then carries its pipeline.
 
-The model rows follow the pipeline: they are its agent steps (a pipeline with
-a code and a review step shows the orchestrator, the coder and the reviewer),
-per group when a group follows its own. A step that sets its own model shows
-it in its row, marked "from the pipeline": leave it as it is and the step's
-model runs, or pick another model to override it for this series. Only models
+The model rows follow the pipeline: one row per project role its steps run
+on, the role each step names (a pipeline with a code and a review step shows
+the orchestrator, the coder and the reviewer; a review step run by the merger
+role shows under **Merger**), per group when a group follows its own. Several
+steps may share a role: they share its row, a model you pick there applies to
+each of them, and so does a fallback. A step that sets its own model shows it
+in its row, marked "from the pipeline": leave it as it is and the step's model
+runs, or pick another model to override it for this series. When the steps of
+a row set different models, the row lists each step's. A step that turns its
+fallback off reads "no fallback (set by the pipeline)", and one that names
+only a fallback backend reads that backend with its default model. Only models
 are set on the card: instructions, what a step hands over and what it proves
 live in the pipeline.
 
-A pipeline picked in an earlier draft of the card and deleted since is
-replaced by `full`, and the card says so above the list.
+When you asked the agent for a given pipeline, it can propose it: the card then
+opens on it (and on a group's, when it proposed one per group), and you can
+still pick another. A proposed pipeline your account cannot use is ignored.
+
+A pipeline picked in an earlier draft of the card, proposed by the agent or
+kept in a preset, and deleted since, is replaced by `full`, and the card says
+so.
 
 The task then runs through your steps: Timon creates the next step when one
 ends, loops back on a review's `fail` up to the step's `maxIterations` (past
