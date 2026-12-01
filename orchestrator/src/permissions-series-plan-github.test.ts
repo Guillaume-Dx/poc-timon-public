@@ -64,8 +64,12 @@ createKanbanPipeline({ id: 'opens-only', name: 'Opens only', steps: forgeSteps()
 dbApi.upsertProject('gh-ready', { cwd: repo });
 updateProjectIntegration('gh-ready', { account: 'octocat', remote_url: 'https://github.com/acme/app.git' });
 dbApi.upsertProject('gh-bare', { cwd: repo });
+// One whose push URL is a local path: no GitHub repository to open a pull request on.
+dbApi.upsertProject('gh-path', { cwd: repo });
+updateProjectIntegration('gh-path', { account: 'octocat', remote_url: '/srv/git/app.git' });
 mkAgent('gh-ready.main', 'gh-ready');
 mkAgent('gh-bare.main', 'gh-bare');
+mkAgent('gh-path.main', 'gh-path');
 
 const form = { form: { kind: 'series_plan', chantier: 'Forge job', volets: [{ title: 'Front' }, { title: 'Core', group: 'core' }] } };
 const volets = form.form.volets;
@@ -203,4 +207,12 @@ test('a job planned again keeps the GitHub steps it was planned with', async () 
   assert.equal(changed.behavior, 'deny');
   assert.match(changed.behavior === 'deny' ? changed.message : '', /The job on feat\/kept-job was planned to end with open_pr, wait_remote_merge, and the pipeline chosen now ends it with open_pr/);
   assert.equal((await answer('gh-11', 'gh-ready.main', { pipeline: 'to-forge' }, 'Kept job')).behavior, 'allow');
+});
+
+test('a push URL that names no GitHub repository refuses the plan now, and the planner card says so', async () => {
+  const decision = await answer('gh-10', 'gh-path.main', { pipeline: 'to-forge' });
+  assert.equal(decision.behavior, 'deny');
+  assert.match(decision.behavior === 'deny' ? decision.message : '', /project gh-path has a push URL that names no GitHub repository \(owner\/name\)/);
+  dbApi.createMission('gh-form-path', 'gh-path.main', 'job');
+  assert.match(planLandingForm('gh-path.main', 'Forge job', null, 'gh-form-path')?.pull_request?.refusal ?? '', /names no GitHub repository/);
 });

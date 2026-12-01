@@ -27,6 +27,7 @@ import { loadConfig } from './agent-config.js';
 import { registeredProjects } from './browser-project.js';
 import { dbApi } from './db.js';
 import { integrationBranchName, integrationBranchRefusal, localBaseRef } from './git-integration.js';
+import { githubRepoFromUrl } from './host/forge.js';
 import { integrationBaseRef, readProjectIntegration, type ProjectIntegration } from './project-integration.js';
 import { listRepoBranches, repoBranchExists, type RepoBranch } from './repo-branches.js';
 import { planBranchChoice, type SeriesPlanAnswer, type SeriesPlanLanding } from './series-plan.js';
@@ -185,6 +186,11 @@ export function pullRequestForgeRefusal(slug: string, setting: ProjectIntegratio
   }
   if (!setting.remote_url) {
     return `project ${slug} names no push URL for its remote: fill its integration setting \`remote_url\` with ${how}`;
+  }
+  // The same reading as the opening (`pr-open.ts`): a local path or another
+  // host is refused now, not once the job ran.
+  if (!githubRepoFromUrl(setting.remote_url)) {
+    return `project ${slug} has a push URL that names no GitHub repository (owner/name): set its integration setting \`remote_url\` to the repository's GitHub URL with ${how}`;
   }
   return null;
 }
