@@ -153,7 +153,7 @@ The **Presets** bar sits at the top of the general settings, and in the panel of
 
 - **Save**: choose the models of a column, press the floppy disk icon next to its **Model** or **Fallback** heading, check the list of models it will keep and give it a name. A name already taken (upper or lower case alike) asks **Replace it?** before replacing that preset.
 - **Apply**: click a preset, then choose **Primary** or **Fallback** to put its models on that column. The roles the preset does not set keep their current model, and so do the roles the form does not show for the chosen way of running the work and the orchestrator's primary model, which is the mission already running. Applied in a group, the preset gives that group its **Own models**.
-- **Pipeline**: on the Kanban, a preset also keeps the [pipeline](#custom-pipelines) it was saved for (the group's own, for a preset saved in a group), and applying it picks that pipeline again before setting its models. If that pipeline has been deleted since, the job falls back to `full` (a group to the job's pipeline) and the planner says so under the bar. A preset saved before presets kept a pipeline leaves the pipeline as it is.
+- **Pipeline**: on the Kanban, a preset also keeps the [pipeline](#custom-pipelines) it was saved for (the group's own, for a preset saved in a group), and applying it picks that pipeline again before setting its models. If that pipeline has been deleted since, the job or the group falls back to `full` and the planner says so under the bar. A preset saved before presets kept a pipeline leaves the pipeline as it is.
 - **Rename or delete**: the **…** button next to a preset.
 
 A preset whose model is no longer offered, or whose account is no longer connected, still applies its other roles: the planner names the roles it skipped under the bar, with the reason when you hover them. You can keep up to 50 presets.
@@ -408,6 +408,14 @@ fallback off reads "no fallback (set by the pipeline)", and one that names
 only a fallback backend reads that backend with its default model. Only models
 are set on the card: instructions, what a step hands over and what it proves
 live in the pipeline.
+
+A group that follows another pipeline than the job's may run a step on another
+role (its review on the merger, say). Its rows show the fallback each of its
+roles inherits, and the plan sets that fallback for the group so the step runs
+on what the row shows. One case cannot be set that way: the row shows no
+fallback chosen while the job's pipeline gives that kind of step another
+role's fallback. The fold-out then says so under the rows; pick a fallback for
+that role in the group to settle it.
 
 When you asked the agent for a given pipeline, it can propose it: the card then
 opens on it (and on a group's, when it proposed one per group), and you can
