@@ -111,9 +111,11 @@ function commentBlock(step: string, comment: string | null): string {
  * created is found again on a replay.
  */
 function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: ChainApprovalRow): void {
-  // The step as of the chain's round, so the loop counts rounds of the work
-  // whatever kind of step sent it back.
-  const step: TaskRow = { ...task, iteration: chainIterationOf(task, gate.rootId) };
+  // The step as of the round the person judged, recorded when they were
+  // asked: the loop counts rounds of the work whatever kind of step sent it
+  // back, and a replay reads the same round even once the repair this very
+  // decision created has become the chain's latest.
+  const step: TaskRow = { ...task, iteration: approval.iteration };
   const next = nextStep(gate.definition, { taskType: task.type, outcome: 'pass', iteration: step.iteration, approval: 'changes_requested' });
   const root = dbApi.getTask(gate.rootId);
   if (!root) {
@@ -125,7 +127,9 @@ function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: Chai
     body: commentBlock(gate.step.id, approval.comment),
   };
   if (next.kind === 'spawned' && next.step.kind === 'code') {
-    if (findIterationChild(step, root.id)) return;
+    // The repair this rejection created, found by the step it answers.
+    const sentBack = dbApi.listTasksByVerificationRoot(root.id).some((t) => t.type === 'code' && t.parent_task_id === task.id);
+    if (sentBack || findIterationChild(step, root.id)) return;
     spawnRepairIteration(step, root, dbApi.chainDefinitionOf(task), feedback);
     return;
   }

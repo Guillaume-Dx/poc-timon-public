@@ -486,6 +486,26 @@ test('a merge a person sends back loops to the code step, round after round, up 
   assert.equal(dbApi.getTask(root.id)?.status, 'BLOCKED');
 });
 
+test('a rejection replayed after its repair exists reads the round it judged, not the repair\'s', async () => {
+  const root = mkCode('Add the import', MERGE_BACK);
+  commitWork(root.wt, 'import');
+  await close(root.id, { comment: 'import done' });
+  const merge = only(childrenOf(root.id, 'merge'), 'merge');
+  await close(merge.id, { comment: 'merged', merged_sha: landOnMain(root.branch) });
+  const row = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal(recordApprovalDecision(row, 'changes_requested', owner.id, 'Import CSV too.'), true);
+  await runTaskChain(merge.id);
+  const repair = only(childrenOf(merge.id, 'code'), 'iteration 2');
+  assert.equal(repair.iteration, 2);
+  // The daemon stopped after creating the repair, before the rejected
+  // merge's chain was marked done: the catch-up replays the rejection.
+  dbApi.setTaskChainState(merge.id, CHAIN_NEVER);
+  await reconcileUnchainedTasks();
+  assert.equal(dbApi.getTask(merge.id)?.chain_ran, CHAIN_DONE);
+  assert.equal(only(childrenOf(merge.id, 'code'), 'still one iteration 2').id, repair.id);
+  assert.equal(dbApi.getTask(root.id)?.status, 'DONE', 'the cap is not reached: round 1 was judged, not round 2');
+});
+
 test('a waiting step holds its direct dependents and the shortcuts of its root, whatever their type', async () => {
   const { review, approvalId } = await reviewAwaitingApproval('Add the drafts folder');
   const chore = mkDependent('Announce the drafts folder', [review.id], 'chore');
