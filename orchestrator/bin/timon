@@ -2222,7 +2222,7 @@ async function cmdTaskCreate(argv) {
   if (!title || !agent) {
     process.stderr.write('usage: timon task create --title TEXT --agent NAME [--description D] [--priority 1-5]\n' +
       '       [--type code|review|merge|research|doc|chore] [--project SLUG] [--base BRANCH]\n' +
-      '       [--pipeline full|code-self|code-group] [--group-id ID] [--plan-group NAME] [--todo ID] [--landing pr|local]\n' +
+      '       [--pipeline full|code-self|code-group|ID] [--group-id ID] [--plan-group NAME] [--todo ID] [--landing pr|local]\n' +
       '       [--backend NAME] [--model SLUG] [--permission-mode default|acceptEdits|bypassPermissions]\n' +
       '       [--fallback-backend NAME|none] [--fallback-model SLUG]\n' +
       '       [--deps id1,id2] [--scheduled ISO] [--extra-skills s1,s2] [--extra-mcp m1,m2]\n' +
@@ -2230,8 +2230,10 @@ async function cmdTaskCreate(argv) {
     process.exit(64);
   }
   await assertBackend('task create', backend);
-  if (pipeline && !['full', 'code-self', 'code-group'].includes(pipeline)) {
-    process.stderr.write(`timon task create: --pipeline must be 'full', 'code-self' or 'code-group' (got: ${pipeline})\n`);
+  // A built-in, or the id of a Kanban pipeline (`timon task pipeline list`):
+  // only its shape is checked here, the daemon refuses one the caller cannot see.
+  if (pipeline && !/^[a-z][a-z0-9_-]{0,39}$/.test(pipeline)) {
+    process.stderr.write("timon task create: --pipeline must be 'full', 'code-self', 'code-group' or a Kanban pipeline id (see timon task pipeline list)\n");
     process.exit(64);
   }
   if (landing && landing !== 'pr' && landing !== 'local') {
@@ -2277,7 +2279,7 @@ async function cmdTaskCreate(argv) {
 
 async function cmdTaskDone(argv) {
   const id = argv[0];
-  if (!id) { process.stderr.write('usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT]\n'); process.exit(64); }
+  if (!id) { process.stderr.write('usage: timon task done <id> [--comment TEXT | --comment-file PATH | --comment-stdin] [--merged-sha SHA] [--summary TEXT] [--output-file PATH]\n'); process.exit(64); }
   // Comment: --comment TEXT (inline, short) OR --comment-file PATH OR
   // --comment-stdin (reads stdin). The last two avoid any shell-quoting
   // truncation when the agent produces a long done_comment (e.g. a verbose
@@ -2296,17 +2298,32 @@ async function cmdTaskDone(argv) {
   }
   const mergedSha = takeFlag(argv, 'merged-sha');
   const summary = takeFlag(argv, 'summary');
-  // If the merger agent performed a merge → record the sha BEFORE marking
-  // DONE. The orchestrator's merge guard refuses a type='merge' task's DONE
-  // transition without merged_commit_sha: the reverse order would make the
-  // legitimate transition fail (degraded to BLOCKED). The branch can be
-  // cleaned up afterward via `timon worktree dispose`, the audit trail
-  // remains via the sha + DB events.
-  if (mergedSha) {
-    await http('POST', `/api/tasks/${id}/merged-sha`, { sha: mergedSha });
+  // The fields a Kanban pipeline step hands over (its contract is in the
+  // brief): a JSON object in a file, read before anything is sent so a
+  // malformed file changes nothing. Its content is never echoed.
+  const outputFile = takeFlag(argv, 'output-file');
+  let output;
+  if (outputFile !== undefined) {
+    try {
+      output = JSON.parse(fs.readFileSync(outputFile, 'utf8'));
+    } catch {
+      process.stderr.write('timon task done: --output-file must name a readable file holding one JSON object\n');
+      process.exit(64);
+    }
+    if (output === null || typeof output !== 'object' || Array.isArray(output)) {
+      process.stderr.write('timon task done: --output-file must hold one JSON object of named fields\n');
+      process.exit(64);
+    }
   }
+  // The merge sha travels in the closing request itself: the route checks
+  // it with the output, the comment and the merge proof before any write,
+  // then stores it BEFORE the status (the merge guard refuses DONE on a
+  // type='merge' task without one). Sent apart, a sha would be kept while
+  // the closing that carried it is refused.
   const update = { status: 'DONE', done_comment: comment };
+  if (mergedSha) update.merged_commit_sha = mergedSha;
   if (summary) update.done_summary = summary;
+  if (output !== undefined) update.output = output;
   await http('PUT', `/api/tasks/${id}`, update);
   process.stdout.write(`task ${id} → DONE\n`);
   if (comment) process.stdout.write(`comment: ${comment}\n`);

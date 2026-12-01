@@ -332,6 +332,8 @@
     "kanban_pipeline_read_only": "This Kanban pipeline cannot be changed: {detail}",
     "kanban_pipeline_conflict": "This Kanban pipeline could not be saved: {detail}",
     "kanban_pipeline_failed": "The Kanban pipeline request failed.",
+    "step_output_invalid": "Step {step} refused this closing: {detail}",
+    "step_output_unexpected": "This closing was refused: {detail}",
     "done_project_invalid": "The project filter must be a project identifier.",
     "project_invalid": "The project must be a project identifier.",
     "limit_invalid": "The limit must be a positive whole number.",

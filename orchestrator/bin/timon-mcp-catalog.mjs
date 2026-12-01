@@ -209,7 +209,6 @@ const TOOLS = [
         },
         pipeline: {
           type: 'string',
-          enum: ['full', 'code-self', 'code-group'],
           description:
             'What follows a `code` task. Absent or "full" (default): ' +
             'auto review + merge + doc. "code-self": no review, no doc, the coder ' +
@@ -217,8 +216,10 @@ const TOOLS = [
             'review, no doc, a final `merge` task (to be created, in deps on the ' +
             'whole group) consolidates. The code-* modes are the daytime mode the user ' +
             'picks to move fast; they also disable the verification loop. ' +
+            'Any other value is the id of a Kanban pipeline a person wrote ' +
+            '(kanban_pipeline_list): refused when unknown or not visible to your account. ' +
             'NEVER set these on your own initiative — only on the user\'s explicit ' +
-            'answer to the split question.',
+            'answer to the split question, or the series plan commands.',
         },
         group_id: {
           type: 'string',
@@ -350,7 +351,9 @@ const TOOLS = [
       '`comment` is mandatory: it is the work return the orchestrator reads. ' +
       'For a `review` task, also pass `verdict`. For a `merge` (or a ' +
       '`code-self` pipeline you merged yourself), pass `merged_sha`. ' +
-      'Pass `summary` too: the one line the human reads in the chat.',
+      'Pass `summary` too: the one line the human reads in the chat. ' +
+      'When your brief gives a step contract (a Kanban pipeline of the user\'s), pass ' +
+      'its fields in `output`: a closing that misses one is refused with the field named.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -381,6 +384,13 @@ const TOOLS = [
             'Merge commit sha (7-40 hex, prefer the full 40 from `git rev-parse HEAD`). ' +
             'Mandatory to close a `merge` task and a `code-self` pipeline: without it ' +
             'the guard sends the task back to BLOCKED.',
+        },
+        output: {
+          type: 'object',
+          description:
+            'The fields your step hands over, only when your brief gives a step contract ' +
+            '(a Kanban pipeline of the user\'s): each named field with the type the contract says. ' +
+            '`verdict`, `merged_sha` and `comment` still fill the fields the contract names for them.',
         },
         id: {
           type: 'string',
@@ -783,8 +793,8 @@ const TOOLS = [
         base: { type: 'string', description: 'Branch the `code` task starts from (usually "main").' },
         pipeline: {
           type: 'string',
-          enum: ['full', 'code-self', 'code-group'],
-          description: 'What follows a `code` task. Never set on your own initiative — only on the user\'s answer.',
+          description: 'What follows a `code` task: full, code-self, code-group or the id of a Kanban pipeline (kanban_pipeline_list). ' +
+            'Never set on your own initiative — only on the user\'s answer.',
         },
         project: {
           type: 'string',
@@ -1537,6 +1547,7 @@ async function runTool(rawName, args, ctx) {
       if (args.verdict !== undefined) body.verdict = args.verdict;
       if (args.merged_sha !== undefined) body.merged_sha = args.merged_sha;
       if (args.summary !== undefined) body.summary = args.summary;
+      if (args.output !== undefined) body.output = args.output;
       if (args.id !== undefined) body.id = args.id;
       const r = await call('POST', '/api/tasks/close', body);
       return r.task;

@@ -26,7 +26,7 @@
  */
 
 import { isTaskType, type FallbackScope, type TaskType } from './db.js';
-import { PIPELINES } from './pipeline-modes.js';
+import { isBuiltinPipelineId, PIPELINES } from './pipeline-modes.js';
 import type {
   SeriesPlanAnswer, SeriesPlanBranch, SeriesPlanFinish, SeriesPlanGroupRole as ContractGroupRole,
   SeriesPlanMode as ContractMode, SeriesPlanRole as ContractRole, SeriesPlanRoleConfig,
@@ -306,7 +306,29 @@ export function validateSeriesPlanAnswer(answer: unknown, knownGroups: Iterable<
   if (answer.finish !== undefined && !(SERIES_PLAN_FINISHES as readonly unknown[]).includes(answer.finish)) {
     return `field \`finish\` must be one of ${SERIES_PLAN_FINISHES.join(', ')}`;
   }
+  const pipelineDefect = answerPipelineDefect(answer.mode, answer.pipeline);
+  if (pipelineDefect) return pipelineDefect;
   return answerBranchDefect(answer.branch);
+}
+
+/** A Kanban pipeline id as `kanban-pipelines.ts` writes one. */
+const PIPELINE_ID = /^[a-z][a-z0-9_-]{0,39}$/;
+
+/**
+ * The pipeline an answer names, judged on its shape only: whether the person
+ * may use it is the caller's to check (`permissions.ts`, with the database),
+ * and the task creation checks it again. A user pipeline runs a whole chain of
+ * its own, so it replaces the chain of `kanban-full` only: the code-only modes
+ * shape their commands around their built-in (a grouped merge, a self-merge).
+ * The value is never repeated: it is free text the form sent.
+ */
+function answerPipelineDefect(mode: SeriesPlanMode, pipeline: unknown): string | null {
+  if (pipeline === undefined) return null;
+  if (typeof pipeline !== 'string' || !PIPELINE_ID.test(pipeline)) return 'field `pipeline` is not a pipeline id';
+  if (isBuiltinPipelineId(pipeline)) {
+    return pipeline === PIPELINE_BY_MODE[mode] ? null : `field \`pipeline\` does not match mode \`${mode}\``;
+  }
+  return mode === 'kanban-full' ? null : `a Kanban pipeline of your own needs mode \`kanban-full\`, not \`${mode}\``;
 }
 
 /** Roles of the form whose main model is set for the series: those that
@@ -460,7 +482,11 @@ export function seriesPlanCommands(
     }
   }
 
-  const pipeline = PIPELINE_BY_MODE[answer.mode];
+  // The answer's own pipeline replaces the mode's built-in on the code tasks
+  // (`answerPipelineDefect` keeps it to `kanban-full`); a sequential mode
+  // creates no task and keeps none.
+  const builtin = PIPELINE_BY_MODE[answer.mode];
+  const pipeline = builtin && (answer.pipeline ?? builtin);
   if (!pipeline && landing) {
     const project = landing.taskProject ? ` --project ${shellQuote(landing.taskProject)}` : '';
     cmds.push(`${jobBranchCommand(landing)} ${shellQuote(landing.branch)}`);

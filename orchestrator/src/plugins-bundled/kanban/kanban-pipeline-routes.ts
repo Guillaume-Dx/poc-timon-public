@@ -32,6 +32,8 @@ import {
   listKanbanPipelines, updateKanbanPipeline, type KanbanPipeline, type KanbanPipelineIssue,
 } from '../../kanban-pipelines.js';
 import { auditRequest } from '../../users/audit-actor.js';
+import { isPrivilegedCaller, overrideAuthority, pipelineLlmRefusal, rejectOverride } from '../../users/privileged-overrides.js';
+import type { KanbanPipelineWriteOptions } from '../../kanban-pipelines.js';
 import { forbidden, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 
 /** The right that writes a Kanban pipeline (`users/permission-catalog.ts`). */
@@ -41,6 +43,18 @@ export const KANBAN_PIPELINES_MANAGE = 'kanban-pipelines:manage';
 function readable(req: Request, res: Response): boolean {
   if (!requireAuth(req, res)) return false;
   return !rejectIfDenied(req, res, 'kanban:read');
+}
+
+/**
+ * What a write judges beyond the shape: the backends the steps select, under
+ * the writer's own override grid (`pipelineLlmRefusal`). `kanban-pipelines:manage`
+ * is delegable apart from `agents:privileged-config`, so holding it must not
+ * select a backend the task routes would refuse the same account.
+ */
+function writeOptions(req: Request): KanbanPipelineWriteOptions {
+  if (isPrivilegedCaller(req)) return {};
+  const authority = overrideAuthority(req);
+  return { authorize: (def) => pipelineLlmRefusal(def.steps, authority) };
 }
 
 /** Identity, not a mission, and `kanban-pipelines:manage`; answers the refusal itself. */
@@ -99,9 +113,13 @@ function sentSteps(body: unknown): unknown {
 
 /** `steps`: where the indexes of the issues point (the body's, or the
  *  source's for a duplicate, which sends none). */
-function answerError(res: Response, err: unknown, steps: unknown): void {
+function answerError(req: Request, res: Response, err: unknown, steps: unknown): void {
   if (err instanceof KanbanPipelineError) {
     switch (err.code) {
+      case 'denied':
+        // Audited and answered as the task routes answer the same override.
+        rejectOverride(req, res, 'kanban_pipeline.override_denied', null, err.message);
+        return;
       case 'invalid': {
         const issues = located(err.issues, steps);
         const detail = issues.length ? describeIssues(issues) : err.message;
@@ -156,33 +174,33 @@ export function registerKanbanPipelineRoutes(app: Router): void {
     try {
       // The body goes through the strict schema of the core module
       // (`kanbanPipelineCreateSchema`): an unknown field is refused, by name.
-      const created = createKanbanPipeline(req.body, viewerFromRequest(req));
+      const created = createKanbanPipeline(req.body, viewerFromRequest(req), writeOptions(req));
       auditRequest(req, 'kanban_pipeline.create', created.definition.id);
       res.status(201).json({ pipeline: view(created) });
     } catch (err) {
-      answerError(res, err, sentSteps(req.body));
+      answerError(req, res, err, sentSteps(req.body));
     }
   });
 
   app.patch('/api/kanban/pipelines/:id', (req, res) => {
     if (!writable(req, res)) return;
     try {
-      const updated = updateKanbanPipeline(idParam(req), req.body, viewerFromRequest(req));
+      const updated = updateKanbanPipeline(idParam(req), req.body, viewerFromRequest(req), writeOptions(req));
       auditRequest(req, 'kanban_pipeline.update', `${updated.definition.id} v${updated.definition.version}`);
       res.json({ pipeline: view(updated) });
     } catch (err) {
-      answerError(res, err, sentSteps(req.body));
+      answerError(req, res, err, sentSteps(req.body));
     }
   });
 
   app.post('/api/kanban/pipelines/:id/duplicate', (req, res) => {
     if (!writable(req, res)) return;
     try {
-      const copy = duplicateKanbanPipeline(idParam(req), req.body ?? {}, viewerFromRequest(req));
+      const copy = duplicateKanbanPipeline(idParam(req), req.body ?? {}, viewerFromRequest(req), writeOptions(req));
       auditRequest(req, 'kanban_pipeline.duplicate', `${idParam(req)} -> ${copy.definition.id}`);
       res.status(201).json({ pipeline: view(copy) });
     } catch (err) {
-      answerError(res, err, getKanbanPipeline(idParam(req), viewerFromRequest(req))?.definition.steps);
+      answerError(req, res, err, getKanbanPipeline(idParam(req), viewerFromRequest(req))?.definition.steps);
     }
   });
 
@@ -193,7 +211,7 @@ export function registerKanbanPipelineRoutes(app: Router): void {
       auditRequest(req, 'kanban_pipeline.delete', idParam(req));
       res.json({ ok: true, id: idParam(req) });
     } catch (err) {
-      answerError(res, err, undefined);
+      answerError(req, res, err, undefined);
     }
   });
 }

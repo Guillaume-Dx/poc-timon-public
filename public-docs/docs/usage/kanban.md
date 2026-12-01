@@ -139,7 +139,7 @@ An agent pinned to the role for the project (`timon project set-role <project> <
 
 An agent Timon creates this way runs on the backend and model of the orchestrator that created the task, so a mission on Codex gets Codex agents. Without that information it is a Claude agent. A task created by an orchestrator that is not on Claude, with no backend or model of its own, takes the orchestrator's backend and model, unless the series, the project's role, or the agent itself sets one. An account that may not choose a backend itself (no privileged-config permission) never gets one this way: its tasks run on the agent's own backend. The same account cannot name such a backend as a task's fallback or in a series' models and fallbacks either: only a backend that asks you before each tool use, or a remote one, is accepted there, and `none` (no fallback) always is.
 
-The model a task runs on is read, in this order: the task's own backend and model (`timon task create --backend --model`), then the choice made for its **group of workstreams** in the planner (`timon series role set --group`), then the choice made for the whole series (`timon series role set`), then the project's role (`timon project set-role`), then the agent's own configuration. Each level fills only what the level above left empty: a group that sets a model but no backend keeps the series' backend. The series and group choices live with the series and never change the project's roles. The agent's own model only goes with the agent's own backend: a task sent to another backend without a model (`--backend codex` on an agent set to Claude Opus) runs on that backend's default model.
+The model a task runs on is read, in this order: the task's own backend and model (`timon task create --backend --model`), then the choice made for its **group of workstreams** in the planner (`timon series role set --group`), then the choice made for the whole series (`timon series role set`), then, for a step of a [custom pipeline](#custom-pipelines), the step's own models, then the project's role (`timon project set-role`), then the agent's own configuration. Each level fills only what the level above left empty: a group that sets a model but no backend keeps the series' backend. The series and group choices live with the series and never change the project's roles. The agent's own model only goes with the agent's own backend: a task sent to another backend without a model (`--backend codex` on an agent set to Claude Opus) runs on that backend's default model.
 
 From the board, the task's own model is one picker: in the task form, under **Execution**, and on the model chip of a card. On a card, clicking the chip of a Pending or Blocked task opens the picker and saves your choice at once; the chip of a running or finished task only shows its model and settings. Pick a model to set both the backend and the model, or choose **Project role** to clear the task's own choice and let the levels above decide.
 
@@ -341,23 +341,105 @@ Each step has these fields:
 | --- | --- |
 | `id` | The step's name in the pipeline, in lowercase letters, digits, `-` or `_` |
 | `kind` | `code`, `review`, `merge` or `doc` |
-| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `doc`, `chore`; see `timon project roles`) |
+| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `chore`; see `timon project roles`): that role's agent, settings and planner models run it, and its `kind` still decides what the step does. A `doc` step has the `doc` role and runs on the agent that holds the librarian role; no other step can have it |
 | `on` | Where the chain goes next: `pass` (and `timeout`) to the next step, `fail` back to an earlier one |
 | `maxIterations` | How many times a `fail` may send the chain back, from 1 to 10 (3 by default) |
 | `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |
 | `instructions` | Text for the agent that runs the step |
 | `output`, `proof` | The fields the step's agent reports, and the ones that decide a pass (a review's verdict, a merge's commit) |
-| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task when its agent sets none; the series plan's choice still wins |
+| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task, over the agent's own; the series plan's choice still wins (see below) |
 
 A pipeline is a line: it starts with a `code` step, each step leads to the next
 one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
-is terminal. A backend or a model the catalogue does not know (`timon
-backends`) is refused when you save. When something is wrong, the refusal names
-the step and the field, for example `step "review" (steps.1.maxIterations)`.
+is terminal. The kinds come in the order code, review, merge, doc (leave out
+the ones you do not want); a doc step is never terminal, since it documents the
+chain once it has ended; a review proves its verdict (a `review_verdict`
+proof), a merge proves its commit (a `merged_sha` proof), and only a review
+has a `fail` transition. A backend or a model the catalogue does not know
+(`timon backends`) is refused when you save. When something is wrong, the
+refusal names the step and the field, for example `step "review"
+(steps.1.maxIterations)`.
 
 Changing a pipeline increments its version. A chain already started keeps the
 version it started with until its end, and deleting a pipeline does not stop
 the chains that use it.
+
+#### Run a task through your pipeline
+
+Name the pipeline when you create the `code` task:
+
+```bash
+timon task create --type code --agent shop.coder --pipeline careful \
+  --title "Add the cart" --description "..."
+```
+
+`kanban_add` takes the same `pipeline`, and so does the promotion of an idea.
+A pipeline you cannot see is refused like one that does not exist. In the
+Kanban planner's commands, an answer may name your pipeline for a
+`kanban-full` job: each part's `timon task create` then carries it instead of
+`full` (the choice on the planner's card comes later).
+
+The task then runs through your steps: Timon creates the next step when one
+ends, loops back on a review's `fail` up to the step's `maxIterations` (past
+it, the first task of the chain is blocked for you to decide), and releases the
+tasks that wait on it when the terminal step is done. What each kind always
+does stays true in any pipeline: a review only when the branch has changes,
+no review or merge outside Git, a doc only when the project has a librarian.
+
+Each agent step's task carries, in this order, the task's brief, then the
+`output` the previous step handed over (shown as data, never as
+instructions), then the step's `instructions`, then what the step hands over
+and how to close it, then the rules of its worktree.
+
+The agent of a step closes it with its `output`: `kanban_mark_as_done` with an
+`output` object, or `timon task done <id> --comment-file report.md
+--output-file output.json`. Each field is checked against the step's contract:
+a required field missing, a value of the wrong type or a field the step does
+not declare refuses the closing, with the field named (for example
+`output.decision: expected one of: approve, rework`), and the agent closes
+again. `verdict`, `--merged-sha` and the comment still fill the fields your
+proofs read, and the comment fills a `summary` field the output leaves out (a
+`summary` the agent gives is kept as it is), so a pipeline duplicated from a
+built-in closes as before. The three built-ins never check an output.
+
+Some closings have no agent behind them:
+
+- a mission that ends without closing its task (an agent on a backend without
+  Timon's tools included) cannot hand over a required field: the task is
+  blocked with the fields it lacks; with nothing required, it closes as before;
+- **Merged outside Timon?** records the commit you give, without the contract;
+- a task you close yourself on the board is your decision: the contract is
+  not checked, and a review needs a `verdict: pass` or `verdict:
+  changes_requested` line in its comment, as in a built-in pipeline.
+
+The `backend` and `model` of a step pre-fill the models of its task. From
+weakest to strongest: the agent's own setting (the default, with the
+project's role) < the pipeline step's models (pre-filled by the pipeline) <
+the series plan override (chosen at launch in the Kanban planner, per role
+then per group), which keeps winning as it always has: the pipeline
+pre-fills, and you can still override at launch. A task's own backend and
+model win over all of them. A step's model only goes with its
+own backend: a task sent to another backend runs on that backend's model.
+
+When a backend runs out of quota, the fallback is read in this order: the
+task's own fallback (`--fallback-backend`), then the planner's fallback for
+its group, then for the series and its role, then the step's
+`fallbackBackend`, then the automatic choices and Timon's global setting. A
+`none` stops there: a step's `none` only applies when the task and the
+planner chose nothing.
+
+A backend a step names (`backend` or `fallbackBackend`) is judged like a
+task's own: an account without the privileged-config permission may only name
+a backend that asks you before each tool use, or a remote one. That is checked
+when the pipeline is saved, when a task or a planner answer chooses it, and
+when its first task starts, for the account that owns that task (the pipeline
+may have changed since); a refusal there blocks the task with the step and the
+field named. The first task reads the pipeline once, as its owner sees it, and
+the whole chain then follows that copy.
+
+If a step goes missing (Timon stopped between two steps), Timon recreates it
+within six hours, as it does for the built-ins; never past a loop's last round,
+and never when the chain's first task is blocked.
 
 A pipeline belongs to the account that created it. An account that reads every
 user's Kanban tasks sees every pipeline, but only its owner or a superadmin

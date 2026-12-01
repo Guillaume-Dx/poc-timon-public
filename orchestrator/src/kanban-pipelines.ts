@@ -47,11 +47,13 @@ export type KanbanPipelineIssue = { path: (string | number)[]; message: string }
  * faulty field by its path. `not_found` (404): unknown, or not visible to the
  * caller (the two are not told apart, so an id cannot be probed). `forbidden`
  * (403): visible but not the caller's to change, a built-in included.
+ * `denied` (403): its steps select a backend the caller may not
+ * (`KanbanPipelineWriteOptions.authorize`).
  * `conflict` (409): the id is taken, or the pipeline changed meanwhile.
  */
 export class KanbanPipelineError extends Error {
   constructor(
-    readonly code: 'invalid' | 'not_found' | 'forbidden' | 'conflict',
+    readonly code: 'invalid' | 'not_found' | 'forbidden' | 'denied' | 'conflict',
     message: string,
     readonly issues: KanbanPipelineIssue[] = [],
   ) {
@@ -68,7 +70,21 @@ export type KanbanPipelineWriteOptions = {
   checkModels?: StepModelCheck;
   /** Clock, for the tests. */
   now?: () => number;
+  /**
+   * Whether the writer may select what the steps name (a backend, a fallback
+   * backend): a refusal text, or null. Run on the definition about to be
+   * stored, once it is valid; a refusal is a `denied` error and nothing is
+   * stored. Absent: no judgement (the operator's CLI, the tests).
+   */
+  authorize?: (definition: PipelineDefinition) => string | null;
 };
+
+/** Runs `opts.authorize` on a definition about to be stored. */
+function authorized(def: PipelineDefinition, opts: KanbanPipelineWriteOptions): PipelineDefinition {
+  const refusal = opts.authorize?.(def);
+  if (refusal) throw new KanbanPipelineError('denied', refusal);
+  return def;
+}
 
 /** A user pipeline may only run on agents of a project role, which are named
  *  after the task types (`timon project roles`). */
@@ -220,6 +236,53 @@ function lineIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
   return issues;
 }
 
+/** The order the step kinds run in on a line: what each kind needs exists
+ *  before it (a review needs a branch, a merge an approved or finished one,
+ *  a doc a chain that has ended). */
+const KIND_ORDER: Readonly<Record<string, number>> = { code: 0, review: 1, merge: 2, doc: 3 };
+
+/**
+ * What the daemon needs to run a user pipeline's chain, beyond its shape. The
+ * built-in behaviours of each step kind stay in code (`STEP_KIND_BEHAVIOURS`),
+ * so a line only runs when its steps meet them:
+ *  - the kinds come in the order code, review, merge, doc (any of the last
+ *    three may be left out): a review reads a branch, a merge integrates one,
+ *    and the doc is written once the chain has ended (`doc-task.ts`);
+ *  - the doc step is never terminal: it documents the terminal step;
+ *  - a review hands over a verdict its `review_verdict` proof reads, the only
+ *    outcome a review can fail on, and a merge proves its `merged_sha`, which
+ *    the merge guard refuses a DONE without;
+ *  - only a review can fail, so only a review carries a `fail` transition.
+ * Each message names the faulty step and field, never a value the caller sent.
+ */
+function runIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
+  const issues: KanbanPipelineIssue[] = [];
+  let previous: PipelineStep | undefined;
+  def.steps.forEach((step, index) => {
+    if (step.scope !== 'part' || step.createdBy !== 'daemon') return;
+    if (previous && KIND_ORDER[step.kind]! < KIND_ORDER[previous.kind]!) {
+      issues.push({
+        path: ['steps', index, 'kind'],
+        message: `a ${step.kind} step cannot come after the ${previous.kind} step "${previous.id}": the kinds run in the order code, review, merge, doc`,
+      });
+    }
+    previous = step;
+    if (step.kind === 'doc' && step.terminal) {
+      issues.push({ path: ['steps', index, 'terminal'], message: 'a doc step is never terminal: it documents the chain once it has ended' });
+    }
+    if (step.kind === 'review' && !step.proof.some((p) => p.id === 'review_verdict')) {
+      issues.push({ path: ['steps', index, 'proof'], message: 'a review step needs a review_verdict proof: its verdict is what it passes or fails on' });
+    }
+    if (step.kind === 'merge' && !step.proof.some((p) => p.id === 'merged_sha')) {
+      issues.push({ path: ['steps', index, 'proof'], message: 'a merge step needs a merged_sha proof: the merge guard refuses a merge closed without its sha' });
+    }
+    if (step.kind !== 'review' && step.on.fail !== undefined) {
+      issues.push({ path: ['steps', index, 'on', 'fail'], message: `a ${step.kind} step never fails: only a review step has a fail transition` });
+    }
+  });
+  return issues;
+}
+
 /**
  * Checks a definition that is about to be stored: the slice 1 schema, then
  * what only matters for a user pipeline (not a built-in id, roles that exist,
@@ -239,10 +302,17 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
   def.steps.forEach((step, i) => {
     if (!KNOWN_ROLES.includes(step.role)) {
       issues.push({ path: ['steps', i, 'role'], message: `unknown role (expected: ${KNOWN_ROLES.join(' | ')})` });
+    } else if ((step.kind === 'doc') !== (step.role === 'doc')) {
+      // A doc is written by the agent that holds the librarian role, never a
+      // project role's agent (`doc-task.ts`), and no other step can run on it.
+      issues.push({
+        path: ['steps', i, 'role'],
+        message: step.kind === 'doc' ? 'a doc step runs on the librarian: its role is doc' : 'only a doc step has the doc role',
+      });
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });
-  issues.push(...lineIssues(def));
+  issues.push(...lineIssues(def), ...runIssues(def));
   if (issues.length) throw invalid(issues);
   return def;
 }
@@ -290,6 +360,20 @@ export function getKanbanPipeline(id: string, viewer: DbViewer | null | undefine
   const row = dbApi.getKanbanPipeline(id);
   if (!row || !kanbanPipelineVisibleTo(row, viewer)) return null;
   return fromRow(row);
+}
+
+/**
+ * A pipeline by id as the account `ownerUserId` sees it, for the moments no
+ * request is left to read the viewer from (a series plan answered for a
+ * mission, a task the dispatcher launches for its owner). No owning account
+ * (a single-user install, the operator's CLI) reads unscoped, as every other
+ * read of such a row does; an account that no longer exists sees nothing.
+ */
+export function getKanbanPipelineForAccount(id: string, ownerUserId: string | null): KanbanPipeline | null {
+  if (!ownerUserId) return getKanbanPipeline(id, null);
+  const owner = dbApi.getUserById(ownerUserId);
+  if (!owner) return null;
+  return getKanbanPipeline(id, { id: owner.id, isSuperadmin: owner.is_superadmin, permissions: dbApi.listPermissionsForUser(owner.id) });
 }
 
 /** The visible row, or why the viewer may not write it. */
@@ -371,7 +455,7 @@ export function createKanbanPipeline(
   const body = parseBody(kanbanPipelineCreateSchema, input);
   if (body.id !== undefined) claimedId(body.id);
   const id = body.id ?? freeIdFrom(body.name);
-  const def = validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels);
+  const def = authorized(validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels), opts);
   return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
 }
 
@@ -404,6 +488,7 @@ export function updateKanbanPipeline(
     builtin: false,
     steps: body.steps ?? current!.definition.steps,
   }, opts.checkModels);
+  authorized(def, opts);
   const now = (opts.now ?? Date.now)();
   if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
@@ -430,7 +515,7 @@ export function duplicateKanbanPipeline(
   const name = body.name ?? `${source.definition.name} (copy)`.slice(0, 120);
   const id = body.id ?? freeIdFrom(`${source.definition.id}-copy`);
   const steps: unknown[] = structuredClone(source.definition.steps);
-  const def = validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels);
+  const def = authorized(validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels), opts);
   return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
 }
 

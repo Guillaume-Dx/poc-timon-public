@@ -21,7 +21,8 @@
 import type { TaskRow } from './db.js';
 import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { builtinDefinitionFor } from './pipeline-modes.js';
-import { reachedTerminal } from './pipeline-evaluator.js';
+import { partStepOf, reachedTerminal } from './pipeline-evaluator.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { parseReviewVerdict } from './review-verdict.js';
 
 /** Result of the evaluation of a task's deps.
@@ -81,6 +82,14 @@ const ALWAYS_LOCAL: LandingLookup = () => 'local';
 type ChainLookup = (rootId: string) => DepTask[];
 
 const NO_CHAIN: ChainLookup = () => [];
+
+/** The definition a `code` dependency's chain follows. Injected, like the
+ *  chain lookups: the frozen copy lives in SQLite. */
+export type DefinitionLookup = (dep: DepTask) => PipelineDefinition;
+
+/** The dependency's OWN pipeline, built-ins only: what this gate has always
+ *  read (see `codeChainGate`). */
+const BUILTIN_OF_ROW: DefinitionLookup = (dep) => builtinDefinitionFor(dep.pipeline);
 
 /** Other reviews living on the same state of the code as `dep`: same verification
  *  chain, iteration >= its own.
@@ -142,6 +151,7 @@ function verdictGate(review: DepTask): DepGate | null {
 function chainWait(
   dep: DepTask,
   chainTasks: DepTask[],
+  reviewed = true,
 ): { reason: string; awaitingRepairSince?: number; awaitingRepairOf?: { reviewId: string; codeId: string } } {
   const reviews = chainTasks.filter((t) => t.type === 'review');
   const codes = chainTasks.filter((t) => t.type === 'code');
@@ -149,6 +159,11 @@ function chainWait(
   const newestCode = codes.filter((t) => (t.iteration ?? 1) === lastIter && t.status !== 'DONE')[0];
   if (newestCode) {
     return { reason: `code ${dep.id} DONE, but repair iteration ${lastIter} (${newestCode.id}) is ${newestCode.status}` };
+  }
+  // A pipeline with no review step merges the code task itself.
+  if (!reviewed) {
+    const merge = latestMerge(chainTasks, codes.filter((t) => (t.iteration ?? 1) === lastIter));
+    return { reason: merge ? `merge ${merge.id} of code ${dep.id} is ${merge.status}` : `code ${dep.id} DONE, its merge has not been created yet` };
   }
   const latest = reviews.filter((t) => (t.iteration ?? 1) === lastIter);
   if (latest.length === 0) {
@@ -216,17 +231,17 @@ function codeChainGate(
   task: GatedTask,
   dep: DepTask,
   listChain: ChainLookup,
+  definitionOf: DefinitionLookup = BUILTIN_OF_ROW,
 ): DepGate | null {
   if (dep.type !== 'code') return null;
   if (task.type === 'review' || task.type === 'doc') return null;
   if (task.type === 'merge' && !task.landing) return null;
-  // The dependency's OWN pipeline, not its chain root's frozen copy: an
-  // iteration carries the root's value, and this gate has always read it
-  // from the row it is handed (pipeline-chain.ts resolves the rest). Built-ins
-  // only: a user pipeline's live row can be edited or deleted while its chain
-  // runs, and the gate must not move with it. Such a dependency is held like
-  // `full` (it waits for the merge) until the gate reads the frozen copy.
-  const definition = builtinDefinitionFor(dep.pipeline);
+  // The dependency's OWN pipeline, not its chain root's frozen copy, for a
+  // built-in: an iteration carries the root's value, and this gate has always
+  // read it from the row it is handed. A dependency naming a user pipeline is
+  // judged on its chain's frozen copy, never on the live row, which can be
+  // edited or deleted while the chain runs (the caller's `definitionOf`).
+  const definition = definitionOf(dep);
   // The dependency is DONE: a pipeline whose terminal step is the code step
   // itself (code-self, code-group) has reached it.
   if (reachedTerminal(definition, (kind) => kind === 'code')) return null;
@@ -244,11 +259,17 @@ function codeChainGate(
   // A newer code iteration or any review of the last iteration still open or
   // refusing means the chain has not converged.
   const pendingCode = codes.some((t) => (t.iteration ?? 1) === lastIter && t.status !== 'DONE');
-  const latest = reviews.filter((t) => (t.iteration ?? 1) === lastIter);
+  // A chain whose pipeline has no review step (a user pipeline merging right
+  // after its code step) converges on its last code iteration alone, and its
+  // merge hangs off that code task. With a review step, as always.
+  const reviewed = partStepOf(definition, 'review') !== undefined;
+  const latest = reviewed
+    ? reviews.filter((t) => (t.iteration ?? 1) === lastIter)
+    : codes.filter((t) => (t.iteration ?? 1) === lastIter);
   const approved =
     !pendingCode &&
     latest.length > 0 &&
-    latest.every((t) => t.status === 'DONE' && parseReviewVerdict(t.done_comment).verdict === 'pass');
+    latest.every((t) => t.status === 'DONE' && (!reviewed || parseReviewVerdict(t.done_comment).verdict === 'pass'));
   const merge = approved ? latestMerge(chainTasks, latest) : undefined;
   // Released once the chain reached its terminal step, not merely ended: a
   // code task with no changes ends its chain without a merge, and its
@@ -257,7 +278,7 @@ function codeChainGate(
     kind === 'code' || (kind === 'review' && approved) || (kind === 'merge' && merge?.status === 'DONE');
   if (reachedTerminal(definition, done)) return null;
 
-  const wait = chainWait(dep, chainTasks);
+  const wait = chainWait(dep, chainTasks, reviewed);
   return {
     ok: false,
     blockedReason: null,
@@ -294,9 +315,9 @@ function landingGate(task: GatedTask, dep: DepTask, landingOf: LandingLookup): D
  * still waits. The board offers "Merged outside Timon?" on it (TIM-0109), for
  * the PR merged on GitHub that no merge task will ever report.
  */
-export function codeAwaitsMerge(dep: DepTask, listChain: ChainLookup): boolean {
+export function codeAwaitsMerge(dep: DepTask, listChain: ChainLookup, definitionOf: DefinitionLookup = BUILTIN_OF_ROW): boolean {
   if (dep.status !== 'DONE') return false;
-  return codeChainGate({ type: 'code', deps: '[]' }, dep, listChain) !== null;
+  return codeChainGate({ type: 'code', deps: '[]' }, dep, listChain, definitionOf) !== null;
 }
 
 /**
@@ -356,6 +377,7 @@ export function evaluateDeps(
   listChain: ChainLookup = NO_CHAIN,
   listFullChain: ChainLookup = listChain,
   landingOf: LandingLookup = ALWAYS_LOCAL,
+  definitionOf: DefinitionLookup = BUILTIN_OF_ROW,
 ): DepGate {
   let deps: string[];
   try {
@@ -368,7 +390,7 @@ export function evaluateDeps(
   for (const depId of deps) {
     const dep = getTask(depId);
     if (!dep || dep.status !== 'DONE') return { ok: false, blockedReason: null };
-    const chainGate = codeChainGate(task, dep, listFullChain);
+    const chainGate = codeChainGate(task, dep, listFullChain, definitionOf);
     if (chainGate) return chainGate;
     const landed = landingGate(task, dep, landingOf);
     if (landed) return landed;

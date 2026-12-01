@@ -1,6 +1,7 @@
 import { migrateTodoOutcomeColumns } from './todo-outcome-migration.js';
 import { backfillWakeParentsOnce } from './wake-parent-backfill.js';
-import { definitionFor, isSelfMergePipeline, setUserPipelineResolver } from './pipeline-modes.js';
+import { builtinDefinitionFor, definitionFor, isBuiltinPipelineId, isSelfMergePipeline, setUserPipelineResolver } from './pipeline-modes.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { partStepOf } from './pipeline-evaluator.js';
 import { chainDefinitionOf, freezePipelineCopy, readPipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
@@ -2094,6 +2095,17 @@ CREATE TABLE IF NOT EXISTS chain_pipelines (
   version INTEGER NOT NULL,
   definition TEXT NOT NULL,
   created_at INTEGER NOT NULL
+)`);
+// The output a task of a user pipeline step handed over, as its contract
+// accepted it (`pipeline-step-output.ts`). A side table, like the chain's
+// frozen copy, so task rows and the task API stay as they were. Rewritten at
+// each accepted close of the task; goes with the task.
+db.exec(`
+CREATE TABLE IF NOT EXISTS task_step_outputs (
+  task_id TEXT PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  output TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
 )`);
 // Kanban pipelines written by an account (`kanban-pipelines.ts`). The
 // built-ins stay in code and are never stored here. `definition` is the whole
@@ -5864,8 +5876,12 @@ export const dbApi = {
     return releaseTaskClaimStmt.run(Date.now(), claimed.id, claimed.mission_id ?? null).changes === 1;
   },
   /** `claimed`: the row `claimTaskForDispatch` returned, so the change readers
-   *  see is the PENDING → IN_PROGRESS the reservation made silently. */
-  assignTaskMission(id: string, missionId: string, claimed?: TaskRow): void {
+   *  see is the PENDING → IN_PROGRESS the reservation made silently.
+   *  `rootDefinition`: the definition the dispatcher read and judged for this
+   *  launch (`pendingRootDefinitionOf`), frozen as is, so the chain closes and
+   *  chains on the very copy its first prompt was written from. Absent, the
+   *  stored definition is read here (callers that launch no prompt). */
+  assignTaskMission(id: string, missionId: string, claimed?: TaskRow, rootDefinition?: PipelineDefinition | null): void {
     const prev = claimed ?? getTaskStmt.get(id) as TaskRow | undefined;
     assignTaskMissionStmt.run(missionId, Date.now(), id);
     // execution = new reporting cycle: the
@@ -5887,13 +5903,38 @@ export const dbApi = {
       const now = Date.now();
       const started = markTaskStartedStmt.run(now, id).changes === 1;
       if (started && prev?.type === 'code' && !prev.verification_root_id) {
-        const copy = freezePipelineCopy(definitionFor(prev.pipeline));
+        const copy = freezePipelineCopy(rootDefinition ?? definitionFor(prev.pipeline));
         insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, now);
       }
       return started;
     })();
     publishTaskDiff(prev);
     if (firstStart) bus.publish({ kind: 'task_started', taskId: id, followUp: !!prev?.parent_task_id });
+  },
+  /** Records what a user pipeline step's task handed over (its contract checked). */
+  setTaskStepOutput(taskId: string, stepId: string, output: Record<string, unknown>): void {
+    db.prepare(
+      `INSERT INTO task_step_outputs (task_id, step_id, output, updated_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT(task_id) DO UPDATE SET step_id = excluded.step_id, output = excluded.output, updated_at = excluded.updated_at`,
+    ).run(taskId, stepId, JSON.stringify(output), Date.now());
+  },
+  /** What a user pipeline step's task handed over, if it closed through its contract. */
+  getTaskStepOutput(taskId: string): { step_id: string; output: Record<string, unknown> } | undefined {
+    const row = db.prepare(`SELECT step_id, output FROM task_step_outputs WHERE task_id = ?`).get(taskId) as
+      { step_id: string; output: string } | undefined;
+    if (!row) return undefined;
+    try {
+      return { step_id: row.step_id, output: JSON.parse(row.output) as Record<string, unknown> };
+    } catch {
+      return undefined;
+    }
+  },
+  /** The chain roots whose frozen copy is a user pipeline, not a built-in. */
+  listUserChainRoots(): Set<string> {
+    const rows = db.prepare(
+      `SELECT root_task_id FROM chain_pipelines WHERE pipeline_id NOT IN ('full', 'code-self', 'code-group')`,
+    ).all() as { root_task_id: string }[];
+    return new Set(rows.map((r) => r.root_task_id));
   },
   /** The frozen pipeline copy a chain root carries, if it started since copies exist. */
   getChainPipeline(rootId: string): FrozenPipelineCopy | undefined {
@@ -5906,6 +5947,19 @@ export const dbApi = {
       getTask: (taskId) => getTaskStmt.get(taskId) as TaskRow | undefined,
       getCopy: (rootId) => getChainPipelineStmt.get(rootId) as FrozenPipelineCopy | undefined,
     });
+  },
+  /**
+   * The definition the dependency gate judges a `code` dependency on
+   * (`merge-gate.ts`): its own row's built-in, as the gate always read it, or,
+   * for a row naming a user pipeline, its chain's frozen copy. A user
+   * pipeline's chain without a copy (deleted before its root started) runs as
+   * `full`, and is judged as `full`.
+   */
+  gateDefinitionOf(dep: { id: string; pipeline?: string | null }): PipelineDefinition {
+    if (dep.pipeline == null || isBuiltinPipelineId(dep.pipeline)) return builtinDefinitionFor(dep.pipeline);
+    const row = getTaskStmt.get(dep.id) as TaskRow | undefined;
+    const chain = row ? dbApi.chainDefinitionOf(row) : null;
+    return chain?.source === 'frozen' ? chain.definition : builtinDefinitionFor(dep.pipeline);
   },
   /** Rename every reference to an agent (the name is the identity key).
    *  Called by renameAgent (agent.ts) after moving the directory. Returns what
