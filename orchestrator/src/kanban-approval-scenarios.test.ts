@@ -199,7 +199,7 @@ function depGate(id: string) {
   );
 }
 
-function mkDependent(title: string, deps: string[], type: 'code' | 'chore' = 'code'): string {
+function mkDependent(title: string, deps: string[], type: 'code' | 'chore' | 'review' = 'code'): string {
   const id = randomUUID();
   dbApi.createTask(id, title, 'desk.coder', { type, project: PROJECT, deps, ownerUserId: owner.id });
   return id;
@@ -406,7 +406,7 @@ test('a terminal step waiting for a person holds the dependents and the doc unti
   await close(root.id, { comment: 'signature done' });
   const merge = only(childrenOf(root.id, 'merge'), 'merge');
   const tip = landOnMain(root.branch);
-  await close(merge.id, { comment: 'merged', merged_sha: tip });
+  await close(merge.id, { comment: 'merged', merged_sha: git(REPO, 'rev-parse', root.branch) });
   const row = dbApi.chainApprovalOfTask(merge.id)!;
   assert.equal(row.status, 'pending');
   assert.equal(childrenOf(merge.id, 'doc').length, 0, 'no doc while the merge waits for a person');
@@ -584,6 +584,44 @@ test('the round a rejection creates is let through; other dependents of the reje
   const held = depGate(chore);
   assert.equal(held.ok, false);
   assert.match(held.ok ? '' : held.waitingFor ?? '', /sent back by a person/);
+});
+
+test('a terminal approval holds every dependent outside the chain, before the exemptions and shortcuts; the chain\'s own steps run', async () => {
+  // Not asked yet: the root closed, its merge is still to come.
+  const root = mkCode('Add the ledger', APPROVED_MERGE);
+  commitWork(root.wt, 'ledger');
+  const review = mkDependent('Review the ledger on its own', [root.id], 'review');
+  const onRoot = mkDependent('Use the ledger', [root.id]);
+  await close(root.id, { comment: 'ledger done' });
+  const merge = only(childrenOf(root.id, 'merge'), 'merge');
+  assert.deepEqual(depGate(merge.id), { ok: true }, 'the chain\'s own merge runs to reach the approval');
+  assert.equal(depGate(review).ok, false, 'an independent review waits for the chain');
+  const tip = landOnMain(root.branch);
+  dbApi.setTaskMergedSha(root.id, tip);
+  assert.equal(depGate(onRoot).ok, false, 'marked merged before the person is asked is not approved');
+  db.prepare(`UPDATE tasks SET branch_name = NULL, worktree_path = NULL WHERE id = ?`).run(root.id);
+  assert.equal(depGate(onRoot).ok, false, 'no branch before the person is asked is not approved either');
+  assert.equal(depGate(review).ok, false);
+  dbApi.setTaskWorktree(root.id, root.wt, root.branch, 'main');
+
+  // Asked: the independent review still waits, until the person approves.
+  await close(merge.id, { comment: 'merged', merged_sha: git(REPO, 'rev-parse', root.branch) });
+  const row = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal(row.status, 'pending');
+  const held = depGate(review);
+  assert.equal(held.ok, false, 'an independent review of the root waits while the approval is pending');
+  assert.match(held.ok ? '' : held.waitingFor ?? '', /waits for a person's approval/);
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${row.id}/approve`, {})).status, 200);
+  assert.deepEqual(depGate(review), { ok: true });
+  assert.deepEqual(depGate(onRoot), { ok: true });
+
+  // A chain whose first review depends on the root: that review is a step of
+  // the chain and runs before the terminal approval is asked.
+  const other = mkCode('Add the ledger export', MERGE_TO_REVIEW);
+  commitWork(other.wt, 'ledger export');
+  await close(other.id, { comment: 'export done' });
+  const own = only(childrenOf(other.id, 'review'), 'review of the chain');
+  assert.deepEqual(depGate(own.id), { ok: true }, 'the chain\'s own review runs');
 });
 
 test('a decision committed before a daemon stop is carried out by the catch-up', async () => {

@@ -54,12 +54,13 @@ const SATISFIED: DepGate = { ok: true };
  *  fixtures without fabricating a complete SQLite row. `iteration` and
  *  `verification_root_id` are optional: a dep outside a verification chain
  *  (code task created by hand, chore…) does not carry them. */
-type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'base_branch' | 'landing' | 'parent_task_id'>>;
+type GatedTask = Pick<TaskRow, 'type' | 'deps'> &
+  Partial<Pick<TaskRow, 'base_branch' | 'landing' | 'parent_task_id' | 'verification_root_id'>>;
 type DepTask = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'> &
   Partial<
     Pick<
       TaskRow,
-      'iteration' | 'verification_root_id' | 'pipeline' | 'branch_name' | 'worktree_path' | 'deps' | 'updated_at'
+      'iteration' | 'verification_root_id' | 'parent_task_id' | 'pipeline' | 'branch_name' | 'worktree_path' | 'deps' | 'updated_at'
       | 'merged_commit_sha' | 'base_branch' | 'integration_mode'
     >
   >;
@@ -216,6 +217,31 @@ function latestMerge(chainTasks: DepTask[], reviews: DepTask[]): DepTask | undef
 }
 
 /**
+ * Is `task` a step of `dep`'s own chain (a review, a repair round, its merge
+ * or its doc) rather than a dependent of it? Tagged with the chain's root, or
+ * created by a step of it: its `parent_task_id` leads back to the root or to
+ * a task tagged with it. A task created by hand that merely depends on the
+ * root carries neither.
+ */
+function stepOfChain(task: GatedTask, dep: DepTask, listChain: ChainLookup): boolean {
+  const rootId = dep.verification_root_id ?? dep.id;
+  if (task.verification_root_id === rootId) return true;
+  if (!task.parent_task_id) return false;
+  const chain = new Map(listChain(rootId).map((t) => [t.id, t]));
+  const seen = new Set<string>();
+  let parent: string | null | undefined = task.parent_task_id;
+  while (parent && !seen.has(parent)) {
+    if (parent === rootId) return true;
+    seen.add(parent);
+    const step = chain.get(parent);
+    if (!step) return false;
+    if (step.verification_root_id === rootId) return true;
+    parent = step.parent_task_id;
+  }
+  return false;
+}
+
+/**
  * `code` dependency guard: a `code` task of the `full` pipeline goes DONE
  * BEFORE its review and its merge exist, so a dependent started on a
  * `main` without its dependency's work (ACP job, 29/09/2026; only
@@ -231,7 +257,8 @@ function latestMerge(chainTasks: DepTask[], reviews: DepTask[]): DepTask | undef
  *    their definition (the coder, or a group merge, integrates);
  *  - `review`, `merge` or `doc` dependent: it is the chain itself (the review
  *    depends on the code, the merge on the review, the doc on the merge) — waiting for it here
- *    would be a deadlock. Not the `merge` that ends a job on its branch
+ *    would be a deadlock. Not one outside the chain (`stepOfChain`) while a
+ *    terminal approval is not given: it waits like any dependent. Not the `merge` that ends a job on its branch
  *    (`landing = 'pr'` opens the pull request, `'local'` merges the branch into
  *    its target): it depends on the job's code tasks and lands what their
  *    chains merged, so it waits for those merges like any dependent;
@@ -248,32 +275,41 @@ function codeChainGate(
   terminalApproval: DepApproval['terminal'] = 'none',
 ): DepGate | null {
   if (dep.type !== 'code') return null;
-  if (task.type === 'review' || task.type === 'doc') return null;
-  if (task.type === 'merge' && !task.landing) return null;
+  // A terminal step that carries `approved_by_human` holds the chain's
+  // dependents until a person approves it, but not the chain's own steps:
+  // they must run to reach that approval, or to answer a rejection. For any
+  // other dependent the hold comes before the exceptions and the shortcuts
+  // below, which say a task belongs to the chain or that the work landed,
+  // never that a person approved it.
+  const approvalHolds = (terminalApproval === 'asked' || terminalApproval === 'not_asked')
+    && !stepOfChain(task, dep, listChain);
+  const held: DepGate = { ok: false, blockedReason: null, waitingFor: `the chain of ${dep.type} ${dep.id} waits for a person's approval` };
+  // Asked and not given: always a wait, the decision frees it.
+  if (approvalHolds && terminalApproval === 'asked') return held;
+  if (!approvalHolds) {
+    if (task.type === 'review' || task.type === 'doc') return null;
+    if (task.type === 'merge' && !task.landing) return null;
+  }
   // The dependency's OWN pipeline, not its chain root's frozen copy, for a
   // built-in: an iteration carries the root's value, and this gate has always
   // read it from the row it is handed. A dependency naming a user pipeline is
   // judged on its chain's frozen copy, never on the live row, which can be
   // edited or deleted while the chain runs (the caller's `definitionOf`).
-  // A terminal step that carries `approved_by_human` holds the chain's
-  // dependents until a person approves it: always a wait, the decision frees
-  // it. Asked and not given, it holds before any shortcut below (no branch, a
-  // sha marked merged): those say the work landed, not that it was approved.
-  const held: DepGate = { ok: false, blockedReason: null, waitingFor: `the chain of ${dep.type} ${dep.id} waits for a person's approval` };
-  if (terminalApproval === 'asked') return held;
   const definition = definitionOf(dep);
   // Reached, the terminal step frees the dependents only once approved.
-  const released = (): DepGate | null => terminalApproval === 'not_asked' ? held : null;
+  const released = (): DepGate | null => approvalHolds ? held : null;
   // The dependency is DONE: a pipeline whose terminal step is the code step
   // itself (code-self, code-group) has reached it.
   if (reachedTerminal(definition, (kind) => kind === 'code')) return released();
-  if (!dep.branch_name && !dep.worktree_path) return null;
+  // A person not asked yet: the chain below says whether it reached its
+  // terminal step. No branch, or a sha marked merged, would release first.
+  if (!approvalHolds && !dep.branch_name && !dep.worktree_path) return null;
   // Marked merged (TIM-0109): the branch landed outside the chain — a PR
   // merged on GitHub, a merge by hand — and no merge task will ever say so.
-  if (dep.merged_commit_sha) return null;
+  if (!approvalHolds && dep.merged_commit_sha) return null;
 
   const chainTasks = listChain(dep.verification_root_id ?? dep.id);
-  if (chainTasks.some((t) => t.type === 'code' && t.status === 'DONE' && t.merged_commit_sha)) return null;
+  if (!approvalHolds && chainTasks.some((t) => t.type === 'code' && t.status === 'DONE' && t.merged_commit_sha)) return null;
   const reviews = chainTasks.filter((t) => t.type === 'review');
   const codes = chainTasks.filter((t) => t.type === 'code');
   const lastIter = Math.max(0, ...[...reviews, ...codes].map((t) => t.iteration ?? 1));
