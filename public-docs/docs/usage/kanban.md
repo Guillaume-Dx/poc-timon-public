@@ -376,8 +376,8 @@ the **Built-in** pipelines, then **Mine**, and draws the selected one. Opened
 while the board shows one project, it names that project's agents:
 
 - the chain of one part as a stack, **× N parts, in parallel**; the steps a job
-  runs once (the grouped merge of `code-group`, the GitHub and plugin steps)
-  sit after it, marked **once per job**;
+  runs once (the built-in `code-group`'s grouped merge, the GitHub and plugin
+  steps) sit after it, marked **once per job**;
 - on each step card, its kind, who runs it (the role, and the project's agent
   that holds it), an instructions badge (**no instructions** or **own
   instructions**) and a **Leaves when** band with its proofs in plain words;
@@ -456,10 +456,11 @@ Each step has these fields:
 | `onFail` | `wait_checks` and `wait_remote_review` only: `ask` (the default) or `repair` (**On failure**, [GitHub steps](#github-steps)) |
 | `config` | A plugin step's settings, as its plugin declares them ([Plugin steps](#plugin-steps)) |
 
-A pipeline is a line: it starts with a `code` step, each step leads to the next
-one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
-is terminal. The kinds come in the order code, review, merge, doc (leave out
-the ones you do not want), then the steps run once per job; a doc step is
+A part's chain is a line: it starts with a `code` step, each step leads to the
+next one on `pass`, only `fail` goes back, each kind appears once among the
+part steps, and exactly one step is terminal. The part steps come in the order
+code, review, merge, doc (leave out the ones you do not want), then the steps
+run once per job, which follow their own rules below; a doc step is
 never terminal, since it documents the chain once it has ended; a review proves
 its verdict, a merge proves its commit, and only a review, or a step you
 approve, has a `fail` transition. A backend or a model the catalogue does not
@@ -472,18 +473,39 @@ refusal names the step and the field, for example `step "review"
 A step with `"scope": "job"` sits outside the parts' chains: it has no `on`
 transition, nothing leads to it, it is never `terminal`, and the steps run once
 per job come after every part step. Three sorts exist, each with its own
-`createdBy`:
+`createdBy`. A `daemon` step has a runner in Timon; a `pilot` step is a task
+the job's pilot creates from the plan's commands, so it happens only when the
+planner writes that command:
 
 | Step | `kind` | `createdBy` | `role` | What it may carry |
 | --- | --- | --- | --- | --- |
-| The grouped merge of `code-group` | `merge` | `pilot` | `merge` | Like any merge step: `output`, `proof`, `instructions`, models |
+| The grouped merge | `merge` | `pilot` | `merge` | Like any merge step: `output`, `proof`, `instructions`, models |
 | **Pull request** | `open_pr` | `pilot` | `merge` | `approved_by_human` in its `proof`, nothing else: no instructions, no model, no `output` |
 | **Wait for checks**, **Wait for review**, **Wait for merge** | `wait_checks`, `wait_remote_review`, `wait_remote_merge` | `daemon` | none | `onFail` on the first two; the proofs `checks_green` (on `wait_checks`) and `pr_merged` (on `wait_remote_merge`); no instructions, no model, no `output` |
 | A plugin's step | `<plugin-id>:<kind>` | `daemon` | none | `config`, an `output` and the plugin's own proofs; no instructions, no model, no `onFail` |
 
+Who runs each of them:
+
+- **The grouped merge** belongs to the built-in `code-group`: the planner writes
+  its `timon task create --type merge` command only when the job runs
+  `code-group` itself. A pipeline of your own runs as `full` does, each part
+  through its own chain, so a duplicate of `code-group` keeps the step in its
+  definition, but neither the planner nor Timon creates a grouped merge for it.
+  To integrate each part, give your pipeline a `merge` part step; for one merge
+  of the whole job, choose the built-in `code-group`.
+- **Pull request** is the job's last task, which the planner writes
+  (`--landing pr`) when the job lands through a pull request
+  ([GitHub steps](#github-steps)). A code task you create on its own with
+  `--pipeline` gets none.
+- **Wait for checks**, **Wait for review** and **Wait for merge** are run by the
+  daemon on the job's pull request, so they act only once **Pull request** has
+  opened it.
+- **A plugin's step** is run by the daemon once every part of the job is
+  complete ([Plugin steps](#plugin-steps)).
+
 The GitHub steps come in the order `open_pr`, `wait_checks`,
-`wait_remote_review`, `wait_remote_merge`, each once, and a pipeline that has
-them has no plugin step. A pipeline ending on a pull request whose checks it
+`wait_remote_review`, `wait_remote_merge`, each at most once, and a pipeline
+that has them has no plugin step. A pipeline ending on a pull request whose checks it
 waits for, then repairs on its own, reads:
 
 ```json
@@ -743,8 +765,10 @@ list is read or you pick another pipeline.
 The task then runs through your steps: Timon creates the next step when one
 ends, loops back on a `fail` up to the step's `maxIterations` (past it, the
 first task of the chain is blocked for you to decide), and releases the tasks
-that wait on it when the terminal step is done; once every part of the job has
-ended, it runs the steps the job runs once. What each kind always does stays true in any pipeline: a review only when
+that wait on it when the terminal step is done. The steps run once per job
+come after every part, each from whoever creates it ([Steps run once per
+job](#steps-run-once-per-job)): the planner's commands for the grouped merge
+and **Pull request**, Timon itself for the wait and plugin steps. What each kind always does stays true in any pipeline: a review only when
 the branch has changes, no review or merge outside Git, a doc only when the
 project has a librarian.
 
