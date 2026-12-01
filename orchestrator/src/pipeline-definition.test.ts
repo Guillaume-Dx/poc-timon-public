@@ -235,3 +235,21 @@ test('a built-in never carries an approval, nor does a job step', () => {
     for (const step of def.steps) assert.equal(step.proof.some((p) => p.id === 'approved_by_human'), false, `${def.id}.${step.id}`);
   }
 });
+
+test('changes a person requests go back to a code or review step only', () => {
+  for (const target of ['code', 'review']) {
+    const def = userCopy();
+    def.steps[2]!.proof = [...(def.steps[2]!.proof as unknown[]), { id: 'approved_by_human' }];
+    def.steps[2]!.on = { pass: 'doc', fail: target };
+    const parsed = pipelineDefinitionSchema.safeParse(def);
+    assert.ok(parsed.success, `${target}: ${parsed.error?.message}`);
+  }
+  const doc = userCopy();
+  doc.steps[3]!.proof = [{ id: 'approved_by_human' }];
+  doc.steps[3]!.on = { fail: 'merge' };
+  assert.match(refusal(doc), /steps\.3\.on\.fail: changes a person requests go back to a code or review step/);
+  // Without an approval, a fail to a merge stays what it was: declared.
+  const plain = userCopy();
+  plain.steps[3]!.on = { fail: 'merge' };
+  assert.ok(pipelineDefinitionSchema.safeParse(plain).success);
+});

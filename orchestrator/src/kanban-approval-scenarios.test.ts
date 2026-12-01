@@ -15,6 +15,7 @@
  *     shortcut, and so are a waiting step's direct dependents; the follow-up
  *     a rejection creates is let through;
  *   - a decision survives a daemon stopped before the chain it resumes;
+ *   - a merge sent back to its review step: a new review with the comment;
  *   - the routes' access matrix, and a second decision refused;
  *   - the board and the task detail carry the approval, the pilot's return
  *     says the chain waits for a person.
@@ -173,6 +174,21 @@ const peopleApi = `http://127.0.0.1:${(peopleServer.address() as AddressInfo).po
 const events: BusEvent[] = [];
 const onEvent = (ev: BusEvent): void => { if (ev.kind === 'approval_pending' || ev.kind === 'approval_resolved') events.push(ev); };
 bus.on('event', onEvent);
+
+// code → review → merge (terminal, a person approves it, sent back to the
+// review step, 2 rounds).
+const MERGE_TO_REVIEW = createKanbanPipeline({
+  id: 'merge-to-review',
+  name: 'Merge sent back to its review',
+  steps: [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } },
+    { id: 'review', kind: 'review', role: 'review', output: verdict, proof: verdictProof, on: { pass: 'merge', fail: 'code' } },
+    {
+      id: 'merge', kind: 'merge', role: 'merge', terminal: true, maxIterations: 2, output: merged,
+      proof: [...mergedProof, approval], on: { fail: 'review' },
+    },
+  ],
+}, null, noCatalogue).definition.id;
 
 /** The dispatcher's dependency gate, approvals included. */
 function depGate(id: string) {
@@ -522,4 +538,35 @@ test('a decision committed before a daemon stop is carried out by the catch-up',
   assert.equal(recordApprovalDecision(dbApi.getChainApproval(approvalId)!, 'changes_requested', owner.id, 'no'), false);
   await reconcileUnchainedTasks();
   assert.equal(childrenOf(review.id, 'merge').length, 1);
+});
+
+test('a merge sent back to its review step: a new review with the comment, then the cap', async () => {
+  const root = mkCode('Add the badge', MERGE_TO_REVIEW);
+  commitWork(root.wt, 'badge');
+  await close(root.id, { comment: 'badge done' });
+  const review = only(childrenOf(root.id, 'review'), 'review');
+  await close(review.id, { comment: 'clean', output: { decision: 'approve' } });
+  const merge = only(childrenOf(review.id, 'merge'), 'merge');
+  await close(merge.id, { comment: 'merged', merged_sha: landOnMain(root.branch) });
+  const first = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal(first.iteration, 1);
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${first.id}/request-changes`, { comment: 'Check the contrast again.' })).status, 200);
+  const again = dbApi.listTasksByVerificationRoot(root.id).filter((t) => t.type === 'review' && t.parent_task_id === merge.id);
+  const round = only(again, 'review round 2');
+  assert.equal(round.iteration, 2);
+  assert.deepEqual(JSON.parse(round.deps), [root.id, merge.id]);
+  assert.match(round.description ?? '', /## Changes requested by a person \(iter 1 → 2\)/);
+  assert.match(round.description ?? '', /Check the contrast again\./);
+  assert.deepEqual(depGate(round.id), { ok: true }, 'the review round runs');
+  assert.equal(dbApi.getTask(root.id)?.status, 'DONE', 'the chain is not waiting on the pilot');
+
+  await close(round.id, { comment: 'contrast fine', output: { decision: 'approve' } });
+  const merge2 = only(childrenOf(round.id, 'merge'), 'merge of round 2');
+  // The branch is in main already: its head proves it.
+  await close(merge2.id, { comment: 'merged again', merged_sha: git(REPO, 'rev-parse', root.branch) });
+  const second = dbApi.chainApprovalOfTask(merge2.id)!;
+  assert.equal(second.iteration, 2, 'the round of the review it stands on');
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${second.id}/request-changes`, { comment: 'Still too pale.' })).status, 200);
+  assert.equal(dbApi.listTasksByVerificationRoot(root.id).filter((t) => t.type === 'review').length, 2, 'no third review');
+  assert.equal(dbApi.getTask(root.id)?.status, 'BLOCKED');
 });

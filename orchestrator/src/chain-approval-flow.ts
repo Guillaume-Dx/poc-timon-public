@@ -27,7 +27,7 @@ import { createNotification } from './notifications.js';
 import { notifyUser } from './notify.js';
 import { nextStep } from './pipeline-evaluator.js';
 import { approvalGateOf, type ApprovalGate } from './chain-approval.js';
-import { findIterationChild, spawnRepairIteration } from './verification-loop.js';
+import { findIterationChild, spawnRepairIteration, spawnReviewRound } from './verification-loop.js';
 import { recipientForTask } from './wake.js';
 
 export type ApprovalDecision = 'approved' | 'changes_requested';
@@ -51,12 +51,15 @@ export function holdChainForApproval(task: TaskRow): boolean {
 /**
  * The round of the chain a step closed in. A code step and a review carry it
  * (`setTaskVerificationMeta`); a merge or a doc does not, so theirs is the
- * latest code iteration of the chain, the work they stand on.
+ * latest round of the chain, the work they stand on: its latest code
+ * iteration, or a later review a person's decision sent the work back to.
  */
 function chainIterationOf(task: TaskRow, rootId: string): number {
   if (task.type === 'code' || task.type === 'review') return task.iteration;
-  const codes = dbApi.listTasksByVerificationRoot(rootId).filter((t) => t.type === 'code').map((t) => t.iteration);
-  return Math.max(1, task.iteration, ...codes);
+  const rounds = dbApi.listTasksByVerificationRoot(rootId)
+    .filter((t) => t.type === 'code' || t.type === 'review')
+    .map((t) => t.iteration);
+  return Math.max(1, task.iteration, ...rounds);
 }
 
 function requestApproval(task: TaskRow, gate: ApprovalGate): void {
@@ -98,11 +101,14 @@ function commentBlock(step: string, comment: string | null): string {
 }
 
 /**
- * The step was sent back: its `fail` transition. Only a transition to a code
- * step can run (the repair iteration, as after a review); past the loop's
- * bound the root is blocked, as the review loop does; a step with no `fail`
- * transition, or one leading elsewhere, waits and its pilot is told.
- * Idempotent: the iteration it created is found again on a replay.
+ * The step was sent back: its `fail` transition, with the person's comment
+ * in the next round's brief. To the code step, the repair iteration (as after
+ * a review); to the review step, a new review of the latest code (a merge or
+ * a doc sent back to be reviewed again). Past the loop's bound the root is
+ * blocked, as the review loop does; a step with no `fail` transition waits
+ * and its pilot is told, as does one whose target the schema no longer
+ * accepts (a frozen copy from before it refused). Idempotent: the round it
+ * created is found again on a replay.
  */
 function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: ChainApprovalRow): void {
   // The step as of the chain's round, so the loop counts rounds of the work
@@ -114,13 +120,18 @@ function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: Chai
     console.warn(`[approval] ${task.id} sent back, but its chain root ${gate.rootId} no longer exists`);
     return;
   }
+  const feedback = {
+    heading: `## Changes requested by a person (iter ${step.iteration} → ${step.iteration + 1})`,
+    body: commentBlock(gate.step.id, approval.comment),
+  };
   if (next.kind === 'spawned' && next.step.kind === 'code') {
     if (findIterationChild(step, root.id)) return;
-    spawnRepairIteration(step, root, dbApi.chainDefinitionOf(task), {
-      heading: `## Changes requested by a person (iter ${step.iteration} → ${step.iteration + 1})`,
-      body: commentBlock(gate.step.id, approval.comment),
-    });
+    spawnRepairIteration(step, root, dbApi.chainDefinitionOf(task), feedback);
     return;
+  }
+  if (next.kind === 'spawned' && next.step.kind === 'review') {
+    if (dbApi.listTasksByVerificationRoot(root.id).some((t) => t.type === 'review' && t.parent_task_id === task.id)) return;
+    if (spawnReviewRound(task, root, dbApi.chainDefinitionOf(task), next.iteration, feedback)) return;
   }
   if (next.kind === 'waiting' && next.reason === 'max_iterations') {
     if (root.status === 'BLOCKED') return;

@@ -700,6 +700,70 @@ export function spawnRepairIteration(
 }
 
 /**
+ * A new review of a chain's latest code iteration, at `iteration`, created
+ * after `sentBack` (a later step a person sent back to the review step, such
+ * as a merge whose `fail` transition leads there): it depends on that code
+ * iteration and on the step sent back, carries `feedback` under the root's
+ * brief, and closes on its step's own contract (`stepClosingRules`). Null
+ * when the chain has no code task to review or no reviewer can be resolved.
+ * The caller has checked the loop's bound and that this round does not exist.
+ */
+export function spawnReviewRound(
+  sentBack: TaskRow,
+  root: TaskRow,
+  chain: ChainDefinition,
+  iteration: number,
+  feedback: { heading: string; body: string },
+): string | null {
+  const code = dbApi.listTasksByVerificationRoot(root.id)
+    .concat(root)
+    .filter((t) => t.type === 'code' && t.status === 'DONE')
+    .sort((a, b) => b.iteration - a.iteration)[0];
+  if (!code) return null;
+  const definition = definitionOf(chain, root.pipeline);
+  const reviewer = roleAgentForProject(projectOfTask(code), cwdOfTask(code), stepRoleOf(definition, 'review'), root);
+  if (!reviewer) {
+    console.warn(`[verification] ${sentBack.type} ${sentBack.id} sent back: no reviewer resolved — no review round`);
+    return null;
+  }
+  const reviewId = randomUUID();
+  const description = [
+    `Review of code task [${code.id}] again (iteration ${iteration}): a later step of the chain was sent back to this review.`,
+    ``,
+    `Branch: \`${code.branch_name ?? root.branch_name ?? '?'}\` (base \`${code.base_branch ?? root.base_branch ?? '?'}\`)`,
+    `Worktree: \`${code.worktree_path ?? root.worktree_path ?? '?'}\``,
+    ``,
+    `## Original mission (root ${root.id})`,
+    root.description ?? root.title,
+    ``,
+    `---`,
+    feedback.heading,
+    feedback.body,
+  ].join('\n');
+  dbApi.createTask(reviewId, `review iter:${iteration} — ${root.title}`, reviewer, {
+    description,
+    priority: Math.max(root.priority, 4),
+    deps: [code.id, sentBack.id],
+    type: 'review',
+    project: root.project,
+    baseBranch: code.base_branch ?? root.base_branch,
+    integrationMode: code.integration_mode ?? root.integration_mode ?? null,
+    baseRef: code.base_ref ?? root.base_ref ?? null,
+    seriesId: root.series_id,
+    planGroup: root.plan_group,
+    groupId: root.group_id,
+    creatorMissionId: root.creator_mission_id,
+    // The step sent back: the dependency gate lets this round through it.
+    parentTaskId: sentBack.id,
+  });
+  dbApi.setTaskVerificationMeta(reviewId, iteration, root.id);
+  console.log(`[verification] ${sentBack.type} ${sentBack.id} sent back → review ${reviewId} (iter ${iteration})`);
+  const created = dbApi.getTask(reviewId);
+  if (created) warnSandboxCascadeAhead(created);
+  return reviewId;
+}
+
+/**
  * Catch-up window. An indispensable bound: before this net existed, branches
  * were merged by hand with no `merge` task tied to their review. With no age
  * limit, reconcile would take them for broken chains and spawn merges on

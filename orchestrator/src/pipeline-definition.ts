@@ -185,6 +185,14 @@ export const pipelineDefinitionSchema = z.strictObject({
         else if (step.scope !== 'part') ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'only a part step can wait for an approval' });
         else if (step.proof.findIndex((other) => other.id === 'approved_by_human') !== p) {
           ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a step waits for one approval at most' });
+        } else {
+          // Changes requested take the step's `fail` transition: a new code
+          // round, or a new review of the code. Nothing else can answer a
+          // person's comment (a merge or a doc again would redo the same).
+          const target = step.on.fail === undefined ? undefined : def.steps[indexOf.get(step.on.fail) ?? -1];
+          if (target && target.kind !== 'code' && target.kind !== 'review') {
+            ctx.addIssue({ code: 'custom', path: at('on', 'fail'), message: 'changes a person requests go back to a code or review step' });
+          }
         }
         return;
       }
