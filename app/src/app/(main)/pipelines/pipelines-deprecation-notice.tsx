@@ -17,7 +17,7 @@ export function PipelinesDeprecationNotice() {
       className="mx-3 mt-3 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-[hsl(var(--warning)/0.1)] px-3 py-2 text-[12px] text-foreground"
     >
       <span>{t('pipelinesPage.deprecatedNotice')}</span>
-      <Link href={KANBAN_PIPELINES_HREF} className="font-medium text-primary underline-offset-2 hover:underline">
+      <Link href={KANBAN_PIPELINES_HREF} className="font-medium text-foreground underline decoration-1 underline-offset-2 hover:decoration-2">
         {t('pipelinesPage.deprecatedLink')}
       </Link>
     </div>
