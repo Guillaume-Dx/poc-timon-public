@@ -14,6 +14,7 @@
  *   - a terminal step's dependents are held until the approval, before any
  *     shortcut, and so are a waiting step's direct dependents; the follow-up
  *     a rejection creates is let through;
+ *   - a decision survives a daemon stopped before the chain it resumes;
  *   - the routes' access matrix, and a second decision refused;
  *   - the board and the task detail carry the approval, the pilot's return
  *     says the chain waits for a person.
@@ -35,13 +36,14 @@ import { join } from 'node:path';
 import express from 'express';
 import { CHAIN_DONE, CHAIN_NEVER, db, dbApi, type TaskRow } from './db.js';
 import { writeRoles } from './projects.js';
-import { runTaskChain, startTaskChain } from './task-chain.js';
+import { reconcileUnchainedTasks, runTaskChain, startTaskChain } from './task-chain.js';
 import { reconcileMissingUserSteps } from './verification-loop.js';
 import { decodeDaemonMessage } from './daemon-message.js';
 import { bus, type BusEvent } from './bus.js';
 import { createKanbanPipeline } from './kanban-pipelines.js';
 import { evaluateDeps } from './merge-gate.js';
 import { depApprovalOf } from './chain-approval.js';
+import { recordApprovalDecision } from './chain-approval-flow.js';
 import { formatInboxDigest, isUrgentReturn } from './wake-digest.js';
 import { stepClosingRules } from './dispatcher.js';
 import { userPipelineStepOf } from './user-pipeline-step.js';
@@ -506,4 +508,18 @@ test('the round a rejection creates is let through; other dependents of the reje
   const held = depGate(chore);
   assert.equal(held.ok, false);
   assert.match(held.ok ? '' : held.waitingFor ?? '', /sent back by a person/);
+});
+
+test('a decision committed before a daemon stop is carried out by the catch-up', async () => {
+  const { review, approvalId } = await reviewAwaitingApproval('Add the snooze');
+  // The decision lands, then the daemon stops before the chain it re-arms.
+  assert.equal(recordApprovalDecision(dbApi.getChainApproval(approvalId)!, 'approved', owner.id, null), true);
+  assert.notEqual(dbApi.getTask(review.id)?.chain_ran, CHAIN_DONE, 'the decision re-armed the chain with it');
+  assert.equal(childrenOf(review.id, 'merge').length, 0);
+  await reconcileUnchainedTasks();
+  only(childrenOf(review.id, 'merge'), 'merge after the catch-up');
+  // Final: a second decision is refused, and the chain does not run twice.
+  assert.equal(recordApprovalDecision(dbApi.getChainApproval(approvalId)!, 'changes_requested', owner.id, 'no'), false);
+  await reconcileUnchainedTasks();
+  assert.equal(childrenOf(review.id, 'merge').length, 1);
 });

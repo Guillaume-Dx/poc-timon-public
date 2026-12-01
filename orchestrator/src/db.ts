@@ -6013,16 +6013,21 @@ export const dbApi = {
         WHERE a.status != 'pending' AND t.status = 'DONE' AND t.chain_ran NOT IN (2, 3)`,
     ).all() as ChainApprovalRow[];
   },
-  /** Records a person's decision; false when the approval is no longer
+  /** Records a person's decision and re-arms the chain of its task, in one
+   *  transaction: a daemon stopped right after finds both or neither, so the
+   *  decision is never final with no chain left to carry it out (the
+   *  reconcile replays a re-armed one). False when the approval is no longer
    *  pending (resolved already, or gone): only the first decision counts. */
   resolveChainApproval(id: string, status: 'approved' | 'changes_requested', userId: string, comment: string | null): boolean {
-    return db.prepare(
-      `UPDATE chain_approvals SET status = ?, resolved_by = ?, resolved_at = ?, comment = ? WHERE id = ? AND status = 'pending'`,
-    ).run(status, userId, Date.now(), comment, id).changes === 1;
-  },
-  /** The chain of a task may run again: a resolved approval resumes it. */
-  rearmTaskChain(taskId: string): void {
-    resetChainStmt.run(taskId);
+    return db.transaction((): boolean => {
+      const row = db.prepare(`SELECT task_id FROM chain_approvals WHERE id = ? AND status = 'pending'`).get(id) as { task_id: string } | undefined;
+      if (!row) return false;
+      db.prepare(
+        `UPDATE chain_approvals SET status = ?, resolved_by = ?, resolved_at = ?, comment = ? WHERE id = ? AND status = 'pending'`,
+      ).run(status, userId, Date.now(), comment, id);
+      resetChainStmt.run(row.task_id);
+      return true;
+    }).immediate();
   },
   /** The chain roots whose frozen copy is a user pipeline, not a built-in. */
   listUserChainRoots(): Set<string> {

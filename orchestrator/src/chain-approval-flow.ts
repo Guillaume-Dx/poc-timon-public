@@ -152,9 +152,11 @@ function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: Chai
 }
 
 /**
- * Records a person's decision on a pending approval. False when it is no
- * longer pending (decided already): only the first decision counts. The
- * caller then runs the step's chain again (`runTaskChain`), which reads it.
+ * Records a person's decision on a pending approval, and re-arms the step's
+ * chain in the same transaction. False when it is no longer pending (decided
+ * already): only the first decision counts. The caller then runs the step's
+ * chain again (`runTaskChain`), which reads it; a daemon stopped before that
+ * finds the chain re-armed, and the reconcile sweep runs it.
  */
 export function recordApprovalDecision(
   approval: ChainApprovalRow,
@@ -169,6 +171,5 @@ export function recordApprovalDecision(
     kind: 'approval_resolved', approvalId: approval.id, taskId: approval.task_id, rootId: approval.root_task_id,
     stepId: approval.step_id, missionId: task?.mission_id ?? null, status: decision,
   });
-  dbApi.rearmTaskChain(approval.task_id);
   return true;
 }
