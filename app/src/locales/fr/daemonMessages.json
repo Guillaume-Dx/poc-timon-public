@@ -374,6 +374,11 @@
       "title": "Une étape attend votre validation",
       "body": "{title} : l'étape {step} est terminée et attend votre décision. Validez-la ou demandez des changements depuis la tâche sur le tableau."
     },
+    "publication_approval_requested": {
+      "title": "Une pull request attend votre validation",
+      "body": "{title} : rien de {branch} n'est poussé tant que vous n'avez pas validé sa pull request. Validez-la ou demandez des changements depuis la tâche sur le tableau."
+    },
+    "publication_changes_requested": "Une personne a demandé des changements avant la publication de la pull request de {branch} : rien n'a été poussé. Faites les changements dont le job a besoin, puis relancez cette tâche : elle redemande la validation.",
     "approval_cap_reached": "Étape {step} : plafond de {max} itérations atteint, et une personne a de nouveau demandé des changements. Une intervention humaine est nécessaire.",
     "approval_changes_waiting": {
       "title": "Changements demandés, la chaîne attend : {title}",

@@ -249,6 +249,7 @@ test('a step a person approves offers only code and review steps to send changes
 
 test('the GitHub steps: offered in order, placed at their rank, removed with open_pr, and the remote-write question', async () => {
   const model = await import('./pipeline-edit-model');
+  const schema = await daemonSchema();
   const line = model.newPipelineDraft('Mine').steps;
   assert.deepEqual(model.insertableGithubKinds(line), ['open_pr']);
   const withPr = model.insertGithubStep(line, 'open_pr').steps;
@@ -262,6 +263,12 @@ test('the GitHub steps: offered in order, placed at their rank, removed with ope
   assert.deepEqual(both[2]!.proof, [{ id: 'checks_green' }]);
   assert.deepEqual(model.removeStep(both, pr.id).map((s) => s.kind), ['code'], 'the waits go with the pull request');
   assert.deepEqual(model.removeStep(both, both[2]!.id).map((s) => s.kind), ['code', 'open_pr', 'wait_remote_merge']);
+
+  const approved = model.setPublicationApproval(pr, true);
+  assert.deepEqual(approved.proof, [{ id: 'approved_by_human' }]);
+  assert.deepEqual(model.setPublicationApproval(model.setPublicationApproval(approved, true), true).proof, [{ id: 'approved_by_human' }], 'once');
+  assert.deepEqual(model.setPublicationApproval(approved, false).proof, []);
+  accepted(schema, model.updateStep(both, pr.id, () => approved));
 
   assert.equal(model.setOnFail(both[2]!, 'repair').onFail, 'repair');
   assert.equal('onFail' in model.setOnFail({ ...both[2]!, onFail: 'repair' }, 'ask'), false, 'ask is the default: stored as absent');

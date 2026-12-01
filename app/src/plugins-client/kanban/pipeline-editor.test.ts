@@ -1644,6 +1644,15 @@ test('the "+" after the stack adds the GitHub steps still missing; saving one as
     await type(m, inspector().querySelector('[data-onfail]'), 'repair');
     await m.until(() => inspector().querySelector('[data-proof="checks_green"]')?.getAttribute('data-otherwise') === 'repair', 'repair');
     assert.ok(!document.querySelector('[data-remote-writes]'), 'shown on the pull request step only');
+    assert.ok(!inspector().querySelector('[data-edit-publication-approval]'), 'a wait step never waits for a person');
+
+    // The pull request may wait for a person before anything is pushed.
+    await m.click(card('open-pr'));
+    const pr = () => document.querySelector('[data-pipeline-inspector="open-pr"]')!;
+    assert.ok(!pr().querySelector('[data-proof="approved_by_human"]'));
+    await m.click(pr().querySelector('[data-edit-publication-approval] input'));
+    await m.until(() => !!pr().querySelector('[data-proof="approved_by_human"]'), 'the approval line');
+    assert.match(pr().querySelector('[data-proof="approved_by_human"]')?.textContent ?? '', /approved by you before anything is pushed.*nothing is pushed/);
 
     await m.click(document.querySelector('[data-pipeline-save]'));
     await m.until(() => asked.length === 1, 'the question');
@@ -1657,6 +1666,7 @@ test('the "+" after the stack adds the GitHub steps still missing; saving one as
     assert.deepEqual(body.steps.slice(3).map((s) => [s.kind, s.scope, s.createdBy, s.role ?? null, s.onFail ?? null]), [
       ['open_pr', 'job', 'pilot', 'merge', null], ['wait_checks', 'job', 'daemon', null, 'repair'], ['wait_remote_merge', 'job', 'daemon', null, null],
     ]);
+    assert.deepEqual(body.steps[3]!.proof, [{ id: 'approved_by_human' }]);
     await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'saved');
   } finally {
     answerConfirmsForTests(null);

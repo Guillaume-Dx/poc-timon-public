@@ -269,6 +269,12 @@
       "repair": "Otherwise: the daemon asks for a repair on its own, at most {max} per job; past that, the job is yours to take over",
       "wait_remote_merge": "Closed without a merge: nothing lands, and the pilot decides what comes next"
     },
+    "publication": {
+      "toggle": "Approved by you before pushing",
+      "hint": "The pull request task waits on the board until you approve it: nothing of the job is pushed or opened before.",
+      "leaves": "approved by you before anything is pushed",
+      "otherwise": "If changes are requested: the pull request task is blocked with your comment, and nothing is pushed"
+    },
     "onFail": {
       "label": "On failure",
       "ask": "Ask a person",

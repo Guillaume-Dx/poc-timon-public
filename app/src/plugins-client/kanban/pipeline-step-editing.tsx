@@ -22,7 +22,7 @@ import type { PipelineEditorValue } from './pipeline-editor-context';
 import {
   APPROVAL_PROOF, canAddApproval, ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableGithubKinds, insertableKinds, insertGithubStep, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS,
   MAX_OUTPUT_FIELDS, MAX_PROOFS, newProof, parseEnumValues, PROOF_FIELD_TYPE, proofFields, removeOutputField, removeProof,
-  rolesFor, setOnFail, setOutputField, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
+  rolesFor, setOnFail, setOutputField, setPublicationApproval, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
   type PipelineIssue, type ProofId,
 } from './pipeline-edit-model';
 import { hasApproval } from './pipeline-editor-model';
@@ -601,6 +601,26 @@ export function AddGithubStepButton({
         </div>
       </AnchoredPopover>
     </>
+  );
+}
+
+/** The pull request step's approval: a person approves before anything of
+ *  the job is pushed. */
+export function PublicationApprovalField({
+  editor, pipeline, step,
+}: { editor: PipelineEditorValue; pipeline: KanbanPipelineView; step: PipelineStepView }): ReactElement {
+  const patch = useStepPatch(editor, pipeline);
+  const issues = stepIssues(editor.issues, pipeline.steps, step.id, ['proof']);
+  return (
+    <div data-edit-publication-approval className="flex flex-col gap-1">
+      <label className="flex items-center gap-2 text-[12px]">
+        <input type="checkbox" checked={hasApproval(step)}
+          onChange={(e) => patch(step.id, (s) => setPublicationApproval(s, e.target.checked))} />
+        {t('kanbanPipelines.publication.toggle')}
+      </label>
+      <p className="m-0 text-[11.5px] text-muted-foreground">{t('kanbanPipelines.publication.hint')}</p>
+      <IssueLines issues={issues} />
+    </div>
   );
 }
 

@@ -121,3 +121,16 @@ test('a request for changes says what to change; a decision taken elsewhere firs
     await m.unmount();
   }
 });
+
+test('a pull request waiting to be published says nothing is pushed before the decision, with no step output', async () => {
+  const m = await mount();
+  try {
+    await m.render({ ...APPROVAL, step_id: 'pr', kind: 'publish' });
+    const text = m.q('[data-task-approval]')?.textContent ?? '';
+    assert.match(text, /Nothing of this job is pushed to GitHub until you approve its pull request/);
+    assert.equal(m.q('[data-approval-output]'), null);
+    assert.ok(m.q('[data-approval-approve]'));
+  } finally {
+    await m.unmount();
+  }
+});

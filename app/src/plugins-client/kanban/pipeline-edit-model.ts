@@ -423,6 +423,16 @@ export function setOnFail(step: PipelineStepView, mode: 'ask' | 'repair'): Pipel
   return mode === 'repair' ? { ...rest, onFail: 'repair' } : rest;
 }
 
+/**
+ * Turns on or off a person's approval before the job's pull request is
+ * published (`approved_by_human` on `open_pr`): nothing of the job is pushed
+ * before they approve. The only approval a job step may carry.
+ */
+export function setPublicationApproval(step: PipelineStepView, on: boolean): PipelineStepView {
+  const others = step.proof.filter((p) => p.id !== APPROVAL_PROOF);
+  return { ...step, proof: on ? [{ id: APPROVAL_PROOF }, ...others] : others };
+}
+
 /** Does the pipeline push and open pull requests on the forge? */
 export function writesOnForge(pipeline: Pick<KanbanPipelineView, 'steps'>): boolean {
   return pipeline.steps.some((s) => s.kind === 'open_pr');

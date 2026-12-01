@@ -15,7 +15,8 @@ import {
   canRemoveStep, needsRemoteWriteConfirmation, NEW_PIPELINE_ID, pipelineIssues, removeStep, stepIssues, writesOnForge,
 } from './pipeline-edit-model';
 import {
-  AddGithubStepButton, AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, OnFailField, ProofRow, TransitionFields,
+  AddGithubStepButton, AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, OnFailField, ProofRow, PublicationApprovalField,
+  TransitionFields,
 } from './pipeline-step-editing';
 import {
   canvasArrows, canvasLayout, chainSummary, approvalOtherwise, failGoesBack, hasOwnInstructions, leavesWhen, orderPipelines, passTarget, proofOtherwise,
@@ -445,8 +446,10 @@ function remoteWritesText(writes: NonNullable<KanbanPipelineView['remoteWrites']
     : t('kanbanPipelines.remoteWrites.by', { name: writes.name, date });
 }
 
-/** What happens when a GitHub step's exit is not met. */
-function githubOtherwise(step: PipelineStepView): string {
+/** What happens when a GitHub step's exit is not met; `approval`: the line
+ *  of a person's approval before the pull request is published. */
+function githubOtherwise(step: PipelineStepView, approval = false): string {
+  if (approval) return t('kanbanPipelines.publication.otherwise');
   if (step.kind === 'wait_checks' || step.kind === 'wait_remote_review') {
     return step.onFail === 'repair'
       ? t('kanbanPipelines.githubOtherwise.repair', { max: REPAIR_CAP })
@@ -487,13 +490,17 @@ function GithubStepSections({ pipeline, editor, step }: {
         </Section>
       )}
       <Section title={t('kanbanPipelines.leavesWhen')}>
-        {leavesWhen(step).map(({ key, vars }) => (
-          <div key={key} data-proof={key.split('.').pop()} data-otherwise={onFail ? step.onFail ?? 'ask' : undefined}
-            className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
-            <span className="font-medium">{t(key, vars)}</span>
-            <span className="text-[11.5px] text-muted-foreground">{githubOtherwise(step)}</span>
-          </div>
-        ))}
+        {leavesWhen(step).map(({ key, vars }) => {
+          const approval = key === 'kanbanPipelines.proof.approved_by_human';
+          return (
+            <div key={key} data-proof={key.split('.').pop()} data-otherwise={onFail ? step.onFail ?? 'ask' : undefined}
+              className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+              <span className="font-medium">{approval ? t('kanbanPipelines.publication.leaves') : t(key, vars)}</span>
+              <span className="text-[11.5px] text-muted-foreground">{githubOtherwise(step, approval)}</span>
+            </div>
+          );
+        })}
+        {step.kind === 'open_pr' && editing && <PublicationApprovalField editor={editor} pipeline={pipeline} step={step} />}
         {onFail && (editing
           ? <OnFailField editor={editor} pipeline={pipeline} step={step} />
           : <Row aside={t(`kanbanPipelines.onFail.${step.onFail ?? 'ask'}`)}>{t('kanbanPipelines.onFail.label')}</Row>)}
