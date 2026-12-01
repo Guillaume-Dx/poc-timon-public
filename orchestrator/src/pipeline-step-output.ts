@@ -78,7 +78,7 @@ function isEmpty(value: unknown): boolean {
  * expected, never what was sent: a credential pasted into the wrong field
  * must not travel back in an error.
  */
-function typeDefect(field: OutputField, value: unknown): string | null {
+export function typeDefect(field: OutputField, value: unknown): string | null {
   switch (field.type) {
     case 'text':
     case 'markdown':

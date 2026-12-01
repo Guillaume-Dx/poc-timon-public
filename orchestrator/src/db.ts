@@ -4,6 +4,7 @@ import { builtinDefinitionFor, definitionFor, isBuiltinPipelineId, isSelfMergePi
 import type { PipelineDefinition } from './pipeline-definition.js';
 import { partStepOf } from './pipeline-evaluator.js';
 import { chainDefinitionOf, freezePipelineCopy, readPipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
+import { withPluginRecord } from './kanban-step-registry.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
 import { permissionsFromSource } from './users/permission-source.js';
 import { emitAccountChange } from './users/account-changes.js';
@@ -6015,7 +6016,9 @@ export const dbApi = {
       const now = Date.now();
       const started = markTaskStartedStmt.run(now, id).changes === 1;
       if (started && prev?.type === 'code' && !prev.verification_root_id) {
-        const copy = freezePipelineCopy(rootDefinition ?? definitionFor(prev.pipeline));
+        // The copy records which plugin, at which version, provides each
+        // plugin kind or proof it names (`kanban-step-registry.ts`).
+        const copy = freezePipelineCopy(withPluginRecord(rootDefinition ?? definitionFor(prev.pipeline)));
         insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, now);
       }
       return started;
