@@ -546,6 +546,30 @@ test('the end-of-batch recap waits for a step a person has not settled, whicheve
   assert.equal(dbApi.isGroupNotified(gid), true, 'the recap leaves once approved');
 });
 
+test('a rejection that blocks the root at its cap sends the end-of-batch recap', async () => {
+  const gid = randomUUID();
+  const root = mkCode('Add the reminders', REVIEWED);
+  db.prepare(`UPDATE tasks SET group_id = ? WHERE id = ?`).run(gid, root.id);
+  commitWork(root.wt, 'reminders');
+  await close(root.id, { comment: 'reminders done' });
+  const review = only(childrenOf(root.id, 'review'), 'review');
+  await close(review.id, { comment: 'clean', output: { decision: 'approve' } });
+  const first = dbApi.chainApprovalOfTask(review.id)!;
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${first.id}/request-changes`, { comment: 'Snooze them too.' })).status, 200);
+  const iteration = only(childrenOf(review.id, 'code'), 'iteration 2');
+  commitWork(root.wt, 'reminders 2');
+  await close(iteration.id, { comment: 'snooze added' });
+  const second = only(childrenOf(iteration.id, 'review'), 'review 2');
+  await close(second.id, { comment: 'clean', output: { decision: 'approve' } });
+  assert.equal(dbApi.isGroupNotified(gid), false, 'no recap while the second round waits for a person');
+
+  const again = dbApi.chainApprovalOfTask(second.id)!;
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${again.id}/request-changes`, { comment: 'Still not.' })).status, 200);
+  assert.equal(dbApi.getTask(root.id)?.status, 'BLOCKED');
+  assert.equal(dbApi.groupHasActiveTasks(gid), false, 'nothing of the batch runs any more');
+  assert.equal(dbApi.isGroupNotified(gid), true, 'the batch\'s recap leaves with the blocked root');
+});
+
 test('a waiting step holds its direct dependents and the shortcuts of its root, whatever their type', async () => {
   const { review, approvalId } = await reviewAwaitingApproval('Add the drafts folder');
   const chore = mkDependent('Announce the drafts folder', [review.id], 'chore');

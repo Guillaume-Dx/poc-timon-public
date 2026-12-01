@@ -158,7 +158,12 @@ export async function runTaskChain(taskId: string): Promise<void> {
     // A step that waits for a person's approval stops its chain here: nothing
     // follows it (no next step, no doc, no end-of-batch recap) until that
     // person decides, which re-arms this chain (`chain-approval-flow.ts`).
-    if (holdChainForApproval(task)) {
+    const hold = holdChainForApproval(task);
+    if (hold !== 'go') {
+      // A rejection that blocked the root at its cap ends the chain: no later
+      // closing will evaluate the batch, so this run does, or its recap never
+      // leaves. A step still held keeps the batch waiting.
+      if (hold === 'root_blocked') evaluateGroupCompleteForTask(taskId, { chainRan: true });
       dbApi.setTaskChainState(taskId, CHAIN_DONE);
       return;
     }

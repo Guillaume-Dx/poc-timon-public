@@ -33,19 +33,24 @@ import { recipientForTask } from './wake.js';
 export type ApprovalDecision = 'approved' | 'changes_requested';
 
 /**
- * Called by the chain run of a closed task, before anything follows it: true
- * when the chain stops at this step for a person (asked now, still pending,
- * or sent back by them), false when it goes on as it would without an
- * approval (no gate, or approved).
+ * What a person's approval does to the chain run of a closed task:
+ *  - `go`: it goes on as it would without one (no gate, or approved);
+ *  - `held`: it stops at this step (asked now, still pending, or sent back
+ *    to a next round or to a pilot who decides what follows);
+ *  - `root_blocked`: it stops, and the rejection blocked the chain's root at
+ *    its iteration cap: nothing of this chain will run again on its own.
  */
-export function holdChainForApproval(task: TaskRow): boolean {
+export type ApprovalHold = 'go' | 'held' | 'root_blocked';
+
+/** Called by the chain run of a closed task, before anything follows it. */
+export function holdChainForApproval(task: TaskRow): ApprovalHold {
   const gate = approvalGateOf(task);
-  if (!gate) return false;
+  if (!gate) return 'go';
   const approval = gate.approval;
-  if (approval?.status === 'approved') return false;
+  if (approval?.status === 'approved') return 'go';
   if (!approval) requestApproval(task, gate);
-  else if (approval.status === 'changes_requested') applyChangesRequested(task, gate, approval);
-  return true;
+  else if (approval.status === 'changes_requested' && applyChangesRequested(task, gate, approval)) return 'root_blocked';
+  return 'held';
 }
 
 /**
@@ -108,9 +113,10 @@ function commentBlock(step: string, comment: string | null): string {
  * blocked, as the review loop does; a step with no `fail` transition waits
  * and its pilot is told, as does one whose target the schema no longer
  * accepts (a frozen copy from before it refused). Idempotent: the round it
- * created is found again on a replay.
+ * created is found again on a replay. True when the root is blocked at the
+ * cap, on this run or an earlier one.
  */
-function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: ChainApprovalRow): void {
+function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: ChainApprovalRow): boolean {
   // The step as of the round the person judged, recorded when they were
   // asked: the loop counts rounds of the work whatever kind of step sent it
   // back, and a replay reads the same round even once the repair this very
@@ -120,7 +126,7 @@ function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: Chai
   const root = dbApi.getTask(gate.rootId);
   if (!root) {
     console.warn(`[approval] ${task.id} sent back, but its chain root ${gate.rootId} no longer exists`);
-    return;
+    return false;
   }
   const feedback = {
     heading: `## Changes requested by a person (iter ${step.iteration} → ${step.iteration + 1})`,
@@ -129,27 +135,27 @@ function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: Chai
   if (next.kind === 'spawned' && next.step.kind === 'code') {
     // The repair this rejection created, found by the step it answers.
     const sentBack = dbApi.listTasksByVerificationRoot(root.id).some((t) => t.type === 'code' && t.parent_task_id === task.id);
-    if (sentBack || findIterationChild(step, root.id)) return;
+    if (sentBack || findIterationChild(step, root.id)) return false;
     spawnRepairIteration(step, root, dbApi.chainDefinitionOf(task), feedback);
-    return;
+    return false;
   }
   if (next.kind === 'spawned' && next.step.kind === 'review') {
-    if (dbApi.listTasksByVerificationRoot(root.id).some((t) => t.type === 'review' && t.parent_task_id === task.id)) return;
-    if (spawnReviewRound(task, root, dbApi.chainDefinitionOf(task), next.iteration, feedback)) return;
+    if (dbApi.listTasksByVerificationRoot(root.id).some((t) => t.type === 'review' && t.parent_task_id === task.id)) return false;
+    if (spawnReviewRound(task, root, dbApi.chainDefinitionOf(task), next.iteration, feedback)) return false;
   }
   if (next.kind === 'waiting' && next.reason === 'max_iterations') {
-    if (root.status === 'BLOCKED') return;
+    if (root.status === 'BLOCKED') return true;
     const max = next.step.maxIterations;
     dbApi.updateTaskStatus(root.id, 'BLOCKED', {
       blockedReason: `Step ${gate.step.id}: cap of ${max} iterations reached, and a person asked for changes again. Human intervention required.`,
       blockedReasonCode: daemonMessage('approval_cap_reached', { max, step: gate.step.id }),
     });
     console.warn(`[approval] root ${root.id} → BLOCKED (cap ${max} reached on step ${gate.step.id})`);
-    return;
+    return true;
   }
   // A step with no `fail` transition, or one leading to a step this decision
   // cannot create: the chain waits, and the pilot hears it from here.
-  if (dbApi.hasFollowUpTask(task.id)) return;
+  if (dbApi.hasFollowUpTask(task.id)) return false;
   const pilot = recipientForTask(task);
   notifyUser(
     `Changes requested, the chain waits: ${root.title}`,
@@ -164,6 +170,7 @@ function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: Chai
       message: daemonMessage('approval_changes_waiting', { title: root.title, step: gate.step.id, taskId: task.id }),
     },
   );
+  return false;
 }
 
 /**
