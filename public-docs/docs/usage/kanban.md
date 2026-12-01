@@ -67,8 +67,9 @@ tab tells what it already holds:
 - **Execution**: the agent, chosen from cards with its picture and role; the
   model, with its logo (**Project role** shows the model the task inherits);
   the backend that goes with it; the permission mode; the fallback if the quota
-  runs out, or **Never switch on its own**; and for a `code` task, the pipeline
-  (set at creation only).
+  runs out, or **Never switch on its own**; and for a `code` task, the
+  [pipeline](#choose-the-pipeline), a built-in or one of yours (set at creation
+  only).
 - **Dependencies**: the tasks that must be done before this one starts, with a
   filter and their status.
 - **Capabilities**: extra skills, MCP servers and tools for this task only.
@@ -88,15 +89,18 @@ Creating, changing, deleting a task, and promoting a TO DO idea into one, need
 the right to change Kanban tasks: an account that may only read the Kanban sees
 the board but cannot change it. The same right covers closing another task,
 marking a task merged, creating, detaching or deleting its worktree, and
-creating, changing, deleting or running a pipeline. An agent can always close
-the task it is running, done or blocked, with its merge commit.
+creating, changing, deleting or running a legacy pipeline template (the
+**Pipelines (legacy)** page). An agent can always close the task it is running,
+done or blocked, with its merge commit. Kanban pipelines, which replace those
+templates, have a right of their own ([Who can see and change a
+pipeline](#who-can-see-and-change-a-pipeline)).
 
-With several accounts, a pipeline belongs to the account that created it:
-others do not see it. Its runs, and the tasks they open, belong to the account
-that started them. The built-in `feature-flow` pipeline is shared: every
-account can run it, only a superadmin can change or delete it. An agent running
-a pipeline must be allowed to delegate to the agent of every step, as for a
-task it creates.
+With several accounts, a legacy pipeline template belongs to the account that
+created it: others do not see it. Its runs, and the tasks they open, belong to
+the account that started them. The built-in `feature-flow` template is shared:
+every account can run it, only a superadmin can change or delete it. An agent
+running a template must be allowed to delegate to the agent of every step, as
+for a task it creates.
 
 ## Attach files to a task
 
@@ -297,37 +301,118 @@ chains landed (for example 1/7). A blocked sibling task keeps the idea open; a
 
 ## Choose the pipeline
 
-| Pipeline | How integration works |
-| --- | --- |
-| `full` | Code proceeds through automatic review and merge stages |
-| `code-self` | The coding agent integrates its own branch and supplies the merge SHA |
-| `code-group` | Coding tasks form a group integrated by a designated final merge task |
+A `code` task follows a pipeline: the steps that come after it on their own.
+Timon ships three, and you can write your own ([Custom
+pipelines](#custom-pipelines)).
+
+| Pipeline | In the editor | How integration works |
+| --- | --- | --- |
+| `full` | Code, review, merge, doc | Code proceeds through automatic review and merge stages |
+| `code-self` | Code and self-merge | The coding agent integrates its own branch and supplies the merge SHA |
+| `code-group` | Code in parts, one grouped merge | Coding tasks form a group integrated by a designated final merge task |
 
 ![Full pipeline: code, then review when the code has a diff, then merge on a pass verdict, then doc when an agent holds the librarian role. Changes requested return to another code round, three rounds at most, then the task is blocked. code-self and code-group have no automatic review.](/img/diagrams/kanban-pipeline.svg)
 
 The stages are described step by step in [How Timon works](how-timon-works.md#the-kanban-pipeline).
 
-### Custom pipelines
+A project can also land its jobs through a pull request instead of a local merge: see [Land a job through a pull request](pull-requests.md).
 
-A pipeline is the line of steps that follows a task on its own: the code, then
-its review, its merge, its doc. Besides the three built-ins above, you can
+Git coding tasks use dedicated worktrees. This isolates tracked files, not an external database or a running service. A completed code task can still require downstream integration in a full pipeline.
+
+A `code` or `merge` task of a Git project never runs in the project's own folder, the checkout you and every agent share. When its base branch does not exist, or its worktree cannot be created, the task is blocked with the reason: create the branch or change the task's base, then move the task back to Pending. When a task is merged, its base branch moves by reference only: your checkout, its files and its current position stay as they are, unless you stand on that base branch yourself.
+
+Creating a worktree checks out every tracked file, which takes a while on a large repository or on a disk slowed down by an antivirus. Timon waits for as long as git reports its progress (`Updating files: 55% (4760/8608)`). When git reports nothing for 2 minutes, Timon stops it with every process it started, removes the half-made worktree, keeps its branch, and blocks the task with git's last line. Raise **Worktree creation without progress** in **Settings → Missions → Cleanup** (`TIMON_WORKTREE_ADD_STALL_MS`, in milliseconds) for a repository that slow, then move the task back to Pending. A task never starts in a worktree whose checkout is unfinished: while git still writes it, the task is blocked and says so.
+
+Once a task's whole chain is done (its review passed and its merge recorded), its worktree folder and its branches (`timon/task/<id>`, `timon/merge/<id>`) are removed by the automatic cleanup, as soon as no mission of the chain is still running, or after **Grace before cleanup** in **Settings → Missions → Cleanup** (`TIMON_WORKTREE_GC_GRACE_MIN`, 30 minutes) otherwise. In a job that lands through a pull request this happens once the work is in the job's integration branch, without waiting for the pull request: the integration branch holds the work. Nothing is removed while a task of the chain is not done, while the worktree holds a change never committed, or while its commits are in neither the merge, the base branch nor the remote's target branch.
+
+A worktree starts with the tracked files only. Timon links the installed `node_modules` of the main checkout into it, and you can ask for more: list folders in a `.worktreelinks` file at the root of the repository, one path per line (`#` starts a comment), and every task worktree links them from the main checkout. Use it for a folder git ignores and the agents need, such as a notes repository cloned inside your project:
+
+```text
+# .worktreelinks
+docs
+```
+
+Timon links a listed folder only when it exists in the main checkout, when the worktree has nothing at that path, and when git ignores it **as a file**: a link is a file to git, so write `/docs` in `.gitignore`, not `/docs/`, or the link would show as a new file and could be committed. A path can sit inside an untracked folder, such as `.claude/skills` for an agent's project skills: Timon creates the missing parent folders when git ignores them and they stay inside the worktree. A folder that does not pass is skipped, with a warning in the daemon log. Removing the worktree removes these links first, the `node_modules` ones included, never the folders they point to. When a link cannot be removed (on Windows, an antivirus or a process still exiting can hold it for a moment), the worktree is kept as it is and the removal fails with the link's path; the automatic cleanup tries again on its next pass. What an agent writes there lands in the main checkout at once, so two tasks writing the same file at the same time can overwrite each other: keep such writes short, and commit them right away.
+
+The board works without Git installed, but the `code`, `review` and `merge` tasks of a project that is a Git repository need it: on a machine without Git they are refused when created, and an existing one is blocked with the reason "git not found on this host". A project folder that is not a Git repository keeps its code and review tasks. Install Git, then restart Timon. `timon doctor` lists what the missing Git switches off or reduces.
+
+Every task agent receives the `timon-task` skill, and the `timon-worktree` skill when its task runs in a worktree: they tell it how to close its task, write a review verdict and integrate a branch. Both ship with Timon and appear on the Skills page; Timon never overwrites a copy you edited.
+
+Inspect a task with `timon task get TASK_ID` and its Git context with `timon worktree info TASK_ID`. Record a precise completion comment; for longer text use `--comment-file`.
+
+```bash
+timon task done TASK_ID --comment-file result.md --merged-sha FULL_MERGE_SHA
+```
+
+Only close work after it is actually complete. A `code-self` task requires the full 40-character merge SHA. Use `timon task block TASK_ID --reason "…"` when a real blocker remains.
+
+Timon checks a `merge` task before closing it as done: the branch it integrates must be in its base branch, and the merge SHA must be in the base, contain that branch and not be recorded already on another task. Otherwise the closing is refused with what to do. When the branch was already in the base before the merge task started, close it with the full SHA of the branch head.
+
+Add `--summary "…"` (or the `summary` field of `kanban_mark_as_done`): one or two plain sentences saying what changed, for the person reading the chat. The comment stays the full report for the orchestrator.
+
+## Custom pipelines
+
+A Kanban pipeline is the line of steps that follows a task on its own: the
+code, then its review, its merge, its doc. Besides the three built-ins, you can
 write your own, for example a code step, a review allowed two rounds instead of
-three, and a merge, with no doc step. These are not the workflow templates of
-`timon pipeline`: a Kanban pipeline is what runs after a task, step by step.
-
-Kanban pipelines replace those legacy templates: the **Pipelines (legacy)** page
-(`/pipelines`), `timon pipeline` and the `pipeline_*` agent tools still work, and
-say they are deprecated. New work belongs in Kanban pipelines.
+three, and a merge, with no doc step. A step of your own can carry
+instructions for its agent and its own models, check what its agent hands over
+before letting the chain go on, wait for your approval, and open the job's pull
+request on GitHub.
 
 The built-ins are listed and readable, but read-only: to start from one,
 duplicate it, then change the copy.
 
-**Kanban → Pipelines** (`/kanban/pipelines`) draws each pipeline: the chain of
-one part as a stack (the steps a job runs once, such as the grouped merge of
-`code-group`, outside it), who runs each step, its instructions, what it hands
-over and what it must prove to leave, and the arrows between steps (a dashed
-red one for a review's loop back, with its maximum). Selecting a step shows it
-in full in the inspector.
+Kanban pipelines replace the legacy pipeline templates: the **Pipelines
+(legacy)** page (`/pipelines`), `timon pipeline`, the `pipeline_*` agent tools
+and the plugins' `ctx.pipelines` still work, and say they are deprecated. They
+were templates you ran to create a set of tasks; a Kanban pipeline is what
+runs after a task, step by step. New work belongs in Kanban pipelines.
+
+### The pipeline editor
+
+**Pipelines**, next to **New task** on the board (`/kanban/pipelines`), lists
+the **Built-in** pipelines, then **Mine**, and draws the selected one. Opened
+while the board shows one project, it names that project's agents:
+
+- the chain of one part as a stack, **× N parts, in parallel**; the steps a job
+  runs once (the grouped merge of `code-group`, the GitHub and plugin steps)
+  sit after it, marked **once per job**;
+- on each step card, its kind, who runs it (the role, and the project's agent
+  that holds it), an instructions badge (**no instructions** or **own
+  instructions**) and a **Leaves when** band with its proofs in plain words;
+  what a kind always does (a review only when the branch has changes, a merge
+  only in a Git project, a doc only when an agent holds the librarian role)
+  shows as grey lines;
+- the arrows between steps: a pass leads to the next step, a dashed red arrow
+  goes back for a new round, with its maximum (**max 3**).
+
+Selecting a step opens it in the inspector, from top to bottom: its **Built-in
+behaviour** (part of the kind, not editable); the **Agent** (role, **Model,
+backend**, **Fallback**, **Instructions for this step**, then the
+**Generated context**, **Workspace rules** and **Closing rules** Timon adds
+itself, shown locked); what it **Hands over**; when it **Leaves when**; and
+where it goes **Then**.
+
+A built-in opens read-only, with **Duplicate to edit**. In a pipeline of your
+own you can rename it, insert a step with the **+** on an arrow (**Insert a
+step**), add a step run once per job with the **+** after the stack, remove a
+step, and change a step's role, models (from the live catalogue), instructions,
+contract fields, proofs (clicking one opens what it checks, its settings and
+what happens otherwise), its way back and its **Max rounds**. **New** starts a
+pipeline from scratch, **Delete** removes one after a confirmation.
+
+**Save** sends the whole pipeline. A problem the daemon finds shows on the
+faulty step and field (**Not saved: 1 problem, shown on its step.**). When
+someone saved the same pipeline meanwhile, your change is not written over
+theirs: **Reload** shows the current version and drops yours. Your unsaved
+changes stay while you move around the page; closing or reloading it, or
+leaving it through one of its own links, asks first.
+
+Without the right to manage Kanban pipelines, the page is read-only and says
+so.
+
+### From the CLI and agent tools
 
 ```bash
 timon task pipeline list                         # the built-ins first, then yours
@@ -345,108 +430,40 @@ saved a newer one meanwhile, your change is refused instead of overwriting
 theirs. Agents and MCP clients have the same operations as tools:
 `kanban_pipeline_list`, `kanban_pipeline_get`, `kanban_pipeline_create`,
 `kanban_pipeline_update`, `kanban_pipeline_duplicate` and
-`kanban_pipeline_delete`.
+`kanban_pipeline_delete` ([Tools Timon gives agents](agent-tools.md#pipelines-and-routines));
+an agent only reads them (see [Who can see and change a
+pipeline](#who-can-see-and-change-a-pipeline)). The commands are listed in the
+[CLI reference](cli-reference.md).
+
+### Steps, contracts and proofs
 
 Each step has these fields:
 
 | Field | What it says |
 | --- | --- |
 | `id` | The step's name in the pipeline, in lowercase letters, digits, `-` or `_` |
-| `kind` | `code`, `review`, `merge` or `doc` |
-| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `chore`; see `timon project roles`): that role's agent, settings and planner models run it, and its `kind` still decides what the step does. A `doc` step has the `doc` role and runs on the agent that holds the librarian role; no other step can have it |
+| `kind` | `code`, `review`, `merge` or `doc` for a part; `open_pr`, `wait_checks`, `wait_remote_review`, `wait_remote_merge` ([GitHub steps](#github-steps)) or a plugin's kind ([Plugin steps](#plugin-steps)) once per job |
+| `role` | The project role whose agent runs the step (`code`, `review`, `merge`, `research`, `chore`; see `timon project roles`): that role's agent, settings and planner models run it, and its `kind` still decides what the step does. A `doc` step has the `doc` role and runs on the agent that holds the librarian role; no other step can have it. The wait steps and plugin steps, which the daemon runs, have none |
 | `on` | Where the chain goes next: `pass` (and `timeout`) to the next step, `fail` back to an earlier one |
-| `maxIterations` | How many times a `fail` may send the chain back, from 1 to 10 (3 by default) |
+| `maxIterations` | How many times a `fail` may send the chain back, from 1 to 10 (3 by default): **Max rounds** in the editor |
 | `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |
 | `instructions` | Text for the agent that runs the step |
-| `output`, `proof` | The fields the step's agent reports, and the ones that decide a pass (a review's verdict, a merge's commit); `approved_by_human` makes the step wait for your approval (see below) |
-| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task, over the agent's own; the series plan's choice still wins (see below) |
+| `output` | The contract: the fields the step's agent hands over (**Hands over**), each typed and required or not |
+| `proof` | What lets the step leave (**Leaves when**): a review's verdict (`review_verdict`), a merge's commit (`merged_sha`), your approval (`approved_by_human`) |
+| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The models of the step's task ([Instructions and models of a step](#instructions-and-models-of-a-step)) |
 
 A pipeline is a line: it starts with a `code` step, each step leads to the next
 one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
 is terminal. The kinds come in the order code, review, merge, doc (leave out
-the ones you do not want); a doc step is never terminal, since it documents the
-chain once it has ended; a review proves its verdict (a `review_verdict`
-proof), a merge proves its commit (a `merged_sha` proof), and only a review,
-or a step you approve, has a `fail` transition. A backend or a model the catalogue does not know
-(`timon backends`) is refused when you save. When something is wrong, the
+the ones you do not want), then the steps run once per job; a doc step is
+never terminal, since it documents the chain once it has ended; a review proves
+its verdict, a merge proves its commit, and only a review, or a step you
+approve, has a `fail` transition. A backend or a model the catalogue does not
+know (`timon backends`) is refused when you save. When something is wrong, the
 refusal names the step and the field, for example `step "review"
 (steps.1.maxIterations)`.
 
-Changing a pipeline increments its version. A chain already started keeps the
-version it started with until its end, and deleting a pipeline does not stop
-the chains that use it.
-
-#### Run a task through your pipeline
-
-Name the pipeline when you create the `code` task:
-
-```bash
-timon task create --type code --agent shop.coder --pipeline careful \
-  --title "Add the cart" --description "..."
-```
-
-`kanban_add` takes the same `pipeline`, and so does the promotion of an idea.
-In the board's **New task** form, a code task offers your pipelines after the
-three built-ins, `full` by default. A pipeline you cannot see is refused like
-one that does not exist.
-
-#### Pick a pipeline in the Kanban planner
-
-On the planner's card, **On the Kanban** lists the built-ins, then your own
-pipelines, each with its chain (`Code → Review ≤2`) and a **View cycle** link
-that opens it in the editor. The pipeline you pick applies to every part; a
-group of parts can follow another one from its fold-out (any but `code-group`,
-whose single merge gathers the whole job, and none when the whole job runs
-`code-group`). Each part's `timon task create` then carries its pipeline.
-
-The model rows follow the pipeline: one row per project role its steps run
-on, the role each step names (a pipeline with a code and a review step shows
-the orchestrator, the coder and the reviewer; a review step run by the merger
-role shows under **Merger**), per group when a group follows its own. Several
-steps may share a role: they share its row, a model you pick there applies to
-each of them, and so does a fallback. A step that sets its own model shows it
-in its row, marked "from the pipeline": leave it as it is and the step's model
-runs, or pick another model to override it for this series. When the steps of
-a row set different models, the row lists each step's. A step that turns its
-fallback off reads "no fallback (set by the pipeline)", and one that names
-only a fallback backend reads that backend with its default model. Only models
-are set on the card: instructions, what a step hands over and what it proves
-live in the pipeline.
-
-A group that follows another pipeline than the job's may run a step on another
-role (its review on the merger, say). Its rows show the fallback each of its
-roles inherits, and the plan sets that fallback for the group so the step runs
-on what the row shows. One case cannot be set that way: the row shows no
-fallback chosen while the job's pipeline gives that kind of step another
-role's fallback. The fold-out then says so under the rows; pick a fallback for
-that role in the group to settle it.
-
-When you asked the agent for a given pipeline, it can propose it: the card then
-opens on it (and on a group's, when it proposed one per group), and you can
-still pick another. A proposed pipeline your account cannot use is ignored.
-
-A pipeline picked in an earlier draft of the card, proposed by the agent or
-kept in a preset, and deleted since, is replaced by `full`, and the card says
-so. This holds for a group's pipeline too: the group follows `full`, not the
-series pipeline.
-
-If the card cannot read your list of pipelines, it says so and offers a retry.
-A pipeline of your own stays selected meanwhile, and Launch waits until the
-list is read or you pick another pipeline.
-
-The task then runs through your steps: Timon creates the next step when one
-ends, loops back on a review's `fail` up to the step's `maxIterations` (past
-it, the first task of the chain is blocked for you to decide), and releases the
-tasks that wait on it when the terminal step is done. What each kind always
-does stays true in any pipeline: a review only when the branch has changes,
-no review or merge outside Git, a doc only when the project has a librarian.
-
-Each agent step's task carries, in this order, the task's brief, then the
-`output` the previous step handed over (shown as data, never as
-instructions), then the step's `instructions`, then what the step hands over
-and how to close it, then the rules of its worktree.
-
-The agent of a step closes it with its `output`: `kanban_mark_as_done` with an
+The agent of a step closes it with its output: `kanban_mark_as_done` with an
 `output` object, or `timon task done <id> --comment-file report.md
 --output-file output.json`. Each field is checked against the step's contract:
 a required field missing, a value of the wrong type or a field the step does
@@ -467,9 +484,40 @@ Some closings have no agent behind them:
   not checked, and a review needs a `verdict: pass` or `verdict:
   changes_requested` line in its comment, as in a built-in pipeline.
 
-#### Wait for your approval
+### Instructions and models of a step
 
-Any step of your own pipeline can leave only once you approve it: in the
+Each agent step's task carries, in this order, the task's brief, then the
+output the previous step handed over (shown as data, never as instructions),
+then the step's **Instructions for this step**, then what the step hands over
+and how to close it, then the rules of its worktree. Without instructions, the
+agent works from its own instructions, the generated context and the closing
+rules.
+
+A step's `backend` and `model` pre-fill the models of its task. From weakest to
+strongest: the agent's own setting (the default, with the project's role) < the
+pipeline step's models < the planner's choice at launch (per role, then per
+group) < the task's own backend and model. The pipeline pre-fills, and you can
+still override at launch ([Which agent and model run a
+task](#which-agent-and-model-run-a-task)). A step's model only goes with its own
+backend: a task sent to another backend runs on that backend's model.
+
+When a backend runs out of quota, the fallback is read in this order: the
+task's own fallback (`--fallback-backend`), then the planner's fallback for its
+group, then for the series and its role, then the step's `fallbackBackend`,
+then the automatic choices and Timon's global setting. A `none` stops there: a
+step's `none` (**never switches** in the editor) only applies when the task and
+the planner chose nothing.
+
+A backend a step names (`backend` or `fallbackBackend`) is judged like a task's
+own: an account without the privileged-config permission may only name a
+backend that asks you before each tool use, or a remote one. That is checked
+when the pipeline is saved, when a task or a planner answer chooses it, and
+when its first task starts, for the account that owns that task; a refusal
+there blocks the task with the step and the field named.
+
+### Wait for your approval
+
+Any part step of your own pipeline can leave only once you approve it: in the
 editor, **Leaves when → Add a proof: Approved by you**, or `{"id":
 "approved_by_human"}` in the step's `proof`. It names no field, a step has one
 at most, and the built-ins never carry it.
@@ -483,7 +531,7 @@ it is, stay on hold, and a restart of Timon keeps the request. Nothing
 expires.
 
 You get a notification, and the task's card reads **Waiting for your
-approval**. Open the task to see what the step handed over, then:
+approval**. Open the task to see **What the step handed over**, then:
 
 - **Approve**: the chain goes on with the step's next step, or ends there and
   releases its dependents when the step is terminal;
@@ -504,7 +552,7 @@ signed-in session of the app. Others read whose approval the task waits for.
 An agent never can: no tool, command or agent token reaches these decisions,
 and the pilot is only told that the chain waits for you.
 
-#### GitHub steps
+### GitHub steps
 
 A pipeline can also say how its job reaches GitHub, with steps run once per
 job, after every part, in this order. Each one is optional, but a wait step
@@ -521,7 +569,7 @@ needs **Pull request** before it:
 - **Wait for merge** (`wait_remote_merge`): leaves once the pull request is
   merged.
 
-In the editor, the **+** below the parts offers the GitHub steps the pipeline
+In the editor, the **+** after the parts offers the GitHub steps the pipeline
 still lacks; removing **Pull request** removes the wait steps with it. The
 daemon runs the wait steps itself, so they have no agent, no model, no
 instructions and hand nothing over; a definition that gives them one is
@@ -563,9 +611,9 @@ series on another branch changes nothing for it.
 A pipeline that pushes and opens pull requests is a decision you take: the
 first time you save one (a new one, a duplicate, or one that gains **Pull
 request**), the editor asks you to allow it, and Timon records who allowed it
-and when, shown on the pipeline. That record is written by Timon from your
-signed-in session (or the operator's CLI), never from what is sent: a
-duplicate keeps the steps and records whoever duplicates it.
+and when, shown on the pipeline (**Writes on GitHub**). That record is written
+by Timon from your signed-in session (or the operator's CLI), never from what
+is sent: a duplicate keeps the steps and records whoever duplicates it.
 
 When a check fails or a reviewer asks for changes, **On failure** decides
 what **Wait for checks** and **Wait for review** do:
@@ -583,47 +631,103 @@ Without it, the job ends once its last step is met (the pull request open, its
 checks green or its review approved): a task that depends on it starts then.
 The job's TO DO ideas and its doc tasks still wait for the merge.
 
-#### Plugin steps
+### Plugin steps
 
 A plugin can add steps of its own (a report, a merge request on another
 forge…). Its steps are listed under **From plugins** in the **+** after the
 part stack, with the settings the plugin declares in the inspector. Timon runs
 them once every part of the job is complete, one after the other; the tasks
 that depend on the job wait until they all passed, and a step that fails tells
-the job's pilot and you. When the plugin is disabled or removed, a job that
-reaches its step waits, and runs it once the plugin is back: it never runs a
-built-in step instead. A step that writes on a remote system asks you to allow
-it, as **Pull request** does. Writing such a plugin: [Kanban
+the job's pilot and you. A step that writes on a remote system asks you to
+allow it, as **Pull request** does. Writing such a plugin: [Kanban
 pipelines](../plugins/kanban-pipelines.md).
 
-The `backend` and `model` of a step pre-fill the models of its task. From
-weakest to strongest: the agent's own setting (the default, with the
-project's role) < the pipeline step's models (pre-filled by the pipeline) <
-the series plan override (chosen at launch in the Kanban planner, per role
-then per group), which keeps winning as it always has: the pipeline
-pre-fills, and you can still override at launch. A task's own backend and
-model win over all of them. A step's model only goes with its
-own backend: a task sent to another backend runs on that backend's model.
+### Choose a pipeline for a task
 
-When a backend runs out of quota, the fallback is read in this order: the
-task's own fallback (`--fallback-backend`), then the planner's fallback for
-its group, then for the series and its role, then the step's
-`fallbackBackend`, then the automatic choices and Timon's global setting. A
-`none` stops there: a step's `none` only applies when the task and the
-planner chose nothing.
+Name the pipeline when you create the `code` task:
 
-A backend a step names (`backend` or `fallbackBackend`) is judged like a
-task's own: an account without the privileged-config permission may only name
-a backend that asks you before each tool use, or a remote one. That is checked
-when the pipeline is saved, when a task or a planner answer chooses it, and
-when its first task starts, for the account that owns that task (the pipeline
-may have changed since); a refusal there blocks the task with the step and the
-field named. The first task reads the pipeline once, as its owner sees it, and
-the whole chain then follows that copy.
+```bash
+timon task create --type code --agent shop.coder --pipeline careful \
+  --title "Add the cart" --description "..."
+```
+
+`kanban_add` takes the same `pipeline`, and so does the promotion of an idea.
+In the board's **New task** form, a code task offers your pipelines after the
+three built-ins, `full` by default; once the task exists, its pipeline is
+fixed. A pipeline you cannot see is refused like one that does not exist.
+
+In the Kanban planner, **On the Kanban** lists the built-ins, then your own
+pipelines, each with its chain (`Code → Review ≤2`) and a **View cycle** link
+that opens it in the editor. The pipeline you pick applies to every part; a
+group of parts can follow another one from its fold-out (any but `code-group`,
+whose single merge gathers the whole job, and none when the whole job runs
+`code-group`). Each part's `timon task create` then carries its pipeline, and
+**What will happen** says which parts follow which chain.
+
+The model rows follow the pipeline: one row per project role its steps run
+on, the role each step names (a pipeline with a code and a review step shows
+the orchestrator, the coder and the reviewer; a review step run by the merger
+role shows under **Merger**), per group when a group follows its own. Several
+steps may share a role: they share its row, a model you pick there applies to
+each of them, and so does a fallback. A step that sets its own model shows it
+in its row, marked "from the pipeline": leave it as it is and the step's model
+runs, or pick another model to override it for this series. When the steps of
+a row set different models, the row lists each step's. A step that turns its
+fallback off reads "no fallback (set by the pipeline)", and one that names
+only a fallback backend reads that backend with its default model. Only models
+are set on the card: instructions, contract and proofs live in the pipeline.
+
+A group that follows another pipeline than the job's may run a step on another
+role (its review on the merger, say). Its rows show the fallback each of its
+roles inherits, and the plan sets that fallback for the group so the step runs
+on what the row shows. One case cannot be set that way: the row shows no
+fallback chosen while the job's pipeline gives that kind of step another
+role's fallback. The fold-out then says so under the rows; pick a fallback for
+that role in the group to settle it.
+
+When you asked the agent for a given pipeline, it can propose it: the card then
+opens on it (and on a group's, when it proposed one per group), and you can
+still pick another. A proposed pipeline your account cannot use is ignored. A
+[preset](#reuse-a-set-of-models-presets) keeps its pipeline too.
+
+If the card cannot read your list of pipelines, it says so and offers a retry.
+A pipeline of your own stays selected meanwhile, and **Launch** waits until the
+list is read or you pick another pipeline.
+
+### How a chain runs
+
+The task then runs through your steps: Timon creates the next step when one
+ends, loops back on a `fail` up to the step's `maxIterations` (past it, the
+first task of the chain is blocked for you to decide), and releases the tasks
+that wait on it when the terminal step is done; once every part of the job has
+ended, it runs the steps the job runs once. What each kind always does stays true in any pipeline: a review only when
+the branch has changes, no review or merge outside Git, a doc only when the
+project has a librarian.
 
 If a step goes missing (Timon stopped between two steps), Timon recreates it
 within six hours, as it does for the built-ins; never past a loop's last round,
-and never when the chain's first task is blocked.
+never while the chain waits for your approval, and never when the chain's
+first task is blocked.
+
+### When a pipeline changes or goes away
+
+The first task of a chain reads its pipeline once, as its owner sees it, and
+the whole chain then follows that copy until its end:
+
+- **Changed**: saving a pipeline increments its version. A chain already
+  started keeps the version it started with; the next tasks follow the new
+  one.
+- **Deleted**: the chains that use it keep running on their copy. New tasks
+  can no longer name it. A pipeline picked in an earlier draft of the planner
+  card, proposed by the agent or kept in a preset, and deleted since, is
+  replaced by `full`, and the card says so; a group's pipeline too: the group
+  follows `full`, not the series pipeline.
+- **Its plugin is gone**: when the plugin that provides one of its steps is
+  disabled or removed, a job that reaches that step waits, and its pilot and
+  owner are told; it runs the step once the plugin is back, never a built-in
+  step instead. Saving such a pipeline needs the plugin back.
+
+### Who can see and change a pipeline
 
 A pipeline belongs to the account that created it. An account that reads every
 user's Kanban tasks sees every pipeline, but only its owner or a superadmin
@@ -633,42 +737,8 @@ pipelines** (`kanban-pipelines:manage`), which a superadmin holds and which you
 can give through a role. Your own `timon` CLI on the machine that runs Timon
 holds it, so `timon task pipeline create` works for you as it is. An agent
 never writes a pipeline: inside a mission, every write is refused, whatever the
-account that started it holds.
-
-A project can also land its jobs through a pull request instead of a local merge: see [Land a job through a pull request](pull-requests.md).
-
-Git coding tasks use dedicated worktrees. This isolates tracked files, not an external database or a running service. A completed code task can still require downstream integration in a full pipeline.
-
-A `code` or `merge` task of a Git project never runs in the project's own folder, the checkout you and every agent share. When its base branch does not exist, or its worktree cannot be created, the task is blocked with the reason: create the branch or change the task's base, then move the task back to Pending. When a task is merged, its base branch moves by reference only: your checkout, its files and its current position stay as they are, unless you stand on that base branch yourself.
-
-Creating a worktree checks out every tracked file, which takes a while on a large repository or on a disk slowed down by an antivirus. Timon waits for as long as git reports its progress (`Updating files: 55% (4760/8608)`). When git reports nothing for 2 minutes, Timon stops it with every process it started, removes the half-made worktree, keeps its branch, and blocks the task with git's last line. Raise **Worktree creation without progress** in **Settings → Missions → Cleanup** (`TIMON_WORKTREE_ADD_STALL_MS`, in milliseconds) for a repository that slow, then move the task back to Pending. A task never starts in a worktree whose checkout is unfinished: while git still writes it, the task is blocked and says so.
-
-Once a task's whole chain is done (its review passed and its merge recorded), its worktree folder and its branches (`timon/task/<id>`, `timon/merge/<id>`) are removed by the automatic cleanup, as soon as no mission of the chain is still running, or after **Grace before cleanup** in **Settings → Missions → Cleanup** (`TIMON_WORKTREE_GC_GRACE_MIN`, 30 minutes) otherwise. In a job that lands through a pull request this happens once the work is in the job's integration branch, without waiting for the pull request: the integration branch holds the work. Nothing is removed while a task of the chain is not done, while the worktree holds a change never committed, or while its commits are in neither the merge, the base branch nor the remote's target branch.
-
-A worktree starts with the tracked files only. Timon links the installed `node_modules` of the main checkout into it, and you can ask for more: list folders in a `.worktreelinks` file at the root of the repository, one path per line (`#` starts a comment), and every task worktree links them from the main checkout. Use it for a folder git ignores and the agents need, such as a notes repository cloned inside your project:
-
-```text
-# .worktreelinks
-docs
-```
-
-Timon links a listed folder only when it exists in the main checkout, when the worktree has nothing at that path, and when git ignores it **as a file**: a link is a file to git, so write `/docs` in `.gitignore`, not `/docs/`, or the link would show as a new file and could be committed. A path can sit inside an untracked folder, such as `.claude/skills` for an agent's project skills: Timon creates the missing parent folders when git ignores them and they stay inside the worktree. A folder that does not pass is skipped, with a warning in the daemon log. Removing the worktree removes these links first, the `node_modules` ones included, never the folders they point to. When a link cannot be removed (on Windows, an antivirus or a process still exiting can hold it for a moment), the worktree is kept as it is and the removal fails with the link's path; the automatic cleanup tries again on its next pass. What an agent writes there lands in the main checkout at once, so two tasks writing the same file at the same time can overwrite each other: keep such writes short, and commit them right away.
-
-The board works without Git installed, but the `code`, `review` and `merge` tasks of a project that is a Git repository need it: on a machine without Git they are refused when created, and an existing one is blocked with the reason "git not found on this host". A project folder that is not a Git repository keeps its code and review tasks. Install Git, then restart Timon. `timon doctor` lists what the missing Git switches off or reduces.
-
-Every task agent receives the `timon-task` skill, and the `timon-worktree` skill when its task runs in a worktree: they tell it how to close its task, write a review verdict and integrate a branch. Both ship with Timon and appear on the Skills page; Timon never overwrites a copy you edited.
-
-Inspect a task with `timon task get TASK_ID` and its Git context with `timon worktree info TASK_ID`. Record a precise completion comment; for longer text use `--comment-file`.
-
-```bash
-timon task done TASK_ID --comment-file result.md --merged-sha FULL_MERGE_SHA
-```
-
-Only close work after it is actually complete. A `code-self` task requires the full 40-character merge SHA. Use `timon task block TASK_ID --reason "…"` when a real blocker remains.
-
-Timon checks a `merge` task before closing it as done: the branch it integrates must be in its base branch, and the merge SHA must be in the base, contain that branch and not be recorded already on another task. Otherwise the closing is refused with what to do. When the branch was already in the base before the merge task started, close it with the full SHA of the branch head.
-
-Add `--summary "…"` (or the `summary` field of `kanban_mark_as_done`): one or two plain sentences saying what changed, for the person reading the chat. The comment stays the full report for the orchestrator.
+account that started it holds. Approving a step stays a person's decision
+([Wait for your approval](#wait-for-your-approval)).
 
 ## Task returns in the chat
 
