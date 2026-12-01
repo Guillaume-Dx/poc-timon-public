@@ -44,6 +44,7 @@ import {
   seriesPlanCommands,
   planGroupNames,
   planPipelineIds,
+  planOpensPullRequest,
   partPipeline,
   pipelineRoleBindings,
   usableFormPipelines,
@@ -1464,11 +1465,36 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
   const proposed = plan.branch ?? (typeof form.branch === 'string' ? form.branch : null);
   // A sequential job lands the same way: its pilot asks for the branch, codes
   // on it, and ends on the same last task.
+  // A pipeline that opens a pull request (`open_pr`) lands the job through
+  // one, even in a project that merges locally; one that cannot (no project,
+  // no forge setting) is refused now rather than at the end of the job.
+  const pullRequest = planOpensPullRequest(plan, volets, lookup);
   const landing = planLanding(p.agent, chantier, {
     branch: proposed, finish: plan.finish, seriesId: p.mission_id, sequential: !PIPELINE_BY_MODE[plan.mode],
+    ...(pullRequest ? { pullRequest } : {}),
   });
+  if (pullRequest && !landing) {
+    console.log(`[permissions] series plan pull request refused (mission ${p.mission_id.slice(0, 8)}) — no project`);
+    return {
+      behavior: 'deny',
+      message:
+        'The Kanban pipeline chosen in the planner opens a pull request, but this job belongs to no project, so no '
+        + 'forge setting applies. Nothing was applied: run the job from a project whose integration setting names its '
+        + 'GitHub account and push URL, or call `kanban_plan` again with another pipeline.',
+    };
+  }
   // Another branch than the job under way is a new job of the series: judged
   // like any other name, never refused for its difference.
+  if (landing?.forgeRefusal) {
+    console.log(`[permissions] series plan pull request refused (mission ${p.mission_id.slice(0, 8)}) — ${landing.forgeRefusal}`);
+    return {
+      behavior: 'deny',
+      message:
+        `The Kanban pipeline chosen in the planner opens a pull request, which this project cannot do yet: `
+        + `${landing.forgeRefusal}. Nothing was applied: ask the user to fill that setting, then call \`kanban_plan\` `
+        + 'again, or call it again with another pipeline.',
+    };
+  }
   const branchDefect = landing?.refusal ?? null;
   if (branchDefect) {
     console.log(`[permissions] series plan branch refused (mission ${p.mission_id.slice(0, 8)}) — ${branchDefect}`);
@@ -1483,14 +1509,17 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
   const pipelines = planPipelinesSummary(plan, volets, lookup);
   const withPipelines = pipelines ? { pipelines } : {};
   // Read again by the pull request's `Fixes`/`Refs` (`issue-closing.ts`).
-  if (landing && landing.projectMode === 'pr' && typeof plan.resolves_issues === 'boolean') {
+  if (landing && (landing.projectMode === 'pr' || landing.forced) && typeof plan.resolves_issues === 'boolean') {
     try { dbApi.setSeriesResolvesIssues(p.mission_id, plan.resolves_issues); } catch (err) {
       console.error(`[permissions] series plan issue closing not recorded: ${(err as Error).message}`);
     }
   }
   // What the dispatcher and `timon pr branch` read to cut or find the branch.
   // A branch named with its kind, a project that merges locally, or a job kept
-  // on its branch; the earlier bare name keeps the earlier path.
+  // on its branch; the earlier bare name keeps the earlier path. A job a
+  // pipeline lands through a pull request in a project that merges locally
+  // is recorded too (as a project that merges locally always is): it is what
+  // tells the dispatcher and the pull request opening it lands as `pr`.
   if (landing && (landing.explicit || landing.projectMode === 'local' || landing.finish === 'keep')) {
     try {
       dbApi.setSeriesPlanLanding(p.mission_id, {
@@ -1508,7 +1537,7 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
       ? {
         ...updated, plan, commands, ...withPipelines,
         integration: {
-          mode: landing.projectMode === 'local' ? 'branch' : 'pr',
+          mode: landing.projectMode === 'local' && !landing.forced ? 'branch' : 'pr',
           branch: landing.branch, base_ref: landing.baseRef, note: landing.note,
           ...(landing.explicit || landing.finish === 'keep' || landing.projectMode === 'local'
             ? { kind: landing.kind, finish: landing.finish, target: landing.target }

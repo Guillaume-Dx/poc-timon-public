@@ -1,0 +1,157 @@
+/**
+ * A Kanban pipeline with an `open_pr` step lands its job through a pull
+ * request (slice 4 of the custom pipelines): the planner gives the job its
+ * integration branch and the pull request task even in a project that merges
+ * locally, refuses the plan when the project names no forge setting, records
+ * the choice for the dispatcher and the pull request opening, and leaves the
+ * built-ins' plans exactly as they were.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { removeHomeOnExit } from '../tests/helpers/test-home.js';
+
+const TMP_HOME = mkdtempSync(join(tmpdir(), 'timon-series-plan-github-test-'));
+process.env.TIMON_HOME = TMP_HOME;
+removeHomeOnExit(TMP_HOME);
+
+const { requestPermission, listPending, resolvePermission } = await import('./permissions.js');
+const { dbApi } = await import('./db.js');
+const { agentDir } = await import('./paths.js');
+const { updateProjectIntegration } = await import('./project-integration.js');
+const { seriesPlanCommands, planOpensPullRequest } = await import('./series-plan.js');
+const { createKanbanPipeline } = await import('./kanban-pipelines.js');
+const { plannedLanding, projectLanding } = await import('./dispatcher.js');
+const { pullRequestSetting } = await import('./pr-open.js');
+const { planLandingForm } = await import('./plan-landing.js');
+
+const repo = mkdtempSync(join(tmpdir(), 'timon-plan-github-'));
+
+function mkAgent(name: string, project: string): void {
+  mkdirSync(agentDir(name), { recursive: true });
+  writeFileSync(join(agentDir(name), 'config.json'), JSON.stringify({ cwd: repo, role: 'orchestrator', project }));
+  writeFileSync(join(agentDir(name), 'system-prompt.md'), 'Test');
+}
+
+/** code → review → merge, then the job opens its pull request and waits for its merge. */
+function forgeSteps(): unknown[] {
+  return [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } },
+    {
+      id: 'review', kind: 'review', role: 'review',
+      output: { verdict: { type: 'enum', values: ['pass', 'changes_requested'] } },
+      proof: [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }],
+      on: { pass: 'merge', fail: 'code' },
+    },
+    {
+      id: 'merge', kind: 'merge', role: 'merge', terminal: true,
+      output: { merged_sha: { type: 'git_sha' } }, proof: [{ id: 'merged_sha', field: 'merged_sha' }],
+    },
+    { id: 'pr', kind: 'open_pr', role: 'merge', scope: 'job', createdBy: 'pilot' },
+    { id: 'merged', kind: 'wait_remote_merge', scope: 'job', proof: [{ id: 'pr_merged' }] },
+  ];
+}
+
+const anyModel = () => [];
+createKanbanPipeline({ id: 'to-forge', name: 'To the forge', steps: forgeSteps() }, null, { checkModels: anyModel });
+createKanbanPipeline({ id: 'stays-here', name: 'Stays here', steps: forgeSteps().slice(0, 3) }, null, { checkModels: anyModel });
+
+// A project that merges locally but names its forge; another that names none.
+dbApi.upsertProject('gh-ready', { cwd: repo });
+updateProjectIntegration('gh-ready', { account: 'octocat', remote_url: 'https://github.com/acme/app.git' });
+dbApi.upsertProject('gh-bare', { cwd: repo });
+mkAgent('gh-ready.main', 'gh-ready');
+mkAgent('gh-bare.main', 'gh-bare');
+
+const form = { form: { kind: 'series_plan', chantier: 'Forge job', volets: [{ title: 'Front' }, { title: 'Core', group: 'core' }] } };
+const volets = form.form.volets;
+
+async function answer(mission: string, agent: string, plan: Record<string, unknown>) {
+  dbApi.createMission(mission, agent, 'job');
+  const pending = requestPermission({ mission_id: mission, agent, tool_name: 'ask_user', input: form, tool_use_id: `tu-${mission}` });
+  resolvePermission(listPending(mission)[0]!.id, { behavior: 'allow', updatedInput: { plan: { mode: 'kanban-full', roles: {}, ...plan } } });
+  return pending;
+}
+
+type Allowed = { commands: string[]; integration?: { mode: string; branch: string; base_ref: string; note: string } };
+
+test('a pipeline with open_pr lands the job of a project that merges locally through a pull request', async () => {
+  const decision = await answer('gh-1', 'gh-ready.main', { pipeline: 'to-forge' });
+  assert.equal(decision.behavior, 'allow');
+  const out = (decision.behavior === 'allow' ? decision.updatedInput : {}) as Allowed;
+  assert.deepEqual(out.integration && { mode: out.integration.mode, branch: out.integration.branch, base_ref: out.integration.base_ref }, {
+    mode: 'pr', branch: 'feat/forge-job', base_ref: 'origin/main',
+  });
+  assert.match(out.integration!.note, /This job's pipeline lands it through a pull request into origin\/main \(project gh-ready otherwise merges locally\)/);
+  // The very commands of a project that lands through pull requests.
+  assert.deepEqual(out.commands, seriesPlanCommands(
+    { mode: 'kanban-full', roles: {}, pipeline: 'to-forge' }, volets, { branch: 'feat/forge-job', chantier: 'Forge job' },
+  ));
+  assert.match(out.commands.at(-1)!, /^timon task create --type merge --landing pr --base feat\/forge-job --deps <IDS of the code tasks> /);
+  assert.ok(out.commands.filter((c) => c.includes('--type code')).every((c) => c.includes('--pipeline to-forge') && c.includes('--base feat/forge-job')));
+
+  // Recorded for the dispatcher: the job's tasks start in `pr` mode, whatever the project says.
+  const recorded = dbApi.getSeriesPlanLanding('gh-1');
+  assert.equal(recorded?.mode, 'pr');
+  assert.equal(recorded?.base_ref, 'origin/main');
+  assert.equal(plannedLanding({ base_branch: 'feat/forge-job', series_id: 'gh-1' })?.mode, 'pr');
+  assert.deepEqual(projectLanding({ project: 'gh-ready', agent_name: 'gh-ready.main', base_branch: 'feat/forge-job', title: 'Front', series_id: 'gh-1' }), {
+    kind: 'integration', mode: 'pr', baseRef: 'origin/main', branch: 'feat/forge-job',
+  });
+  // Without the record, the same task of the project merges locally, as always.
+  assert.deepEqual(projectLanding({ project: 'gh-ready', agent_name: 'gh-ready.main', base_branch: null, title: 'Front' }), { kind: 'local' });
+});
+
+test('the pull request opening accepts the setting of a job the planner landed through one, and only that job', () => {
+  const planned = dbApi.recordIntegration({ repo, branch: 'feat/forge-job', remote: 'origin', target: 'main', mode: 'pr', project: 'gh-ready', seriesId: 'gh-1' });
+  const resolved = pullRequestSetting(planned, 'gh-ready');
+  assert.ok(!('refusal' in resolved), 'refusal' in resolved ? resolved.refusal : '');
+  assert.equal('refusal' in resolved ? null : resolved.repository, 'acme/app');
+
+  const other = dbApi.recordIntegration({ repo, branch: 'feat/by-hand', remote: 'origin', target: 'main', mode: 'pr', project: 'gh-ready', seriesId: 'gh-elsewhere' });
+  const refused = pullRequestSetting(other, 'gh-ready');
+  assert.ok('refusal' in refused);
+  assert.match('refusal' in refused ? refused.refusal : '', /does not land through pull requests \(mode "local"\)/);
+});
+
+test('a group whose pipeline opens a pull request lands the whole job through it', async () => {
+  const decision = await answer('gh-2', 'gh-ready.main', { groups: { core: { pipeline: 'to-forge' } } });
+  assert.equal(decision.behavior, 'allow');
+  const out = (decision.behavior === 'allow' ? decision.updatedInput : {}) as Allowed;
+  assert.equal(out.integration?.mode, 'pr');
+  assert.match(out.commands.at(-1)!, /--landing pr/);
+  // A series pipeline every part replaces does not count.
+  assert.equal(planOpensPullRequest({ mode: 'kanban-full', pipeline: 'to-forge', groups: { core: { pipeline: 'full' } } }, [{ title: 'A', group: 'core' }],
+    (id) => (id === 'to-forge' ? { steps: forgeSteps() as { kind: string }[] } : null)), false);
+});
+
+test('a project with no forge setting refuses the plan, naming the setting to fill', async () => {
+  const decision = await answer('gh-3', 'gh-bare.main', { pipeline: 'to-forge' });
+  assert.equal(decision.behavior, 'deny');
+  const message = decision.behavior === 'deny' ? decision.message : '';
+  assert.match(message, /opens a pull request, which this project cannot do yet: project gh-bare names no GitHub account/);
+  assert.match(message, /`account` with `timon project set-integration gh-bare`/);
+  assert.equal(dbApi.getSeriesPlanLanding('gh-3'), undefined, 'nothing recorded');
+});
+
+test('a pipeline without open_pr and the built-ins keep the project\'s own landing, to the byte', async () => {
+  for (const [mission, pipeline] of [['gh-4', 'stays-here'], ['gh-5', undefined]] as const) {
+    const decision = await answer(mission, 'gh-ready.main', pipeline ? { pipeline } : {});
+    assert.equal(decision.behavior, 'allow');
+    const out = (decision.behavior === 'allow' ? decision.updatedInput : {}) as Allowed;
+    assert.equal(out.integration, undefined, mission);
+    assert.deepEqual(out.commands, seriesPlanCommands({ mode: 'kanban-full', roles: {}, ...(pipeline ? { pipeline } : {}) }, volets), mission);
+    assert.equal(dbApi.getSeriesPlanLanding(mission), undefined, mission);
+  }
+});
+
+test('the planner card learns what a pull request would be in a project that merges locally', () => {
+  dbApi.createMission('gh-form', 'gh-ready.main', 'job');
+  const ready = planLandingForm('gh-ready.main', 'Forge job', null, 'gh-form');
+  assert.deepEqual(ready?.pull_request, { base_ref: 'origin/main' });
+  dbApi.createMission('gh-form-bare', 'gh-bare.main', 'job');
+  const bare = planLandingForm('gh-bare.main', 'Forge job', null, 'gh-form-bare');
+  assert.match(bare?.pull_request?.refusal ?? '', /names no GitHub account/);
+});

@@ -613,6 +613,27 @@ export function partPipeline(answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' 
   return (group !== undefined ? answer.groups?.[group]?.pipeline : undefined) ?? answer.pipeline ?? builtin;
 }
 
+/**
+ * Does a part of the job run through a pipeline that opens a pull request
+ * (an `open_pr` step)? Then the whole job lands through one, whatever its
+ * project's own setting (`plan-landing.ts`): the job has one integration
+ * branch and one last task. Read from the pipelines the parts really follow,
+ * so a series pipeline every group replaces does not count; a built-in never
+ * opens one, which keeps their plans what they were.
+ */
+export function planOpensPullRequest(
+  answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' | 'groups'>,
+  volets: readonly SeriesPlanVolet[],
+  lookup?: PlanPipelineLookup,
+): boolean {
+  const groups = volets.length ? volets.map((v) => v.group) : [undefined];
+  return groups.some((group) => {
+    const id = partPipeline(answer, group);
+    if (!id || isBuiltinPipelineId(id)) return false;
+    return lookup?.(id)?.steps.some((s) => s.kind === 'open_pr') ?? false;
+  });
+}
+
 /** Roles of the form whose main model is set for the series: those that
  *  are task types. `orchestrator` and `mission` are missions, not
  *  tasks — their model does not go through the dispatcher. */
