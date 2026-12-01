@@ -7,8 +7,10 @@ export type SeriesPlanMode =
   | 'kanban-full'
   | 'kanban-code-self'
   | 'kanban-code-group';
-export type SeriesPlanRole = 'orchestrator' | 'mission' | 'code' | 'review' | 'merge' | 'doc';
-export type SeriesPlanGroupRole = 'code' | 'review' | 'merge' | 'doc';
+/** `research` and `chore`: only for a step of a pipeline of the person's own
+ *  that runs on that project role. */
+export type SeriesPlanRole = 'orchestrator' | 'mission' | 'code' | 'review' | 'merge' | 'doc' | 'research' | 'chore';
+export type SeriesPlanGroupRole = 'code' | 'review' | 'merge' | 'doc' | 'research' | 'chore';
 
 // Moved from `series-plan.ts`, which re-exports it (TODO #512, volet 3).
 /** What the UI sends back once the form is submitted. */

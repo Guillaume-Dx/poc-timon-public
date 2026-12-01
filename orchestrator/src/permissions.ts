@@ -45,7 +45,8 @@ import {
   planGroupNames,
   planPipelineIds,
   partPipeline,
-  pipelineRoleModels,
+  pipelineRoleBindings,
+  usableFormPipelines,
   PIPELINE_BY_MODE,
   type PlanPipelineLookup,
   type PlanPipelineRole,
@@ -735,11 +736,38 @@ function withSeriesPlanDefaults(input: RequestInput): unknown {
   if (!isRecord(form) || form.kind !== 'series_plan') return input.input;
   try {
     const defaults = seriesPlanDefaults(input.mission_id, input.agent);
-    return { ...(input.input as Record<string, unknown>), form: { ...form, defaults, ...formLanding(input, form) } };
+    return {
+      ...(input.input as Record<string, unknown>),
+      form: { ...formWithUsablePipelines(input.mission_id, form), defaults, ...formLanding(input, form) },
+    };
   } catch (err) {
     console.error(`[permissions] series plan defaults unavailable: ${(err as Error).message}`);
     return input.input;
   }
+}
+
+/**
+ * The form as the card opens it: the pipelines the agent proposed, kept only
+ * when the account the card is for sees them and may use them (the same judge
+ * as the answer's, `planPipelineRefusal`). One it may not is dropped without a
+ * word, and the card opens on `full`: it must not tell which pipelines exist.
+ */
+function formWithUsablePipelines(missionId: string, form: Record<string, unknown>): Record<string, unknown> {
+  const { pipeline, group_pipelines: groupPipelines, ...rest } = form;
+  if (pipeline === undefined && groupPipelines === undefined) return form;
+  const usable = (id: string) => {
+    if (isBuiltinPipelineId(id)) return true;
+    try {
+      return planPipelineRefusal(missionId, id) === null;
+    } catch {
+      return false;
+    }
+  };
+  const kept = usableFormPipelines(
+    { pipeline: pipeline as string | undefined, group_pipelines: groupPipelines as Record<string, string> | undefined },
+    usable,
+  );
+  return { ...rest, ...kept };
 }
 
 /**
@@ -1354,9 +1382,9 @@ function planPipelineLookup(missionId: string): PlanPipelineLookup {
   };
 }
 
-/** The pipelines a plan named, with the roles they run and the models their
- *  steps set, handed back to the pilot. Absent when the plan named none, so an
- *  answer that does not use the field reads as before. */
+/** The pipelines a plan named, with the project roles their steps run on and
+ *  the models each step sets, handed back to the pilot. Absent when the plan
+ *  named none, so an answer that does not use the field reads as before. */
 type PlanPipelinesSummary = {
   series: { id: string; roles: PlanPipelineRole[] } | null;
   groups: Record<string, { id: string; roles: PlanPipelineRole[] }>;
@@ -1366,7 +1394,7 @@ function planPipelinesSummary(
   plan: SeriesPlanAnswer, volets: readonly SeriesPlanVolet[], lookup: PlanPipelineLookup,
 ): PlanPipelinesSummary | null {
   if (planPipelineIds(plan, volets).length === 0) return null;
-  const describe = (id: string) => ({ id, roles: pipelineRoleModels(lookup(id)?.steps ?? []) });
+  const describe = (id: string) => ({ id, roles: pipelineRoleBindings(lookup(id)?.steps ?? []) });
   const series = partPipeline(plan, undefined);
   const groups: PlanPipelinesSummary['groups'] = {};
   for (const name of planGroupNames(volets)) {

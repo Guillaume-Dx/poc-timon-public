@@ -20,10 +20,11 @@ import { ModelFavoriteSchema } from './model-favorites.js';
  * this module, so a value import would close a cycle. The two assertions below
  * fail to compile the day the lists drift apart.
  */
-const PLAN_PRESET_ROLES = ['orchestrator', 'mission', 'code', 'review', 'merge', 'doc'] as const;
+const PLAN_PRESET_ROLES = ['orchestrator', 'mission', 'code', 'review', 'merge', 'doc', 'research', 'chore'] as const;
 type PresetRole = (typeof PLAN_PRESET_ROLES)[number];
 const everySeriesRole: Record<SeriesPlanRole, PresetRole> = {
   orchestrator: 'orchestrator', mission: 'mission', code: 'code', review: 'review', merge: 'merge', doc: 'doc',
+  research: 'research', chore: 'chore',
 };
 const everyPresetRole: Record<PresetRole, SeriesPlanRole> = everySeriesRole;
 void everyPresetRole;

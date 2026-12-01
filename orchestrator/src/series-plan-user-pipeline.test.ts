@@ -83,18 +83,40 @@ test('the planner refuses a pipeline the account answering does not see, and acc
   }
 });
 
-const { planRoles, planGroupRoles, pipelineRoleModels } = await import('./series-plan.js');
+const { planRoles, planGroupRoles, pipelineRoleBindings, validateSeriesPlanForm, usableFormPipelines } = await import('./series-plan.js');
 const { BUILTIN_PIPELINES } = await import('./pipeline-modes.js');
 
-/** A lookup as the planner builds one: the built-ins, then one pipeline of the
- *  person's own whose steps are code then review, the review on its own model. */
+/** A lookup as the planner builds one: the built-ins, then pipelines of the
+ *  person's own. `ui-flow`: code then review, the review on its own model. */
 const uiFlow = {
   steps: [
-    { kind: 'code' },
-    { kind: 'review', backend: 'claude', model: 'opus', fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' },
+    { kind: 'code', role: 'code' },
+    { kind: 'review', role: 'review', backend: 'claude', model: 'opus', fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' },
   ],
 };
-const lookup = (id: string) => BUILTIN_PIPELINES.find((p) => p.id === id) ?? (id === 'ui-flow' ? uiFlow : null);
+/** Its review step runs on the `merge` project role: the dispatcher reads the
+ *  series choice of `merge` for it (`stepRoleOf`), never that of `review`. */
+const reviewOnMerge = {
+  steps: [
+    { kind: 'code', role: 'code' },
+    { kind: 'review', role: 'merge', model: 'opus' },
+    { kind: 'merge', role: 'merge', model: 'haiku' },
+  ],
+};
+/** Its code step runs on the `research` role; its review and doc steps share
+ *  the `review` role, each with its own model; a pilot step runs on its kind. */
+const shared = {
+  steps: [
+    { kind: 'code', role: 'research', backend: 'codex' },
+    { kind: 'review', role: 'review', model: 'opus', fallbackBackend: 'none' },
+    { kind: 'doc', role: 'review', model: 'haiku', fallbackBackend: 'claude' },
+    { kind: 'merge', role: 'doc', scope: 'job', createdBy: 'pilot', model: 'ignored' },
+  ],
+};
+const userPipelines: Record<string, { steps: readonly Record<string, string>[] }> = {
+  'ui-flow': uiFlow, 'review-on-merge': reviewOnMerge, shared,
+};
+const lookup = (id: string) => BUILTIN_PIPELINES.find((p) => p.id === id) ?? userPipelines[id] ?? null;
 
 const grouped = [
   { title: 'Filters', group: 'complex' },
@@ -128,33 +150,54 @@ test('the built-ins give the same commands with the planner lookup as without, t
     { mode: 'kanban-full', roles: { review: { model: 'opus' }, doc: { fallbackBackend: 'codex' } } },
     { mode: 'kanban-code-self', roles: { code: { backend: 'claude', model: 'sonnet' } } },
     { mode: 'kanban-code-group', roles: { merge: { model: 'haiku' } }, groups: { simple: { code: { model: 'haiku' } } } },
-    { mode: 'kanban-full', roles: {}, pipeline: 'full', groups: { complex: { review: { model: 'opus' } } } },
+    { mode: 'kanban-full', roles: {}, pipeline: 'full', groups: { complex: { review: { model: 'opus', fallbackBackend: 'codex' } } } },
   ] as const;
   for (const answer of answers) {
     assert.deepEqual(seriesPlanCommands(answer, grouped, null, lookup), seriesPlanCommands(answer, grouped));
   }
+  // And to the very bytes they had before pipelines existed.
+  assert.deepEqual(seriesPlanCommands(answers[0], [{ title: 'Front' }], null, lookup), [
+    'timon series fallback set --scope doc --backend codex',
+    'timon series role set --scope review --model opus',
+    "timon task create --type code --pipeline full --title Front --description '<part brief>'",
+  ]);
 });
 
-test('the roles follow the agent steps of the chosen pipeline, per series and per group', () => {
+test('the roles follow the project role each step runs on, as the dispatcher reads it', () => {
   assert.deepEqual(planRoles('kanban-full', 'ui-flow', lookup), ['orchestrator', 'code', 'review']);
   assert.deepEqual(planRoles('kanban-full', 'full', lookup), ['orchestrator', 'code', 'review', 'merge', 'doc']);
   assert.deepEqual(planRoles('kanban-code-self', undefined, lookup), ['orchestrator', 'code', 'doc']);
   // Without the lookup (or an id it does not know), the earlier `full` roles.
   assert.deepEqual(planRoles('kanban-full', 'ui-flow'), ['orchestrator', 'code', 'review', 'merge', 'doc']);
+  // A review step on the `merge` role: no `review` row, one `merge` row.
+  assert.deepEqual(planRoles('kanban-full', 'review-on-merge', lookup), ['orchestrator', 'code', 'merge']);
+  // A step on `research`, two steps sharing `review`, a pilot step on its kind.
+  assert.deepEqual(planRoles('kanban-full', 'shared', lookup), ['orchestrator', 'review', 'merge', 'research']);
   assert.deepEqual(planGroupRoles('kanban-full', undefined, 'ui-flow', lookup), ['code', 'review']);
   assert.deepEqual(planGroupRoles('kanban-full', 'ui-flow', undefined, lookup), ['code', 'review']);
   assert.deepEqual(planGroupRoles('kanban-full', 'ui-flow', 'full', lookup), ['code', 'review', 'merge', 'doc']);
   assert.deepEqual(planGroupRoles('kanban-code-self', undefined, 'full', lookup), ['code', 'review', 'merge', 'doc']);
+  assert.deepEqual(planGroupRoles('kanban-full', undefined, 'shared', lookup), ['review', 'merge', 'research']);
 
-  // A role the pipeline never runs is a setting for nothing: refused.
+  // A role no step runs on is a setting for nothing: refused.
   assert.match(
     validateSeriesPlanAnswer({ mode: 'kanban-full', roles: { merge: { model: 'haiku' } }, pipeline: 'ui-flow' }, [], lookup) ?? '',
     /role `merge` is not a step of the chosen pipeline/,
   );
   assert.match(
+    validateSeriesPlanAnswer({ mode: 'kanban-full', roles: { review: { model: 'opus' } }, pipeline: 'review-on-merge' }, [], lookup) ?? '',
+    /role `review` is not a step of the chosen pipeline/,
+  );
+  assert.match(
     validateSeriesPlanAnswer({ mode: 'kanban-full', roles: {}, groups: { simple: { pipeline: 'ui-flow', doc: { model: 'haiku' } } } }, ['simple'], lookup) ?? '',
     /group `simple`: role `doc` is not a step of the group's pipeline/,
   );
+  assert.equal(
+    validateSeriesPlanAnswer({ mode: 'kanban-full', roles: { research: { model: 'opus' } }, pipeline: 'shared', groups: { simple: { research: { model: 'haiku' } } } }, ['simple'], lookup),
+    null,
+  );
+  // `research` is never a row of a built-in.
+  assert.match(validateSeriesPlanAnswer({ mode: 'kanban-full', roles: { research: { model: 'opus' } } }, [], lookup) ?? '', /outside mode/);
   // A group on `full` under a code-self series may set its reviewer.
   assert.equal(
     validateSeriesPlanAnswer({ mode: 'kanban-code-self', roles: {}, groups: { simple: { pipeline: 'full', review: { model: 'opus' } } } }, ['simple'], lookup),
@@ -170,6 +213,51 @@ test('the roles follow the agent steps of the chosen pipeline, per series and pe
   ]);
 });
 
+test('a model choice goes on the role a step runs on, its fallback on the kinds that run there', () => {
+  // The `merge` row of `review-on-merge` covers its review and merge steps.
+  const onMerge = seriesPlanCommands(
+    { mode: 'kanban-full', roles: { merge: { model: 'sonnet', fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' } }, pipeline: 'review-on-merge' },
+    [{ title: 'Front' }], null, lookup,
+  );
+  assert.deepEqual(onMerge, [
+    'timon series fallback set --scope review --backend codex --model gpt-5.5',
+    'timon series fallback set --scope merge --backend codex --model gpt-5.5',
+    'timon series role set --scope merge --model sonnet',
+    "timon task create --type code --pipeline review-on-merge --title Front --description '<part brief>'",
+  ]);
+  // A group of `shared`: `research` reaches its code step, the `review` row
+  // its review and doc steps.
+  const inGroup = seriesPlanCommands(
+    {
+      mode: 'kanban-full', roles: {},
+      groups: { simple: { pipeline: 'shared', research: { model: 'gpt-5.5', fallbackBackend: 'claude' }, review: { fallbackBackend: 'none' } } },
+    },
+    [{ title: 'Labels', group: 'simple' }], null, lookup,
+  );
+  assert.deepEqual(inGroup.filter((c) => c.startsWith('timon series')), [
+    'timon series fallback set --scope review --group simple --backend none',
+    'timon series fallback set --scope doc --group simple --backend none',
+    'timon series fallback set --scope code --group simple --backend claude',
+    'timon series role set --scope research --group simple --model gpt-5.5',
+  ]);
+});
+
+test('the steps of a pipeline come back with the role each runs on and the models it sets', () => {
+  assert.deepEqual(pipelineRoleBindings(uiFlow.steps), [
+    { role: 'code', steps: [{ kind: 'code' }] },
+    { role: 'review', steps: [{ kind: 'review', backend: 'claude', model: 'opus', fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' }] },
+  ]);
+  assert.deepEqual(pipelineRoleBindings(shared.steps), [
+    { role: 'review', steps: [{ kind: 'review', model: 'opus', fallbackBackend: 'none' }, { kind: 'doc', model: 'haiku', fallbackBackend: 'claude' }] },
+    // A step the pilot creates runs on its kind and reads no step models.
+    { role: 'merge', steps: [{ kind: 'merge' }] },
+    { role: 'research', steps: [{ kind: 'code', backend: 'codex' }] },
+  ]);
+  // A role that is not a task type falls back to the kind, as `stepRoleOf` does.
+  assert.deepEqual(pipelineRoleBindings([{ kind: 'review', role: 'security' }]), [{ role: 'review', steps: [{ kind: 'review' }] }]);
+  assert.deepEqual(pipelineRoleBindings(BUILTIN_PIPELINES[0]!.steps).map((r) => r.role), ['code', 'review', 'merge', 'doc']);
+});
+
 test('a group pipeline is checked: an id, a mode whose parts are chains of their own, never code-group', () => {
   const groups = (pipeline: unknown) => ({ simple: { pipeline } });
   assert.equal(validateSeriesPlanAnswer({ mode: 'kanban-full', roles: {}, groups: groups('ui-flow') }, ['simple']), null);
@@ -183,12 +271,24 @@ test('a group pipeline is checked: an id, a mode whose parts are chains of their
   assert.ok(!refusal.includes(secretish));
 });
 
-test('the models a pipeline step sets come back with its role', () => {
-  assert.deepEqual(pipelineRoleModels(uiFlow.steps), [
-    { role: 'code' },
-    { role: 'review', backend: 'claude', model: 'opus', fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' },
-  ]);
-  assert.deepEqual(pipelineRoleModels(BUILTIN_PIPELINES[0]!.steps).map((r) => r.role), ['code', 'review', 'merge', 'doc']);
+test('a form may propose pipelines: their shape is checked, what the account cannot use is dropped', () => {
+  const form = (extra: Record<string, unknown>) => ({
+    kind: 'series_plan', chantier: 'Feature', volets: [{ title: 'Front', group: 'ui' }, { title: 'Core' }], ...extra,
+  });
+  assert.equal(validateSeriesPlanForm(form({ pipeline: 'ui-flow', group_pipelines: { ui: 'code-self' } })), null);
+  const secretish = 'sk-ant-api03 NOT AN ID';
+  const bad = validateSeriesPlanForm(form({ pipeline: secretish })) ?? '';
+  assert.match(bad, /field `pipeline` is not a pipeline id/);
+  assert.ok(!bad.includes(secretish));
+  assert.match(validateSeriesPlanForm(form({ group_pipelines: { nope: 'full' } })) ?? '', /names a group no part has/);
+  assert.match(validateSeriesPlanForm(form({ group_pipelines: { ui: 'code-group' } })) ?? '', /cannot follow `code-group`/);
+  assert.match(validateSeriesPlanForm(form({ group_pipelines: ['full'] })) ?? '', /not an object/);
+
+  const usable = (id: string) => id !== 'hidden';
+  assert.deepEqual(usableFormPipelines({ pipeline: 'hidden', group_pipelines: { ui: 'ui-flow' } }, usable), { group_pipelines: { ui: 'ui-flow' } });
+  assert.deepEqual(usableFormPipelines({ pipeline: 'ui-flow', group_pipelines: { ui: 'hidden', core: 'ui-flow' } }, usable), { pipeline: 'ui-flow' });
+  // Under `code-group` every part keeps the series pipeline.
+  assert.deepEqual(usableFormPipelines({ pipeline: 'code-group', group_pipelines: { ui: 'full' } }, usable), { pipeline: 'code-group' });
 });
 
 test('the planner checks every group pipeline against the account, and hands back the roles and models of each', async () => {
@@ -198,7 +298,7 @@ test('the planner checks every group pipeline against the account, and hands bac
   const viewer = { id: carol.id, isSuperadmin: false, permissions: dbApi.listPermissionsForUser(carol.id) };
   createKanbanPipeline({
     id: 'carol-flow', name: 'Carol flow',
-    steps: [{ ...steps[0], model: 'opus' }, steps[1]],
+    steps: [{ ...steps[0], model: 'opus' }, { ...steps[1], role: 'merge' }],
   }, viewer, { checkModels: () => [] });
 
   const form = { form: { kind: 'series_plan', chantier: 'Feature', volets: [{ title: 'Front', group: 'ui' }, { title: 'Core' }] } };
@@ -209,16 +309,23 @@ test('the planner checks every group pipeline against the account, and hands bac
     return pending;
   }
 
-  const own = await answer('carol-pilot', carol.id, { mode: 'kanban-full', roles: {}, groups: { ui: { pipeline: 'carol-flow' } } });
+  const own = await answer('carol-pilot', carol.id, {
+    mode: 'kanban-full', roles: {}, groups: { ui: { pipeline: 'carol-flow', merge: { model: 'sonnet', fallbackBackend: 'codex' } } },
+  });
   assert.equal(own.behavior, 'allow');
   const out = own.behavior === 'allow' ? own.updatedInput as { commands: string[]; pipelines?: unknown } : { commands: [] };
   assert.deepEqual(out.commands, [
+    'timon series fallback set --scope review --group ui --backend codex',
+    'timon series role set --scope merge --group ui --model sonnet',
     "timon task create --type code --pipeline carol-flow --plan-group ui --title Front --description '<part brief>'",
     "timon task create --type code --pipeline full --title Core --description '<part brief>'",
   ]);
   assert.deepEqual(out.pipelines, {
-    series: { id: 'full', roles: [{ role: 'code' }, { role: 'review' }, { role: 'merge' }, { role: 'doc' }] },
-    groups: { ui: { id: 'carol-flow', roles: [{ role: 'code', model: 'opus' }, { role: 'review' }] } },
+    series: {
+      id: 'full',
+      roles: ['code', 'review', 'merge', 'doc'].map((role) => ({ role, steps: [{ kind: role }] })),
+    },
+    groups: { ui: { id: 'carol-flow', roles: [{ role: 'code', steps: [{ kind: 'code', model: 'opus' }] }, { role: 'merge', steps: [{ kind: 'review' }] }] } },
   });
 
   // A plan that names no pipeline hands back what it did before the field.
@@ -230,4 +337,33 @@ test('the planner checks every group pipeline against the account, and hands bac
   const message = refused.behavior === 'deny' ? refused.message : '';
   assert.match(message, /unknown or not visible/);
   assert.ok(!message.includes('carol-flow'));
+});
+
+test('the card opens on the pipelines the agent proposed, only those the account may use', async () => {
+  const erin = createTestAccount(dbApi, { email: 'erin@example.test', name: 'Erin', passwordHash: 'x' });
+  const frank = createTestAccount(dbApi, { email: 'frank@example.test', name: 'Frank', passwordHash: 'x' });
+  for (const user of [erin, frank]) grantTestPermissions(dbApi, user.id, ['kanban:read', 'kanban:write']);
+  const viewer = { id: erin.id, isSuperadmin: false, permissions: dbApi.listPermissionsForUser(erin.id) };
+  createKanbanPipeline({ id: 'erin-flow', name: 'Erin flow', steps }, viewer, { checkModels: () => [] });
+
+  function opened(missionId: string, owner: string): Record<string, unknown> {
+    dbApi.createMission(missionId, 'acme.main', 'pilot', undefined, owner);
+    void requestPermission({
+      mission_id: missionId, agent: 'acme.main', tool_name: 'ask_user', tool_use_id: `tu-${missionId}`,
+      input: { form: { kind: 'series_plan', chantier: 'Feature', volets: [{ title: 'Front', group: 'ui' }], pipeline: 'erin-flow', group_pipelines: { ui: 'code-self' } } },
+    });
+    const card = listPending(missionId)[0]!;
+    const form = (card.input as { form: Record<string, unknown> }).form;
+    resolvePermission(card.id, { behavior: 'deny', message: 'done' });
+    return form;
+  }
+
+  const own = opened('erin-pilot', erin.id);
+  assert.equal(own.pipeline, 'erin-flow');
+  assert.deepEqual(own.group_pipelines, { ui: 'code-self' });
+  // Another account's pipeline is dropped without a word; a built-in stays.
+  const other = opened('frank-pilot', frank.id);
+  assert.equal('pipeline' in other, false);
+  assert.deepEqual(other.group_pipelines, { ui: 'code-self' });
+  assert.ok(!JSON.stringify(other).includes('erin-flow'), 'the card never names a pipeline the account does not see');
 });
