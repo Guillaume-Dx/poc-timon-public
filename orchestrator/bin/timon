@@ -1076,7 +1076,7 @@ Triggers (source → filter → actions, run unattended):
                                              dry run unless --execute
   timon trigger remove <id|slug>
 
-Pipelines (multi-agent workflow templates → Kanban tasks):
+Deprecated: use timon task pipeline (Kanban pipelines, above). Legacy pipeline templates → Kanban tasks:
   timon pipeline list
   timon pipeline get <id>
   timon pipeline create --name TEXT --file pipeline.json [--description D]
@@ -3317,8 +3317,13 @@ async function cmdPipelineDelete(argv) {
   process.stdout.write(`pipeline ${id} deleted\n`);
 }
 
+// The legacy templates keep working; this line points people to Kanban
+// pipelines. stderr only: scripts parse what these commands print on stdout.
+const PIPELINE_DEPRECATION = 'timon pipeline is deprecated: use timon task pipeline (Kanban pipelines) instead\n';
+
 async function cmdPipeline(argv) {
   const [sub, ...rest] = argv;
+  process.stderr.write(PIPELINE_DEPRECATION);
   switch (sub) {
     case 'list':       return cmdPipelineList();
     case 'get':        return cmdPipelineGet(rest);

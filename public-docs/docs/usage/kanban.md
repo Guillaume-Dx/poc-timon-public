@@ -315,6 +315,10 @@ write your own, for example a code step, a review allowed two rounds instead of
 three, and a merge, with no doc step. These are not the workflow templates of
 `timon pipeline`: a Kanban pipeline is what runs after a task, step by step.
 
+Kanban pipelines replace those legacy templates: the **Pipelines (legacy)** page
+(`/pipelines`), `timon pipeline` and the `pipeline_*` agent tools still work, and
+say they are deprecated. New work belongs in Kanban pipelines.
+
 The built-ins are listed and readable, but read-only: to start from one,
 duplicate it, then change the copy.
 

@@ -327,15 +327,28 @@ export type PluginContext = {
    * `pluginPolicy.spawn` approval and one unit of quota per step, all or nothing:
    * refused, `code: 'forbidden'` and no step opens. Errors carry a `code`
    * (`PluginAutomationErrorCode`).
+   * @deprecated Legacy templates, kept working unchanged. Kanban pipelines
+   * replace them (https://docs.timon-ai.com/usage/kanban#custom-pipelines);
+   * their plugin facade is `ctx.kanban.pipelines`.
    */
   pipelines: {
+    /** @deprecated Read Kanban pipelines instead (`ctx.kanban.pipelines`). */
     list(): Promise<Array<PluginPipeline | PluginOwnPipeline>>;
+    /** @deprecated Read Kanban pipelines instead (`ctx.kanban.pipelines`). */
     get(pipelineId: string): Promise<PluginPipeline | PluginOwnPipeline | undefined>;
+    /** @deprecated Write Kanban pipelines instead (`ctx.kanban.pipelines`). */
     create(input: PluginPipelineInput): Promise<PluginOwnPipeline>;
-    /** `false` for a pipeline the plugin cannot see. */
+    /**
+     * `false` for a pipeline the plugin cannot see.
+     * @deprecated Write Kanban pipelines instead (`ctx.kanban.pipelines`).
+     */
     delete(pipelineId: string): Promise<boolean>;
+    /** @deprecated A task follows its Kanban pipeline on its own (`ctx.kanban.pipelines`). */
     run(pipelineId: string, input?: Record<string, unknown>): Promise<PluginPipelineRun>;
-    /** `undefined` for a run the caller could not have started. */
+    /**
+     * `undefined` for a run the caller could not have started.
+     * @deprecated A task follows its Kanban pipeline on its own (`ctx.kanban.pipelines`).
+     */
     runStatus(runId: string): Promise<PluginPipelineRunStatus | undefined>;
   };
   /**
@@ -735,6 +748,8 @@ export type PluginContext = {
      * `events:subscribe` and a read permission of the entity (`routines:read`,
      * `triggers:read`, `pipelines:read`, `workflows:read`; the write/run ones
      * count). The final status of a workflow run is the `workflow_run` event.
+     * The four `pipeline_*` kinds are deprecated with `ctx.pipelines`: they
+     * still fire for the legacy templates, Kanban pipelines replace them.
      */
     on<K extends PluginAutomationEventKind>(kind: K, handler: (ev: PluginAutomationEventMap[K]) => void | Promise<void>): () => void;
     /**
