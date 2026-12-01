@@ -176,17 +176,17 @@ export const tools = [
       required: ['branch'],
     },
   },
-  { name: 'pipeline_list', title: 'List pipelines', description: 'Lists the multi-agent pipeline templates (CLI `timon pipeline list`).', inputSchema: { type: 'object', properties: {} } },
+  { name: 'pipeline_list', title: 'List pipelines', description: 'Deprecated: use kanban_pipeline_* / timon task pipeline (Kanban pipelines replace these templates). Lists the multi-agent pipeline templates (CLI `timon pipeline list`).', inputSchema: { type: 'object', properties: {} } },
   {
     name: 'pipeline_get',
     title: 'Read a pipeline',
-    description: 'Reads one pipeline template (CLI `timon pipeline get`).',
+    description: 'Deprecated: use kanban_pipeline_* / timon task pipeline (Kanban pipelines replace these templates). Reads one pipeline template (CLI `timon pipeline get`).',
     inputSchema: { type: 'object', properties: { id: id('Pipeline') }, required: ['id'] },
   },
   {
     name: 'pipeline_create',
     title: 'Create a pipeline',
-    description: 'Creates a pipeline template (CLI `timon pipeline create`). `definition` is `{ steps: [...] }`.',
+    description: 'Deprecated: use kanban_pipeline_* / timon task pipeline (Kanban pipelines replace these templates). Creates a pipeline template (CLI `timon pipeline create`). `definition` is `{ steps: [...] }`.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -200,7 +200,7 @@ export const tools = [
   {
     name: 'pipeline_run',
     title: 'Run a pipeline',
-    description: 'Runs a pipeline; it produces Kanban tasks (CLI `timon pipeline run`). Follow it with pipeline_run_status.',
+    description: 'Deprecated: use kanban_pipeline_* / timon task pipeline (Kanban pipelines replace these templates). Runs a pipeline; it produces Kanban tasks (CLI `timon pipeline run`). Follow it with pipeline_run_status.',
     inputSchema: {
       type: 'object',
       properties: { id: id('Pipeline'), input: { type: 'object', description: 'Input of the run.' } },
@@ -210,13 +210,13 @@ export const tools = [
   {
     name: 'pipeline_run_status',
     title: 'Read a pipeline run',
-    description: 'State of a pipeline run (CLI `timon pipeline run-status`).',
+    description: 'Deprecated: use kanban_pipeline_* / timon task pipeline (Kanban pipelines replace these templates). State of a pipeline run (CLI `timon pipeline run-status`).',
     inputSchema: { type: 'object', properties: { run_id: id('Run') }, required: ['run_id'] },
   },
   {
     name: 'pipeline_delete',
     title: 'Delete a pipeline',
-    description: 'Deletes a pipeline template (CLI `timon pipeline delete`).',
+    description: 'Deprecated: use kanban_pipeline_* / timon task pipeline (Kanban pipelines replace these templates). Deletes a pipeline template (CLI `timon pipeline delete`).',
     inputSchema: { type: 'object', properties: { id: id('Pipeline') }, required: ['id'] },
   },
   {
