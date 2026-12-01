@@ -52,8 +52,8 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
-import { taskFallbackOf, taskRoleOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
-import type { OutputField, PipelineStep } from './pipeline-definition.js';
+import { pendingRootDefinitionOf, taskFallbackOf, taskRoleOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
+import type { OutputField, PipelineDefinition, PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import {
@@ -62,7 +62,7 @@ import {
 } from './git-integration.js';
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
 import { chainLanding } from './chain-landing.js';
-import { bypassMissionGrant, spawnWideningRefusal } from './users/privileged-overrides.js';
+import { accountOverrideAuthority, bypassMissionGrant, pipelineLlmRefusal, spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import { liveTaskHolder } from './task-launch-guard.js';
 import {
@@ -801,18 +801,21 @@ export type SeriesLlmChoice = { backend: string | null; model: string | null };
  */
 export function resolveRoleSpec(
   task: TaskRow,
+  /** The definition a root's first start freezes, when the caller already
+   *  read it (`pendingRootDefinitionOf`): the launch decides on that copy. */
+  rootDefinition?: PipelineDefinition | null,
 ): { backend: BackendName | null; model: string | null; permissionMode: string | null; roleMcpServers: string[] } {
   const cfg = loadConfig(task.agent_name);
   const slug = taskProjectSlug(task, cfg);
   // The role a user pipeline step declares, else the task's type.
-  const roleType = taskRoleOf(task);
+  const roleType = taskRoleOf(task, undefined, rootDefinition);
   const spec = slug ? readRoleSpec(slug, roleType) : undefined;
   const series = readSeriesRole(task, roleType);
   // Weakest to strongest: agent's own setting (default: agent config, project
   // role) < pipeline step's models (pre-filled by the pipeline) < series plan
   // override (chosen at launch, per role then per group) < the task's own
   // override (`userStepLlmOf`). `resolveTaskLlm` reads the same order.
-  const step = userStepLlmOf(task);
+  const step = userStepLlmOf(task, undefined, rootDefinition);
   const named = task.backend_override ?? series?.backend ?? step?.backend ?? spec?.backend ?? cfg.backend;
   assertBackendEnabled(named);
   // A backend that is named but not there (a provider mid-load, uninstalled, or
@@ -1035,6 +1038,31 @@ export function blockIfBackendCannot(task: TaskRow, backend: BackendName, attach
   if (!refusal) return false;
   console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${refusal.text}`);
   dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: refusal.text, blockedReasonCode: refusal.code });
+  return true;
+}
+
+/**
+ * BLOCKED when the user pipeline a root is about to freeze selects a backend
+ * its owner may not (`pipelineLlmRefusal`). The pipeline was judged when it
+ * was written and when the task chose it, but it may have changed since, and
+ * its writer may not be the task's owner: the launch is a deferred spawn on
+ * the owner's account, so it takes the owner's grid, as a task's own
+ * `backend_override` does. Only the root is judged: every later step of the
+ * chain reads the copy judged here. A task with no owning account comes from
+ * the operator (the daemon token) or the daemon itself, which a user pipeline
+ * reaches only through the operator: it is not restricted.
+ */
+export function blockIfPipelineDenied(task: TaskRow, definition: PipelineDefinition): boolean {
+  if (definition.builtin) return false;
+  const owner = task.owner_user_id ?? null;
+  const authority = owner ? accountOverrideAuthority(owner) : { relaxed: true, ceiling: null };
+  const refusal = pipelineLlmRefusal(definition.steps, authority);
+  if (!refusal) return false;
+  const reason = `The Kanban pipeline "${definition.id}" selects a model its owner's account may not use: ${refusal}. `
+    + 'Change the pipeline, or ask an administrator for the agents:privileged-config permission, then retry the task.';
+  console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${reason}`);
+  dbApi.insertAuditLog({ userId: owner, actor: 'daemon', action: 'task.override_denied', target: `task:${task.id} pipeline:${definition.id} — ${refusal}` });
+  dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason, blockedReasonCode: null });
   return true;
 }
 
@@ -1750,10 +1778,16 @@ async function dispatch(): Promise<void> {
       // worktree and its branch behind.
       if (blockIfExtrasWiden(task, effectiveAgentName)) continue;
 
+      // A root about to start freezes its chain's definition: read ONCE here,
+      // for its owner, judged, and handed to everything this launch decides
+      // and to the copy `assignTaskMission` freezes. Null for any other task,
+      // which reads its chain's frozen copy.
+      const rootDefinition = pendingRootDefinitionOf(task);
+      if (rootDefinition && blockIfPipelineDenied(task, rootDefinition)) continue;
       // The user pipeline step this task runs, if any: its instructions,
       // closing rules and models. Null for every built-in step.
-      const userStep = userPipelineStepOf(task);
-      const spec = resolveRoleSpec(task);
+      const userStep = userPipelineStepOf(task, rootDefinition);
+      const spec = resolveRoleSpec(task, rootDefinition);
       const { permissionMode, roleMcpServers } = spec;
       // Quota exhausted on the planned backend: we redirect AT SPAWN
       // rather than launching a mission that will die from the usage
@@ -1774,8 +1808,8 @@ async function dispatch(): Promise<void> {
         },
         // Fallback set explicitly on THIS task at creation — takes
         // priority over the series rule and the global setting (cf.
-        // fallbackFor). Else its user pipeline step's, at the same rank.
-        taskFallbackOf(task, userStepLlmOf(task)),
+        // fallbackFor). Its user pipeline step's comes under the series rule.
+        taskFallbackOf(task, userStepLlmOf(task, undefined, rootDefinition)),
       );
       // Frozen on the mission with the running agent's own pair when nothing
       // above it decided: the board reads what ran from there (#1109).
@@ -1908,7 +1942,7 @@ async function dispatch(): Promise<void> {
       // handed back to the queue, or the next tick would launch a twin.
       const reserved = claimed;
       claimed = null;
-      dbApi.assignTaskMission(taskId, missionId, reserved);
+      dbApi.assignTaskMission(taskId, missionId, reserved, rootDefinition);
       // Sets task_id + parent_agent + parent_mission_id on the mission
       // for the lineage graph. Both come from the mission that created the
       // task (creator_mission_id, set at kanban_add) — the one the

@@ -47,11 +47,13 @@ export type KanbanPipelineIssue = { path: (string | number)[]; message: string }
  * faulty field by its path. `not_found` (404): unknown, or not visible to the
  * caller (the two are not told apart, so an id cannot be probed). `forbidden`
  * (403): visible but not the caller's to change, a built-in included.
+ * `denied` (403): its steps select a backend the caller may not
+ * (`KanbanPipelineWriteOptions.authorize`).
  * `conflict` (409): the id is taken, or the pipeline changed meanwhile.
  */
 export class KanbanPipelineError extends Error {
   constructor(
-    readonly code: 'invalid' | 'not_found' | 'forbidden' | 'conflict',
+    readonly code: 'invalid' | 'not_found' | 'forbidden' | 'denied' | 'conflict',
     message: string,
     readonly issues: KanbanPipelineIssue[] = [],
   ) {
@@ -68,7 +70,21 @@ export type KanbanPipelineWriteOptions = {
   checkModels?: StepModelCheck;
   /** Clock, for the tests. */
   now?: () => number;
+  /**
+   * Whether the writer may select what the steps name (a backend, a fallback
+   * backend): a refusal text, or null. Run on the definition about to be
+   * stored, once it is valid; a refusal is a `denied` error and nothing is
+   * stored. Absent: no judgement (the operator's CLI, the tests).
+   */
+  authorize?: (definition: PipelineDefinition) => string | null;
 };
+
+/** Runs `opts.authorize` on a definition about to be stored. */
+function authorized(def: PipelineDefinition, opts: KanbanPipelineWriteOptions): PipelineDefinition {
+  const refusal = opts.authorize?.(def);
+  if (refusal) throw new KanbanPipelineError('denied', refusal);
+  return def;
+}
 
 /** A user pipeline may only run on agents of a project role, which are named
  *  after the task types (`timon project roles`). */
@@ -346,6 +362,20 @@ export function getKanbanPipeline(id: string, viewer: DbViewer | null | undefine
   return fromRow(row);
 }
 
+/**
+ * A pipeline by id as the account `ownerUserId` sees it, for the moments no
+ * request is left to read the viewer from (a series plan answered for a
+ * mission, a task the dispatcher launches for its owner). No owning account
+ * (a single-user install, the operator's CLI) reads unscoped, as every other
+ * read of such a row does; an account that no longer exists sees nothing.
+ */
+export function getKanbanPipelineForAccount(id: string, ownerUserId: string | null): KanbanPipeline | null {
+  if (!ownerUserId) return getKanbanPipeline(id, null);
+  const owner = dbApi.getUserById(ownerUserId);
+  if (!owner) return null;
+  return getKanbanPipeline(id, { id: owner.id, isSuperadmin: owner.is_superadmin, permissions: dbApi.listPermissionsForUser(owner.id) });
+}
+
 /** The visible row, or why the viewer may not write it. */
 function writableRow(id: string, viewer: DbViewer | null | undefined): KanbanPipelineRow {
   if (isBuiltinPipelineId(id)) throw new KanbanPipelineError('forbidden', `"${id}" is a built-in pipeline: duplicate it to change it`);
@@ -425,7 +455,7 @@ export function createKanbanPipeline(
   const body = parseBody(kanbanPipelineCreateSchema, input);
   if (body.id !== undefined) claimedId(body.id);
   const id = body.id ?? freeIdFrom(body.name);
-  const def = validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels);
+  const def = authorized(validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels), opts);
   return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
 }
 
@@ -458,6 +488,7 @@ export function updateKanbanPipeline(
     builtin: false,
     steps: body.steps ?? current!.definition.steps,
   }, opts.checkModels);
+  authorized(def, opts);
   const now = (opts.now ?? Date.now)();
   if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
@@ -484,7 +515,7 @@ export function duplicateKanbanPipeline(
   const name = body.name ?? `${source.definition.name} (copy)`.slice(0, 120);
   const id = body.id ?? freeIdFrom(`${source.definition.id}-copy`);
   const steps: unknown[] = structuredClone(source.definition.steps);
-  const def = validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels);
+  const def = authorized(validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels), opts);
   return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
 }
 

@@ -9,17 +9,43 @@
 import { dbApi, isTaskType, type TaskRow, type TaskType } from './db.js';
 import type { PipelineDefinition, PipelineStep } from './pipeline-definition.js';
 import type { TaskFallbackOverride } from './backend-fallback.js';
-import { definitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
+import { builtinDefinitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
 import { isDaemonChainStep } from './pipeline-chain.js';
+import { getKanbanPipelineForAccount } from './kanban-pipelines.js';
 
 export type UserPipelineStep = { definition: PipelineDefinition; step: PipelineStep };
 
 /**
+ * The definition a root code task's first start freezes for its whole chain,
+ * or null when `task` is not such a root (a step of a started chain, a repair
+ * iteration, a root that started before copies existed, any other type).
+ *
+ * A user pipeline is read for the task's owner, as their own request would
+ * read it (`getKanbanPipelineForAccount`): the id was checked against the
+ * creator when the task was created, but the row behind it may have been
+ * deleted and its id taken by another account since. A pipeline the owner
+ * no longer sees runs as `full`, as a deleted one always did.
+ *
+ * Each call reads the row again: the dispatcher reads it ONCE per launch and
+ * hands that copy to everything that launch decides (prompt, models,
+ * fallback, authorization, the frozen copy), so an edit landing mid-dispatch
+ * cannot give the agent one contract and its closing another.
+ */
+export function pendingRootDefinitionOf(task: TaskRow): PipelineDefinition | null {
+  if (task.type !== 'code' || task.verification_root_id || task.started_at != null) return null;
+  if (dbApi.getChainPipeline(task.id)) return null;
+  const id = task.pipeline;
+  if (id == null || isBuiltinPipelineId(id)) return builtinDefinitionFor(id);
+  return getKanbanPipelineForAccount(id, task.owner_user_id ?? null)?.definition ?? builtinDefinitionFor(null);
+}
+
+/**
  * The user pipeline step `task` runs: the step of its kind in its chain's
  * frozen copy. A root code task that has not started yet has no copy: it
- * reads the definition its first start is about to freeze (`definitionFor`),
- * which the dispatcher needs to write its prompt just before that start.
+ * reads the definition its first start is about to freeze, `rootDefinition`
+ * when the caller already read it (the dispatcher, see
+ * `pendingRootDefinitionOf`), else read here.
  * Null for a built-in chain, a task outside any code chain, and a task the
  * definition has no part step for (a review created by hand in a chain with
  * no review step).
@@ -30,7 +56,7 @@ export type UserPipelineStep = { definition: PipelineDefinition; step: PipelineS
  * dependency but run as ordinary tasks, with no step instructions, contract or
  * models.
  */
-export function userPipelineStepOf(task: TaskRow): UserPipelineStep | null {
+export function userPipelineStepOf(task: TaskRow, rootDefinition?: PipelineDefinition | null): UserPipelineStep | null {
   let chain;
   try {
     chain = dbApi.chainDefinitionOf(task);
@@ -39,8 +65,8 @@ export function userPipelineStepOf(task: TaskRow): UserPipelineStep | null {
   }
   let definition: PipelineDefinition | null = null;
   if (chain.source === 'frozen') definition = chain.definition;
-  else if (chain.rootId === task.id && task.type === 'code' && !task.verification_root_id && !dbApi.getChainPipeline(task.id)) {
-    definition = definitionFor(task.pipeline);
+  else if (chain.rootId === task.id) {
+    definition = rootDefinition !== undefined ? rootDefinition : pendingRootDefinitionOf(task);
   }
   if (!definition || definition.builtin || !chain.rootId) return null;
   // A merge hangs off the code step only in a pipeline with no review.
@@ -72,21 +98,22 @@ export type StepLlmCache = { userRoots?: ReadonlySet<string> };
  * names a user pipeline itself (a root that has not started yet). Keeps a
  * board of built-in chains as cheap as it was.
  */
-function cheapUserStepOf(task: TaskRow, cache?: StepLlmCache): UserPipelineStep | null {
+function cheapUserStepOf(task: TaskRow, cache?: StepLlmCache, rootDefinition?: PipelineDefinition | null): UserPipelineStep | null {
   if (!['code', 'review', 'merge', 'doc'].includes(task.type)) return null;
+  if (rootDefinition) return userPipelineStepOf(task, rootDefinition);
   const roots = cache?.userRoots ?? dbApi.listUserChainRoots();
   if (cache && !cache.userRoots) cache.userRoots = roots;
   const namesUser = task.pipeline != null && !isBuiltinPipelineId(task.pipeline);
   if (roots.size === 0 && !namesUser) return null;
-  return userPipelineStepOf(task);
+  return userPipelineStepOf(task, rootDefinition);
 }
 
 /**
  * The project role whose agent, role settings and series choice a task runs
  * on: the role its user pipeline step declares, else its own type, as always.
  */
-export function taskRoleOf(task: TaskRow, cache?: StepLlmCache): TaskType {
-  const role = cheapUserStepOf(task, cache)?.step.role;
+export function taskRoleOf(task: TaskRow, cache?: StepLlmCache, rootDefinition?: PipelineDefinition | null): TaskType {
+  const role = cheapUserStepOf(task, cache, rootDefinition)?.step.role;
   return role && isTaskType(role) ? role : task.type as TaskType;
 }
 
@@ -105,10 +132,11 @@ export type StepLlm = Pick<PipelineStep, 'backend' | 'model' | 'fallbackBackend'
  *
  * Cheap on a board of built-in chains: a task is only resolved when a user
  * chain exists at all (one query, memoised in `cache`), or when it names a
- * user pipeline itself (a root that has not started yet).
+ * user pipeline itself (a root that has not started yet). `rootDefinition`:
+ * see `userPipelineStepOf`.
  */
-export function userStepLlmOf(task: TaskRow, cache?: StepLlmCache): StepLlm | null {
-  const step = cheapUserStepOf(task, cache)?.step;
+export function userStepLlmOf(task: TaskRow, cache?: StepLlmCache, rootDefinition?: PipelineDefinition | null): StepLlm | null {
+  const step = cheapUserStepOf(task, cache, rootDefinition)?.step;
   if (!step) return null;
   const { backend, model, fallbackBackend, fallbackModel } = step;
   if (!backend && !model && !fallbackBackend && !fallbackModel) return null;

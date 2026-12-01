@@ -14,7 +14,8 @@ import { codeCloseRefusal, effectiveMergeSha, evaluateCodeDone, inspectGitBranch
 export { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from '../../code-gate.js';
 import { config } from '../../config/load.js';
 import { FALLBACK_SCOPES, TASK_TYPES, db, dbApi, isFallbackScope, isTaskType, normalizeTaskStatusInput, rowVisible, type MissionRunnerRow, type TaskDeleteOutcome, type TaskDeleteResult, type TaskRow, type TaskType } from '../../db.js';
-import { isCodeOnlyPipeline } from '../../pipeline-modes.js';
+import { isBuiltinPipelineId, isCodeOnlyPipeline } from '../../pipeline-modes.js';
+import { getKanbanPipeline } from '../../kanban-pipelines.js';
 import { forbidden, forbiddenBody, isPersonAuth, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { describeRouting, missionLlm, previewTaskRouting, resolveTaskLlm, type SeriesLlmChoice, type TaskLlmCache, type TaskRouting } from '../../dispatcher.js';
@@ -41,7 +42,7 @@ import { loadConfig } from '../../agent-config.js';
 import { readSkillsAllowedTools } from '../../skills.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import {
-  canonicalizePermissionMode, isPrivilegedCaller, llmChoiceRefusal, overrideAuthority, rejectOverride, spawnWideningDenied, taskOverrideRefusal,
+  canonicalizePermissionMode, isPrivilegedCaller, llmChoiceRefusal, overrideAuthority, pipelineLlmRefusal, rejectOverride, spawnWideningDenied, taskOverrideRefusal,
   type TaskOverrides,
 } from '../../users/privileged-overrides.js';
 import { existsSync } from 'node:fs';
@@ -622,6 +623,21 @@ function pipelineWideningDenied(req: express.Request, definition: PipelineDefini
 }
 
 /**
+ * A task that chooses a user Kanban pipeline runs its steps on the backends
+ * they name, a deferred spawn like a `backend_override`: a caller the override
+ * gate would refuse one of them is refused the pipeline (audited the same
+ * way). Called once the pipeline is known to be visible to the caller.
+ */
+function pipelineSelectionDenied(req: express.Request, pipeline: string | null | undefined): string | null {
+  if (pipeline == null || isBuiltinPipelineId(pipeline) || isPrivilegedCaller(req)) return null;
+  const chosen = getKanbanPipeline(pipeline, viewerFromRequest(req));
+  if (!chosen) return null;
+  const refusal = pipelineLlmRefusal(chosen.definition.steps, overrideAuthority(req));
+  if (refusal) auditRequest(req, 'task.override_denied', `pipeline:${pipeline} — ${refusal}`);
+  return refusal ? `the chosen Kanban pipeline: ${refusal}` : null;
+}
+
+/**
  * The agent's config plus the extras `task` already carries: what an edit of
  * that task keeps. Its extra skills count by the tools they pre-authorise.
  */
@@ -799,6 +815,11 @@ export function createTaskFromBody(
   const fieldRefusal = taskPipelineRefusal(body.pipeline, viewerFromRequest(req)) ?? backendRefusal(body) ?? projectRefusal(body.project)
     ?? planGroupRefusal(body.plan_group);
   if (fieldRefusal) return { status: 400, json: { ...apiError('task_field_invalid', fieldRefusal, { detail: fieldRefusal }) } };
+  // Choosing a Kanban pipeline selects the backends its steps name: judged
+  // like this task's own overrides, against the creator (the dispatcher
+  // judges the copy it freezes again, against the task's owner).
+  const pipelineLlm = pipelineSelectionDenied(req, body.pipeline);
+  if (pipelineLlm) return { status: 403, json: { ...forbiddenBody(req, { kind: 'override', reason: pipelineLlm }) } };
   const planGroup = parsePlanGroup(body.plan_group);
   // Same discipline: a `scheduled_at` as an ISO string was stored as is,
   // then compared numerically at dispatch → the task never left (or

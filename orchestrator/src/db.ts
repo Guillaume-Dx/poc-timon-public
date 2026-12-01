@@ -5876,8 +5876,12 @@ export const dbApi = {
     return releaseTaskClaimStmt.run(Date.now(), claimed.id, claimed.mission_id ?? null).changes === 1;
   },
   /** `claimed`: the row `claimTaskForDispatch` returned, so the change readers
-   *  see is the PENDING → IN_PROGRESS the reservation made silently. */
-  assignTaskMission(id: string, missionId: string, claimed?: TaskRow): void {
+   *  see is the PENDING → IN_PROGRESS the reservation made silently.
+   *  `rootDefinition`: the definition the dispatcher read and judged for this
+   *  launch (`pendingRootDefinitionOf`), frozen as is, so the chain closes and
+   *  chains on the very copy its first prompt was written from. Absent, the
+   *  stored definition is read here (callers that launch no prompt). */
+  assignTaskMission(id: string, missionId: string, claimed?: TaskRow, rootDefinition?: PipelineDefinition | null): void {
     const prev = claimed ?? getTaskStmt.get(id) as TaskRow | undefined;
     assignTaskMissionStmt.run(missionId, Date.now(), id);
     // execution = new reporting cycle: the
@@ -5899,7 +5903,7 @@ export const dbApi = {
       const now = Date.now();
       const started = markTaskStartedStmt.run(now, id).changes === 1;
       if (started && prev?.type === 'code' && !prev.verification_root_id) {
-        const copy = freezePipelineCopy(definitionFor(prev.pipeline));
+        const copy = freezePipelineCopy(rootDefinition ?? definitionFor(prev.pipeline));
         insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, now);
       }
       return started;
