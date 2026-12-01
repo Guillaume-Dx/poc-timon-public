@@ -786,10 +786,14 @@ the whole chain then follows that copy until its end:
   started keeps the version it started with; the next tasks follow the new
   one.
 - **Deleted**: the chains that use it keep running on their copy. New tasks
-  can no longer name it. A pipeline picked in an earlier draft of the planner
-  card, proposed by the agent or kept in a preset, and deleted since, is
-  replaced by `full`, and the card says so; a group's pipeline too: the group
-  follows `full`, not the series pipeline.
+  can no longer name it. A task created with it that has not started yet
+  falls back to nothing: at its first dispatch it is blocked with the reason,
+  before any mission starts or any copy is frozen, and stays blocked until you
+  create it again with another pipeline. The same happens when its owner can
+  no longer see the pipeline. Before any task exists, the planner card
+  replaces it with `full` and says so: a pipeline picked in an earlier draft
+  of the card, proposed by the agent or kept in a preset, and deleted since; a
+  group's pipeline too (the group follows `full`, not the series pipeline).
 - **Its plugin is gone**: when the plugin that provides one of its steps is
   disabled or removed, a job that reaches that step waits, and its pilot and
   owner are told; it runs the step once the plugin is back, never a built-in
