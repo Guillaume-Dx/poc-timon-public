@@ -205,12 +205,20 @@ export function uniqueFieldName(step: PipelineStepView): string {
   for (let n = 2; ; n++) if (!step.output[`field_${n}`]) return `field_${n}`;
 }
 
+/** Can `from` be renamed `name` on this step? Not onto another field's name:
+ *  the two would merge into one and the source's proofs would read the other. */
+export function canRenameField(step: PipelineStepView, from: string, name: string): boolean {
+  return from === name || !Object.prototype.hasOwnProperty.call(step.output, name);
+}
+
 /**
  * Sets the field `name` (renamed from `from` when given), keeping the fields'
- * order. A proof that named the old name follows the rename.
+ * order. A proof that named the old name follows the rename. A rename onto a
+ * name another field already holds changes nothing (`canRenameField`).
  */
 export function setOutputField(step: PipelineStepView, name: string, field: PipelineOutputField, from?: string): PipelineStepView {
   const source = from ?? name;
+  if (!canRenameField(step, source, name)) return step;
   const output: Record<string, PipelineOutputField> = {};
   let placed = false;
   for (const [key, value] of Object.entries(step.output)) {
@@ -276,8 +284,14 @@ export function hasChanges(saved: Pick<KanbanPipelineView, 'name' | 'steps'> | n
   return JSON.stringify(definitionBody(saved)) !== JSON.stringify(definitionBody(draft));
 }
 
+/**
+ * The id of a pipeline not saved yet: outside the grammar of a stored id
+ * (`SLUG`), so no pipeline the daemon names — "New pipeline" becomes
+ * `new-pipeline` — is ever taken for the draft.
+ */
+export const NEW_PIPELINE_ID = ':new';
+
 /** A pipeline not saved yet: one code step, terminal. `version` 0 says so. */
-export const NEW_PIPELINE_ID = 'new-pipeline';
 
 export function newPipelineDraft(name: string): KanbanPipelineView {
   return {

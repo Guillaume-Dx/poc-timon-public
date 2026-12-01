@@ -62,7 +62,8 @@ export type PipelineEditorValue = {
   duplicate: (id: string, name?: string) => Promise<boolean>;
   /** Deletes one of the account's pipelines. The caller confirms first. */
   remove: (id: string) => Promise<boolean>;
-  /** A write is running. */
+  /** A write is running: `edit` is refused until it ends, so what was sent
+   *  is what stays once it is stored. */
   saving: boolean;
   /** The last save found the pipeline changed elsewhere: reload it to go on. */
   conflict: boolean;

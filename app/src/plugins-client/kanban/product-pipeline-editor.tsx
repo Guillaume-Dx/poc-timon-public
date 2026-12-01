@@ -449,153 +449,156 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
   return (
     <aside data-pipeline-inspector={step.id} aria-label={t('kanbanPipelines.inspector.label')}
       className="timon-island flex w-full flex-none flex-col gap-4 p-4 lg:w-80 lg:overflow-y-auto">
-      <header className="flex items-center gap-3">
-        <KindTile kind={step.kind} size="md" />
-        <div className="flex min-w-0 flex-1 flex-col">
-          <span className="truncate text-[14px] font-semibold">{stepTitle(step)}</span>
-          <span className="text-[11.5px] text-muted-foreground">
-            {t(step.scope === 'job' ? 'kanbanPipelines.inspector.oncePerJob' : 'kanbanPipelines.inspector.perPart')}
-            {!editing && <>{' · '}{t('kanbanPipelines.readOnly')}</>}
-          </span>
-        </div>
-        {editing && canRemoveStep(pipeline.steps, step.id) && (
-          <button type="button" data-step-remove={step.id}
-            aria-label={t('kanbanPipelines.edit.removeStep', { step: stepTitle(step) })}
-            title={t('kanbanPipelines.edit.removeStep', { step: stepTitle(step) })}
-            onClick={() => editor.edit({ name: pipeline.name, steps: removeStep(pipeline.steps, step.id) })}
-            className="grid size-8 flex-none place-items-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
-            <Trash2 className="size-4" aria-hidden />
-          </button>
-        )}
-      </header>
-      <IssueLines issues={headIssues} />
-
-      {behaviours.length > 0 && (
-        <Section title={t('kanbanPipelines.inspector.builtinBehaviour')}>
-          {behaviours.map((b) => (
-            <p key={b} data-behaviour-line className="m-0 text-[12px] text-muted-foreground">{t(`kanbanPipelines.behaviour.${b}`)}</p>
-          ))}
-          <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.builtinBehaviourNote')}</p>
-        </Section>
-      )}
-
-      <Section title={t('kanbanPipelines.inspector.agent')}>
-        {editing ? <AgentFields editor={editor} pipeline={pipeline} step={step} /> : (
-          <>
-            <Row aside={editor.agents[step.role] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
-              {t('kanbanPipelines.runnerRole', { role: step.role })}
-            </Row>
-            <Row aside={modelText(step)}>{t('kanbanPipelines.inspector.models')}</Row>
-            {fallback && <Row aside={fallback}>{t('kanbanPipelines.inspector.fallback')}</Row>}
-            <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
-              <span className="font-medium">{t('kanbanPipelines.inspector.instructions')}</span>
-              <Chip tone={own ? 'accent' : 'muted'}>
-                {t(own ? 'kanbanPipelines.badge.ownInstructions' : 'kanbanPipelines.badge.noInstructions')}
-              </Chip>
-            </div>
-            <p className="m-0 whitespace-pre-wrap rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-              {own ? step.instructions : t('kanbanPipelines.inspector.noInstructionsHint')}
-            </p>
-          </>
-        )}
-        <Locked title={t('kanbanPipelines.inspector.generatedContext')}>
-          <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
-            {Array.from({ length: CONTEXT_LINES[step.kind] }, (_, i) => (
-              <li key={i}>{t(`kanbanPipelines.context.${step.kind}.${i}`)}</li>
-            ))}
-          </ul>
-          <p className="m-0 pt-1">{t('kanbanPipelines.context.asData')}</p>
-        </Locked>
-        {(step.kind === 'code' || step.kind === 'merge') && (
-          <Locked title={t('kanbanPipelines.inspector.workspaceRules')}>
-            <p className="m-0">{t(`kanbanPipelines.workspace.${step.kind}`)}</p>
-          </Locked>
-        )}
-        <Locked title={t('kanbanPipelines.inspector.closingRules')}>
-          <p className="m-0">
-            {required.length
-              ? t('kanbanPipelines.closing.required', { fields: required.join(', ') })
-              : t('kanbanPipelines.closing.none')}
-            {optional.length > 0 && ` ${t('kanbanPipelines.closing.optional', { fields: optional.join(', ') })}`}
-          </p>
-        </Locked>
-      </Section>
-
-      <Section title={t('kanbanPipelines.inspector.handsOver')}>
-        {editing ? <ContractFields editor={editor} pipeline={pipeline} step={step} /> : fields.length ? fields.map(([name, field]) => (
-          <div key={name} data-output-field={name} className="flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-[12px]">
-            <span className="font-medium">{name}</span>
-            <span className="min-w-0 flex-1 truncate text-muted-foreground">{fieldTypeText(field)}</span>
-            <span className="text-[11px] text-muted-foreground">
-              {t(field.required ? 'kanbanPipelines.inspector.required' : 'kanbanPipelines.inspector.optional')}
+      {/* While a save is in flight its draft stays as it was sent. */}
+      <fieldset disabled={editor.saving} className="contents">
+        <header className="flex items-center gap-3">
+          <KindTile kind={step.kind} size="md" />
+          <div className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate text-[14px] font-semibold">{stepTitle(step)}</span>
+            <span className="text-[11.5px] text-muted-foreground">
+              {t(step.scope === 'job' ? 'kanbanPipelines.inspector.oncePerJob' : 'kanbanPipelines.inspector.perPart')}
+              {!editing && <>{' · '}{t('kanbanPipelines.readOnly')}</>}
             </span>
           </div>
-        )) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.handsOverEmpty')}</p>}
-        <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.handsOverNote')}</p>
-      </Section>
+          {editing && canRemoveStep(pipeline.steps, step.id) && (
+            <button type="button" data-step-remove={step.id} disabled={editor.saving}
+              aria-label={t('kanbanPipelines.edit.removeStep', { step: stepTitle(step) })}
+              title={t('kanbanPipelines.edit.removeStep', { step: stepTitle(step) })}
+              onClick={() => editor.edit({ name: pipeline.name, steps: removeStep(pipeline.steps, step.id) })}
+              className="grid size-8 flex-none place-items-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
+              <Trash2 className="size-4" aria-hidden />
+            </button>
+          )}
+        </header>
+        <IssueLines issues={headIssues} />
 
-      <Section title={t('kanbanPipelines.leavesWhen')}>
-        {step.proof.length ? step.proof.map((proof, i) => {
-          const { key, vars } = proofText(proof);
-          const body = (
+        {behaviours.length > 0 && (
+          <Section title={t('kanbanPipelines.inspector.builtinBehaviour')}>
+            {behaviours.map((b) => (
+              <p key={b} data-behaviour-line className="m-0 text-[12px] text-muted-foreground">{t(`kanbanPipelines.behaviour.${b}`)}</p>
+            ))}
+            <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.builtinBehaviourNote')}</p>
+          </Section>
+        )}
+
+        <Section title={t('kanbanPipelines.inspector.agent')}>
+          {editing ? <AgentFields editor={editor} pipeline={pipeline} step={step} /> : (
             <>
-              <span className="font-medium">{t(key, vars)}</span>
-              <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
-              {/* A verdict that cannot be read is not a failed one: the review's own guard blocks it. */}
-              {proof.id === 'review_verdict' && (
-                <span data-unreadable className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.inspector.unreadableBlocks')}</span>
-              )}
+              <Row aside={editor.agents[step.role] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
+                {t('kanbanPipelines.runnerRole', { role: step.role })}
+              </Row>
+              <Row aside={modelText(step)}>{t('kanbanPipelines.inspector.models')}</Row>
+              {fallback && <Row aside={fallback}>{t('kanbanPipelines.inspector.fallback')}</Row>}
+              <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
+                <span className="font-medium">{t('kanbanPipelines.inspector.instructions')}</span>
+                <Chip tone={own ? 'accent' : 'muted'}>
+                  {t(own ? 'kanbanPipelines.badge.ownInstructions' : 'kanbanPipelines.badge.noInstructions')}
+                </Chip>
+              </div>
+              <p className="m-0 whitespace-pre-wrap rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+                {own ? step.instructions : t('kanbanPipelines.inspector.noInstructionsHint')}
+              </p>
             </>
-          );
-          return editing ? (
-            // Keyed by place and kind: a removed proof does not hand its popover to the next one.
-            <div key={`${i}:${proof.id}`} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-1">
-              <ProofRow editor={editor} pipeline={pipeline} step={step} index={i} otherwise={otherwise} issues={issuesOf(`proof.${i}`)}>
-                {body}
-              </ProofRow>
-            </div>
-          ) : (
-            <div key={i} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
-              {body}
-            </div>
-          );
-        }) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.noProof')}</p>}
-        {editing && (
-          <>
-            {/* A refusal about the proofs as a whole (a review without its verdict proof). */}
-            <IssueLines issues={issuesOf('proof').filter((i) => typeof i.path[3] !== 'number')} />
-            <AddProof editor={editor} pipeline={pipeline} step={step} />
-          </>
-        )}
-      </Section>
+          )}
+          <Locked title={t('kanbanPipelines.inspector.generatedContext')}>
+            <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+              {Array.from({ length: CONTEXT_LINES[step.kind] }, (_, i) => (
+                <li key={i}>{t(`kanbanPipelines.context.${step.kind}.${i}`)}</li>
+              ))}
+            </ul>
+            <p className="m-0 pt-1">{t('kanbanPipelines.context.asData')}</p>
+          </Locked>
+          {(step.kind === 'code' || step.kind === 'merge') && (
+            <Locked title={t('kanbanPipelines.inspector.workspaceRules')}>
+              <p className="m-0">{t(`kanbanPipelines.workspace.${step.kind}`)}</p>
+            </Locked>
+          )}
+          <Locked title={t('kanbanPipelines.inspector.closingRules')}>
+            <p className="m-0">
+              {required.length
+                ? t('kanbanPipelines.closing.required', { fields: required.join(', ') })
+                : t('kanbanPipelines.closing.none')}
+              {optional.length > 0 && ` ${t('kanbanPipelines.closing.optional', { fields: optional.join(', ') })}`}
+            </p>
+          </Locked>
+        </Section>
 
-      <Section title={t('kanbanPipelines.inspector.then')}>
-        <Row aside={next ? null : t(step.scope === 'job' ? 'kanbanPipelines.inspector.endOfJob' : 'kanbanPipelines.inspector.endOfChain')}>
-          <span data-then="pass" className="font-medium text-success">{t('kanbanPipelines.port.pass')}</span>
-          {' → '}
-          {next ? stepTitle(next) : t('kanbanPipelines.inspector.end')}
-        </Row>
-        {fail && (
-          <Row aside={!failRuns
-            ? t('kanbanPipelines.inspector.declaredOnly')
-            : loops ? t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations }) : null}>
-            <span data-then={loops ? 'loop' : 'fail'} data-declared={failRuns ? undefined : 'true'} className="font-medium text-destructive">
-              {t(loops ? 'kanbanPipelines.port.back' : 'kanbanPipelines.port.fail')}
-            </span>
+        <Section title={t('kanbanPipelines.inspector.handsOver')}>
+          {editing ? <ContractFields editor={editor} pipeline={pipeline} step={step} /> : fields.length ? fields.map(([name, field]) => (
+            <div key={name} data-output-field={name} className="flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-[12px]">
+              <span className="font-medium">{name}</span>
+              <span className="min-w-0 flex-1 truncate text-muted-foreground">{fieldTypeText(field)}</span>
+              <span className="text-[11px] text-muted-foreground">
+                {t(field.required ? 'kanbanPipelines.inspector.required' : 'kanbanPipelines.inspector.optional')}
+              </span>
+            </div>
+          )) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.handsOverEmpty')}</p>}
+          <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.handsOverNote')}</p>
+        </Section>
+
+        <Section title={t('kanbanPipelines.leavesWhen')}>
+          {step.proof.length ? step.proof.map((proof, i) => {
+            const { key, vars } = proofText(proof);
+            const body = (
+              <>
+                <span className="font-medium">{t(key, vars)}</span>
+                <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
+                {/* A verdict that cannot be read is not a failed one: the review's own guard blocks it. */}
+                {proof.id === 'review_verdict' && (
+                  <span data-unreadable className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.inspector.unreadableBlocks')}</span>
+                )}
+              </>
+            );
+            return editing ? (
+              // Keyed by place and kind: a removed proof does not hand its popover to the next one.
+              <div key={`${i}:${proof.id}`} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-1">
+                <ProofRow editor={editor} pipeline={pipeline} step={step} index={i} otherwise={otherwise} issues={issuesOf(`proof.${i}`)}>
+                  {body}
+                </ProofRow>
+              </div>
+            ) : (
+              <div key={i} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+                {body}
+              </div>
+            );
+          }) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.noProof')}</p>}
+          {editing && (
+            <>
+              {/* A refusal about the proofs as a whole (a review without its verdict proof). */}
+              <IssueLines issues={issuesOf('proof').filter((i) => typeof i.path[3] !== 'number')} />
+              <AddProof editor={editor} pipeline={pipeline} step={step} />
+            </>
+          )}
+        </Section>
+
+        <Section title={t('kanbanPipelines.inspector.then')}>
+          <Row aside={next ? null : t(step.scope === 'job' ? 'kanbanPipelines.inspector.endOfJob' : 'kanbanPipelines.inspector.endOfChain')}>
+            <span data-then="pass" className="font-medium text-success">{t('kanbanPipelines.port.pass')}</span>
             {' → '}
-            {stepTitle(fail)}
+            {next ? stepTitle(next) : t('kanbanPipelines.inspector.end')}
           </Row>
-        )}
-        {timeout && (
-          <Row aside={t('kanbanPipelines.inspector.declaredOnly')}>
-            <span data-then="timeout" data-declared="true" className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
-            {' → '}
-            {stepTitle(timeout)}
-          </Row>
-        )}
-        {step.terminal && <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.terminalNote')}</p>}
-        {editing && <TransitionFields editor={editor} pipeline={pipeline} step={step} stepName={stepTitle} />}
-      </Section>
+          {fail && (
+            <Row aside={!failRuns
+              ? t('kanbanPipelines.inspector.declaredOnly')
+              : loops ? t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations }) : null}>
+              <span data-then={loops ? 'loop' : 'fail'} data-declared={failRuns ? undefined : 'true'} className="font-medium text-destructive">
+                {t(loops ? 'kanbanPipelines.port.back' : 'kanbanPipelines.port.fail')}
+              </span>
+              {' → '}
+              {stepTitle(fail)}
+            </Row>
+          )}
+          {timeout && (
+            <Row aside={t('kanbanPipelines.inspector.declaredOnly')}>
+              <span data-then="timeout" data-declared="true" className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
+              {' → '}
+              {stepTitle(timeout)}
+            </Row>
+          )}
+          {step.terminal && <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.terminalNote')}</p>}
+          {editing && <TransitionFields editor={editor} pipeline={pipeline} step={step} stepName={stepTitle} />}
+        </Section>
+      </fieldset>
     </aside>
   );
 }
@@ -663,6 +666,7 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
             value={pipeline.name}
             maxLength={120}
             placeholder={t('kanbanPipelines.edit.untitled')}
+            disabled={editor.saving}
             onChange={(e) => editor.edit({ name: e.target.value, steps: pipeline.steps })}
             className={cn('h-8 w-64 max-w-full text-[15px] font-semibold', nameIssues.length && 'ring-1 ring-destructive')}
           />

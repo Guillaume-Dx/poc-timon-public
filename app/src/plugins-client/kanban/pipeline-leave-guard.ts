@@ -1,13 +1,15 @@
 'use client';
 
 /**
- * Asks before leaving a page that holds unsaved changes. Two ways out exist:
- * the browser's own (reload, closing the tab, typing an address), which only
- * `beforeunload` can question, and a link of the app, which a click listener
- * in the capture phase stops before Next's own handler sees it, asks, then
+ * Asks before leaving a page that holds unsaved changes. Two ways out can be
+ * questioned: the browser's own (reload, closing the tab, typing an address),
+ * through `beforeunload`, and a link of the app, which a click listener in
+ * the capture phase stops before Next's own handler sees it, asks, then
  * clicks again once the person agreed — so the link navigates as it always
- * does. The browser's back button is not caught: the App Router gives a page
- * no way to hold a history move.
+ * does. A history move inside the app (Back, Forward) and a move the app
+ * makes itself cannot be held: the App Router gives a page no way to. Those
+ * leave the drafts in `pipeline-draft-store.ts`, where the editor finds them
+ * again when the person comes back.
  */
 import { useEffect } from 'react';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';

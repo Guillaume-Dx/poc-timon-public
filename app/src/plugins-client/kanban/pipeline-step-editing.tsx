@@ -77,6 +77,7 @@ export function InsertStepButton({
         data-insert-after={afterId}
         aria-label={t('kanbanPipelines.edit.insertAfter', { step: afterId })}
         aria-expanded={open}
+        disabled={editor.saving}
         onClick={() => setOpen((o) => !o)}
         className="grid size-6 place-items-center rounded-full bg-card text-muted-foreground shadow-sm ring-1 ring-success/50 transition-colors hover:bg-primary hover:text-primary-foreground"
       >
@@ -225,10 +226,12 @@ export function AgentFields({
 // ─── Hands over (the contract) ───────────────────────────────────────────
 
 function FieldRow({
-  name, field, onChange, onRemove, issues,
+  name, field, taken, onChange, onRemove, issues,
 }: {
   name: string;
   field: PipelineOutputField;
+  /** The step's other field names: a rename onto one of them is refused. */
+  taken: readonly string[];
   onChange: (name: string, field: PipelineOutputField) => void;
   onRemove: () => void;
   issues: readonly PipelineIssue[];
@@ -237,7 +240,8 @@ function FieldRow({
   // valid, so a half-typed name never renames the field (nor its proofs).
   const [typedName, setTypedName] = useState(name);
   const [typedValues, setTypedValues] = useState(field.type === 'enum' ? field.values.join(', ') : '');
-  const nameValid = SLUG.test(typedName);
+  const nameTaken = typedName !== name && taken.includes(typedName);
+  const nameValid = SLUG.test(typedName) && !nameTaken;
   const values = parseEnumValues(typedValues);
   const valuesValid = values.length > 0 && values.every((v) => ENUM_VALUE.test(v)) && new Set(values).size === values.length;
   return (
@@ -266,6 +270,11 @@ function FieldRow({
           <Trash2 className="size-3.5" aria-hidden />
         </button>
       </div>
+      {nameTaken && (
+        <p data-field-name-taken className="m-0 text-[11.5px] text-destructive">
+          {t('kanbanPipelines.edit.fieldNameTaken', { field: typedName })}
+        </p>
+      )}
       {field.type === 'enum' && (
         <Input
           data-edit-field-values
@@ -302,6 +311,7 @@ export function ContractFields({
     <div data-edit-contract className="flex flex-col gap-1.5">
       {fields.map(([name, field]) => (
         <FieldRow key={name} name={name} field={field} issues={ofField(name)}
+          taken={fields.map(([other]) => other).filter((other) => other !== name)}
           onChange={(next, value) => patch(step.id, (s) => setOutputField(s, next, value, name))}
           onRemove={() => patch(step.id, (s) => removeOutputField(s, name))} />
       ))}

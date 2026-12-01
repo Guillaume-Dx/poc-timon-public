@@ -2460,7 +2460,7 @@ declare module '@timon/ui' {
     duplicate(id: string, name?: string): Promise<boolean>;
     /** Deletes one of the account's pipelines: confirm it with the person first. */
     remove(id: string): Promise<boolean>;
-    /** A write is running. */
+    /** A write is running: `edit` changes nothing until it ends, disable your fields. */
     saving: boolean;
     /** The last save found the pipeline changed elsewhere: offer `reload()`. */
     conflict: boolean;

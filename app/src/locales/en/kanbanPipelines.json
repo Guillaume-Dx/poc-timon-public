@@ -199,6 +199,7 @@
       "fallbackNever": "Never switch to another model when the quota runs out",
       "instructionsCount": "{count} / {max}",
       "fieldName": "Field name",
+      "fieldNameTaken": "This step already has a field named {field}.",
       "fieldType": "Field type",
       "fieldValues": "Values",
       "fieldValuesHint": "Values, separated by commas",

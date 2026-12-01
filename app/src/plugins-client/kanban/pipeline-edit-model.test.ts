@@ -9,8 +9,9 @@ import assert from 'node:assert/strict';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import {
-  canRemoveStep, defaultStep, failTargets, hasChanges, insertableKinds, insertStep, issueField, issueStep, newPipelineDraft, newProof,
-  normalizeLine, pipelineIssues, readIssues, removeOutputField, removeStep, setOutputField, setStepFallback, setStepModel, stepIssues,
+  canRemoveStep, canRenameField, defaultStep, failTargets, hasChanges, insertableKinds, insertStep, issueField, issueStep, NEW_PIPELINE_ID,
+  newPipelineDraft, newProof, normalizeLine, pipelineIssues, readIssues, removeOutputField, removeStep, setOutputField, setStepFallback,
+  setStepModel, SLUG, stepIssues,
   type PipelineIssue,
 } from './pipeline-edit-model';
 import type { PipelineStepView } from './pipeline-types';
@@ -126,6 +127,26 @@ test('models: from the agent clears the pair; "never switches" carries no fallba
   assert.equal(never.fallbackBackend, 'none');
   assert.equal('fallbackModel' in never, false);
   assert.equal('fallbackBackend' in setStepFallback(never, null), false);
+});
+
+test('renaming a contract field onto another field\'s name changes nothing: both fields and their proofs stay', () => {
+  const review = defaultStep('review', [defaultStep('code', [])]);
+  const withNote = setOutputField(review, 'note', { type: 'text', required: false });
+  assert.equal(canRenameField(withNote, 'note', 'verdict'), false);
+  assert.equal(canRenameField(withNote, 'note', 'note'), true, 'its own name is not a collision');
+  const collided = setOutputField(withNote, 'verdict', withNote.output.note!, 'note');
+  assert.equal(collided, withNote, 'refused, unchanged');
+  assert.deepEqual(Object.keys(collided.output), ['verdict', 'findings', 'note']);
+  assert.deepEqual(collided.output.verdict, review.output.verdict);
+  assert.deepEqual(collided.proof, [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }]);
+  // Two text fields: the case the daemon's schema would have let through.
+  const two = setOutputField(setOutputField(defaultStep('code', []), 'a', { type: 'text', required: true }), 'b', { type: 'text', required: true });
+  assert.deepEqual(Object.keys(setOutputField(two, 'a', two.output.b!, 'b').output), ['summary', 'a', 'b']);
+});
+
+test('the id of a new draft is outside the grammar of a stored one', () => {
+  assert.equal(SLUG.test(NEW_PIPELINE_ID), false);
+  assert.equal(newPipelineDraft('New pipeline').id, NEW_PIPELINE_ID);
 });
 
 test('renaming a contract field keeps its place and the proof that reads it', () => {
