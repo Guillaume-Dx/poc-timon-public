@@ -14,7 +14,8 @@ of selection and are confirmed before the page is left), and saves them with
 the version they were read at. `edit({ name, steps })` replaces the draft
 whole: keep every field of a step you do not change. A refused save comes
 back as `issues`, each naming its step and field; a pipeline changed
-elsewhere sets `conflict`. What a replacement must respect is in
+elsewhere sets `conflict`, settled by `resolveConflict()`: it reads the list
+again and only then drops the draft (a failed read keeps it, to retry). What a replacement must respect is in
 [Slots](../../public-docs/docs/plugins/slots.md), under
 `kanban.pipeline.editor`.
 

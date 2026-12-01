@@ -46,7 +46,8 @@ function StepLine({ step, editable, onInstructions }) {
  *     `duplicate(id)` instead when `canEdit`);
  *   - hand `edit()` the whole steps list, every field of a step kept;
  *   - show `issues` on their step (`issue.step`, else `steps[issue.path[1]]`)
- *     and `conflict` with a way to `reload()`.
+ *     and `conflict` with `resolveConflict()`, which reads the list again
+ *     before it drops the draft.
  */
 function PlainPipelineEditor() {
   const host = usePipelineEditor()
@@ -84,7 +85,8 @@ function PlainPipelineEditor() {
           : React.createElement('h2', { className: 'm-0 text-base font-semibold' }, pipeline.name),
         !host.canEdit ? React.createElement('p', { className: 'm-0 text-xs text-muted-foreground' }, t('readOnly')) : null,
         host.conflict ? React.createElement('p', { role: 'alert', className: 'm-0 text-sm' }, t('conflict'), ' ',
-          React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => { host.discard(); void host.reload() } }, t('reload'))) : null,
+          React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => void host.resolveConflict() }, t('reload')),
+          host.writeError ? React.createElement('span', { className: 'block text-xs text-muted-foreground' }, host.writeError) : null) : null,
         React.createElement('ol', { className: 'm-0 flex list-none flex-col gap-2 p-0' }, pipeline.steps.map((step) => React.createElement(React.Fragment, { key: step.id },
           React.createElement(StepLine, { step, editable, onInstructions: (text) => setInstructions(step.id, text) }),
           issuesOf(step.id).map((issue, i) => React.createElement('li', { key: i, role: 'alert', 'data-example-issue': step.id, className: 'text-xs text-destructive' }, issue.message))))),

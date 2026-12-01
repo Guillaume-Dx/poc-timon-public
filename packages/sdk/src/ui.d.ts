@@ -2454,6 +2454,8 @@ declare module '@timon/ui' {
     save(): Promise<boolean>;
     /** Drops the selected pipeline's unsaved changes. */
     discard(): void;
+    /** Settles a conflict: reads the list again, then drops the draft that conflicted; false (draft and conflict kept, `writeError` says why) when the read failed. */
+    resolveConflict(): Promise<boolean>;
     /** Starts a new pipeline, one code step, version 0 until saved. */
     create(name: string): void;
     /** Copies a pipeline into a new one of the account, then selects it. */
@@ -2462,7 +2464,7 @@ declare module '@timon/ui' {
     remove(id: string): Promise<boolean>;
     /** A write is running: `edit` changes nothing until it ends, disable your fields. */
     saving: boolean;
-    /** The last save found the pipeline changed elsewhere: offer `reload()`. */
+    /** The last save found the pipeline changed elsewhere: offer `resolveConflict()`. */
     conflict: boolean;
     /** Why the last write of the selected pipeline was refused, in the reader's language. */
     writeError: string | null;

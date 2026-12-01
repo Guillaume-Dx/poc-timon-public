@@ -652,9 +652,10 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
     });
     if (yes) await editor.remove(pipeline.id);
   };
+  // A reload that could not read the list keeps the draft and says why.
+  const [reloadFailed, setReloadFailed] = useState(false);
   const reloadAfterConflict = async () => {
-    editor.discard();
-    await editor.reload();
+    setReloadFailed(!(await editor.resolveConflict()));
   };
   return (
     <div className="flex flex-col gap-2 px-5 pt-4">
@@ -711,6 +712,7 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
           </Button>
         )}>
           <span data-pipeline-conflict>{t('kanbanPipelines.edit.conflict')}</span>
+          {reloadFailed && editor.writeError && <span data-pipeline-reload-error className="block">{editor.writeError}</span>}
         </Banner>
       ) : editor.issues.length > 0 ? (
         // The issues themselves are on their steps and fields: say only where to look.

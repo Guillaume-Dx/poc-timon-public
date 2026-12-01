@@ -1062,6 +1062,104 @@ test('Back out of the page and Forward again: the router cannot be held, the dra
   }
 });
 
+test('a save still running when the page is left ends once: the page mounted again waits for it and keeps no draft', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: async ({ url, method, body }) => {
+      if (url !== '/api/ui/kanban/pipelines') return undefined;
+      if (method === 'POST') {
+        await held;
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        stored = { ...userPipeline(), id: 'quick', name: sent.name, version: 1, steps: sent.steps };
+        return json(201, { pipeline: stored });
+      }
+      return stored ? Response.json({ pipelines: [...m.builtins, userPipeline(), stored] }) : undefined;
+    },
+  });
+  const posts = () => m.sent.filter((s) => s.method === 'POST' && s.url === '/api/ui/kanban/pipelines');
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-create]'), 'the New button');
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Quick');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => posts().length === 1, 'the POST');
+
+    // Left and back while the POST is held: the editor that sent it is gone.
+    await m.leaveAndReturn();
+    await m.until(() => !!document.querySelector('[data-pipeline-item=":new"]'), 'the draft, still pending');
+    await m.click(document.querySelector('[data-pipeline-item=":new"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the pending draft');
+    const save = () => document.querySelector('[data-pipeline-save]') as HTMLButtonElement;
+    assert.equal(save().disabled, true, 'the save still running is seen');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).disabled, true, 'the draft is held');
+    // Pressed anyway: nothing is sent a second time.
+    await m.React.act(async () => { save().click(); });
+    assert.equal(posts().length, 1);
+
+    await m.React.act(async () => { release(); });
+    await m.until(() => !!document.querySelector('[data-pipeline-item="quick"]'), 'the stored pipeline listed');
+    await m.until(() => !document.querySelector('[data-pipeline-item=":new"]'), 'no draft left');
+    assert.equal(posts().length, 1, 'one pipeline created');
+    assert.equal(document.querySelector('[data-unsaved-dot]'), null, 'nothing left unsaved');
+    const store = await import('./pipeline-draft-store');
+    assert.deepEqual(store.keptDrafts(''), {}, 'no draft kept for the next visit');
+    assert.equal(store.isWriting(''), false);
+
+    // And a further visit offers nothing to create again.
+    await m.leaveAndReturn();
+    await m.until(() => !!document.querySelector('[data-pipeline-item="quick"]'), 'the stored pipeline');
+    assert.equal(document.querySelector('[data-pipeline-item=":new"]'), null);
+    assert.equal(posts().length, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a conflict reload that cannot read the list keeps the draft and the conflict, and can be tried again', async () => {
+  let failReads = false;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return json(409, { error: 'pipeline "review-twice" is at version 3, not 2: reload it', code: 'kanban_pipeline_conflict' });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && failReads) return json(503, { error: 'the daemon is restarting' });
+      return undefined;
+    },
+  });
+  const name = () => (document.querySelector('[data-pipeline-name]') as HTMLInputElement).value;
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Review twice, strictly');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+
+    failReads = true;
+    const reads = () => m.sent.filter((s) => s.method === 'GET' && s.url === '/api/ui/kanban/pipelines').length;
+    const before = reads();
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-reload-error]'), 'the failed read said');
+    assert.equal(reads(), before + 1, 'the list was asked for');
+    assert.ok(document.querySelector('[data-pipeline-conflict]'), 'the conflict stays');
+    assert.ok(document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the pipeline stays on screen');
+    assert.equal(name(), 'Review twice, strictly', 'the draft is kept');
+    assert.ok(document.querySelector('[data-pipeline-item="review-twice"] [data-unsaved-dot]'), 'still marked unsaved');
+
+    failReads = false;
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'reloaded');
+    assert.equal(name(), 'Review twice', 'the stored version, once it was read');
+    assert.equal(document.querySelector('[data-pipeline-reload-error]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
 /** `examples/plugin-pipeline-editor`, loaded as the platform loads it: `react` and `@timon/ui` are the platform's own. */
 async function loadExample(): Promise<{ apply: (ctx: unknown) => () => void; cleanup: () => void }> {
   const source = readFileSync(resolve(process.cwd(), '..', 'examples', 'plugin-pipeline-editor', 'lib', 'client.js'), 'utf8');
@@ -1105,6 +1203,52 @@ test('the examples/plugin-pipeline-editor template edits and saves a pipeline wi
     assert.equal(body.version, 2);
     assert.equal(body.steps[0]!.instructions, 'Name the tests you ran.');
     assert.equal(body.steps[1]!.backend, 'claude', 'the fields it did not touch are kept');
+  } finally {
+    off();
+    example.cleanup();
+    await m.unmount();
+  }
+});
+
+test('the template settles a conflict through the host: the draft goes only once the list was read', async () => {
+  let failReads = false;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return json(409, { error: 'changed elsewhere', code: 'kanban_pipeline_conflict' });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && failReads) return json(503, { error: 'the daemon is restarting' });
+      return undefined;
+    },
+  });
+  const example = await loadExample();
+  const off = example.apply({ id: 'example-pipeline-editor', slots: {
+    register: (options: { slot: string }, Component: ComponentType) => m.slots.register({ ...options, pluginId: 'example-pipeline-editor' }, Component),
+  } });
+  const unsaved = () => !!document.querySelector('[data-example-pick="review-twice"]')?.textContent?.includes('unsaved');
+  const reloadButton = () => Array.from(document.querySelectorAll('[role="alert"] button')).find((b) => b.textContent === 'Reload') ?? null;
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-example-pick="review-twice"]'), 'the template\'s list');
+    await m.click(document.querySelector('[data-example-pick="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-example-pipeline="review-twice"]'), 'the user pipeline');
+    await type(m, document.querySelector('[data-example-name]'), 'Renamed here');
+    await m.click(document.querySelector('[data-example-save]'));
+    await m.until(() => !!reloadButton(), 'the conflict');
+
+    failReads = true;
+    await m.click(reloadButton());
+    await m.until(() => !!document.querySelector('[role="alert"]')?.textContent?.includes('restarting'), 'the failed read said');
+    assert.ok(reloadButton(), 'the conflict stays, to try again');
+    assert.equal(unsaved(), true, 'the draft is kept');
+    assert.equal((document.querySelector('[data-example-name]') as HTMLInputElement).value, 'Renamed here');
+
+    failReads = false;
+    await m.click(reloadButton());
+    await m.until(() => !reloadButton(), 'settled');
+    assert.equal(unsaved(), false, 'the draft dropped once the list was read');
+    assert.equal((document.querySelector('[data-example-name]') as HTMLInputElement).value, 'Review twice');
   } finally {
     off();
     example.cleanup();

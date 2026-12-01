@@ -56,6 +56,10 @@ export type PipelineEditorValue = {
   save: () => Promise<boolean>;
   /** Drops the selected pipeline's unsaved changes. */
   discard: () => void;
+  /** Settles the selected pipeline's conflict: reads the list again, and
+   *  only once it was read drops the draft that conflicted. False when the
+   *  read failed: the draft and the conflict stay, `writeError` says why. */
+  resolveConflict: () => Promise<boolean>;
   /** Starts a new pipeline (one code step), not saved until `save`. */
   create: (name: string) => void;
   /** Copies a pipeline (a built-in or one of the account's) and selects the copy. */
@@ -65,7 +69,7 @@ export type PipelineEditorValue = {
   /** A write is running: `edit` is refused until it ends, so what was sent
    *  is what stays once it is stored. */
   saving: boolean;
-  /** The last save found the pipeline changed elsewhere: reload it to go on. */
+  /** The last save found the pipeline changed elsewhere: `resolveConflict` to go on. */
   conflict: boolean;
   /** Why the last write of the selected pipeline was refused; null when none was. */
   writeError: string | null;
