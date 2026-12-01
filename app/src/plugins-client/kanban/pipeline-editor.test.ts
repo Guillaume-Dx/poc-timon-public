@@ -763,7 +763,7 @@ test('"Approved by you" is offered on any part step, once, and says who approves
     await m.click(inspector().querySelector('[data-proof-add="approved_by_human"]'));
     const row = () => inspector().querySelector('[data-proof-open="approved_by_human"]');
     await m.until(() => !!row(), 'the approval row');
-    assert.equal(inspector().querySelector('[data-proof-add="approved_by_human"]'), null, 'one approval per step');
+    assert.ok(!inspector().querySelector('[data-proof-add="approved_by_human"]'), 'one approval per step');
     assert.match(row()?.textContent ?? '', /^Approved by you/);
     // The review loops back to its code step: a request for changes goes there, bounded.
     assert.equal(row()?.closest('[data-proof]')?.getAttribute('data-otherwise'), 'loop');
@@ -773,7 +773,7 @@ test('"Approved by you" is offered on any part step, once, and says who approves
     await m.click(row());
     await m.until(() => !!document.querySelector('[data-proof-popover="approved_by_human"]'), 'the popover');
     const popover = document.querySelector('[data-proof-popover="approved_by_human"]')!;
-    assert.equal(popover.querySelector('[data-proof-field]'), null, 'the approval reads no field');
+    assert.ok(!popover.querySelector('[data-proof-field]'), 'the approval reads no field');
     assert.match(popover.querySelector('[data-proof-approvers]')?.textContent ?? '', /owner, or an administrator.*Never an agent/);
     assert.match(popover.textContent ?? '', /If changes are requested/);
     assert.match(popover.textContent ?? '', /Nothing expires/);
@@ -803,7 +803,7 @@ test('a read-only pipeline shows its approval without the popover', async () => 
     await openUserPipeline(m);
     await m.click(card('merge'));
     const inspector = document.querySelector('[data-pipeline-inspector="merge"]')!;
-    assert.equal(inspector.querySelector('[data-proof-open]'), null);
+    assert.ok(!inspector.querySelector('[data-proof-open]'));
     assert.match(inspector.querySelector('[data-proof="approved_by_human"]')?.textContent ?? '', /Approved by you.*the chain waits/);
   } finally {
     await m.unmount();
