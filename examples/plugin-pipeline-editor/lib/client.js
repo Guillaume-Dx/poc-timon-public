@@ -20,7 +20,7 @@ const t = createTranslator({
 /** One step, one line; its instructions editable when the pipeline is. */
 function StepLine({ step, editable, onInstructions }) {
   return React.createElement('li', { 'data-example-step': step.id, className: 'flex flex-col gap-1 rounded-lg bg-muted/50 px-3 py-2' },
-    React.createElement('span', { className: 'text-sm font-medium' }, t('step', { kind: step.kind, role: step.role })),
+    React.createElement('span', { className: 'text-sm font-medium' }, t('step', { kind: step.kind, role: step.role || 'daemon' })),
     editable
       ? React.createElement('textarea', {
         'aria-label': t('instructions', { step: step.id }),
