@@ -1,0 +1,197 @@
+/**
+ * Tests of the plugin step runner (plugin-job-steps.ts) and the hold it puts
+ * on a job's dependents (plugin-job-state.ts, task-deps-gate.ts): a
+ * registered kind runs once the job's parts are complete and its outcome
+ * drives the job; a timeout, a crash, a proof that does not hold fail it; a
+ * plugin that went away makes it wait, never a built-in fallback.
+ *
+ * The database is opened in a temporary TIMON_HOME: the imports are therefore
+ * dynamic, AFTER the environment is set.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { mkdtempSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-plugin-job-steps-test-'));
+
+const { db, dbApi } = await import('./db.js');
+const { createKanbanPipeline } = await import('./kanban-pipelines.js');
+const { registerPluginProof, registerPluginStepKind, resetStepRegistryForTests } = await import('./kanban-step-registry.js');
+const { advancePluginJob, runPluginStep } = await import('./plugin-job-steps.js');
+const { pluginJobHold, pluginJobOf } = await import('./plugin-job-state.js');
+const { taskDepsGate } = await import('./task-deps-gate.js');
+type TaskRow = import('./db.js').TaskRow;
+
+type Run = (ctx: { config: Record<string, unknown>; signal: AbortSignal }, job: { parts: { title: string }[] }) => unknown;
+
+function register(run: Run, opts: { timeoutMs?: number; check?: (value: unknown) => unknown; pluginId?: string } = {}) {
+  const pluginId = opts.pluginId ?? 'acme-notes';
+  const kind = registerPluginStepKind(pluginId, '1.0.0', {
+    id: 'post_summary', label: 'Post a summary', scope: 'job',
+    configFields: { title: { type: 'text' } }, outputFields: { posted: { type: 'boolean' } },
+    ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
+  }, run);
+  const proof = registerPluginProof(pluginId, '1.0.0', { id: 'is_true', label: 'Is true', fieldType: 'boolean' },
+    opts.check ?? ((value: unknown) => value === true));
+  return () => { kind.dispose(); proof.dispose(); };
+}
+
+const PASS: Run = async () => ({ outcome: 'pass', output: { posted: true } });
+
+let pipelineId = '';
+
+function reset(): void {
+  db.exec('DELETE FROM kanban_pipelines');
+  db.exec('DELETE FROM plugin_job_steps');
+  resetStepRegistryForTests();
+  // The pipeline is saved while its plugin is there.
+  const dispose = register(PASS);
+  pipelineId = createKanbanPipeline({
+    name: `Notes ${randomUUID().slice(0, 6)}`,
+    steps: [
+      { id: 'code', kind: 'code', role: 'code', terminal: true },
+      {
+        id: 'summary', kind: 'acme-notes:post_summary', scope: 'job', config: { title: 'Weekly' },
+        output: { posted: { type: 'boolean' } }, proof: [{ id: 'acme-notes:is_true', field: 'posted' }],
+      },
+    ],
+  }, null, { checkModels: () => [] }).definition.id;
+  dispose();
+}
+
+/** A started and finished code root following the pipeline, and a task that depends on it. */
+function job(): { root: TaskRow; dependent: TaskRow } {
+  const rootId = randomUUID();
+  dbApi.createTask(rootId, 'Add the export', 'tester', { type: 'code', pipeline: pipelineId });
+  dbApi.updateTaskStatus(rootId, 'IN_PROGRESS');
+  // The first launch freezes the chain's copy.
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'tester', 'plugin job steps');
+  dbApi.assignTaskMission(rootId, missionId);
+  dbApi.updateTaskStatus(rootId, 'DONE', { doneComment: 'done' });
+  const dependentId = randomUUID();
+  dbApi.createTask(dependentId, 'Next', 'tester', { type: 'chore', deps: [rootId] });
+  return { root: dbApi.getTask(rootId)!, dependent: dbApi.getTask(dependentId)! };
+}
+
+test('the frozen copy records the plugin, and a registered kind runs once the parts are complete', async () => {
+  reset();
+  const titles: string[] = [];
+  register(async (ctx, j) => {
+    titles.push(String(ctx.config.title), ...j.parts.map((p) => p.title));
+    return { outcome: 'pass', output: { posted: true } };
+  });
+  const { root, dependent } = job();
+  const copy = dbApi.chainDefinitionOf(root);
+  assert.equal(copy.source, 'frozen');
+  assert.deepEqual(copy.definition.plugins?.['acme-notes:post_summary'], { plugin: 'acme-notes', version: '1.0.0' });
+  // Before the step ran, the dependent waits for it.
+  const held = taskDepsGate(dependent);
+  assert.equal(held.ok, false);
+  assert.match(held.ok ? '' : held.waitingFor ?? '', /waits for the plugin step "summary" of its job, which has not run yet/);
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'passed');
+  assert.deepEqual(titles, ['Weekly', 'Add the export']);
+  assert.equal(taskDepsGate(dependent).ok, true);
+  const [row] = dbApi.listPluginJobSteps(root.id);
+  assert.equal(row?.status, 'passed');
+  assert.equal(row?.plugin_id, 'acme-notes');
+  assert.deepEqual(JSON.parse(row!.output!), { posted: true });
+});
+
+test('a fail outcome, a proof that does not hold or an output off contract fail the step and hold the dependents', async () => {
+  for (const [run, check, reason] of [
+    [async () => ({ outcome: 'fail', output: { posted: false } }), undefined, 'outcome_fail'],
+    [async () => ({ outcome: 'pass', output: { posted: false } }), undefined, 'proof_failed'],
+    [async () => ({ outcome: 'pass', output: { posted: 'yes' } }), undefined, 'invalid_output'],
+    [async () => ({ outcome: 'maybe' }), undefined, 'invalid_result'],
+    [PASS, () => { throw new Error('boom'); }, 'proof_failed'],
+  ] as [Run, ((v: unknown) => unknown) | undefined, string][]) {
+    reset();
+    register(run, { check });
+    const { root, dependent } = job();
+    assert.equal(await advancePluginJob(pluginJobOf(root)), 'failed', reason);
+    const [row] = dbApi.listPluginJobSteps(root.id);
+    assert.equal(row?.reason, reason);
+    assert.equal(row?.notified, 1);
+    const gate = taskDepsGate(dependent);
+    assert.equal(gate.ok, false, reason);
+    assert.match(gate.ok ? '' : gate.waitingFor ?? '', new RegExp(`failed \\(${reason}\\)`));
+    // A failed step is not run again on its own.
+    assert.equal(await advancePluginJob(pluginJobOf(root)), 'failed');
+  }
+});
+
+test('a run that outlives its time or throws is a fail, and its error text is never repeated', async () => {
+  reset();
+  let aborted = false;
+  register((ctx) => new Promise(() => { ctx.signal.addEventListener('abort', () => { aborted = true; }); }), { timeoutMs: 1000 });
+  const slow = job();
+  assert.equal(await advancePluginJob(pluginJobOf(slow.root)), 'failed');
+  assert.equal(dbApi.listPluginJobSteps(slow.root.id)[0]?.reason, 'timeout');
+  assert.equal(aborted, true);
+
+  reset();
+  register(() => { throw new Error('token ghp_leaked_value'); });
+  const logged: string[] = [];
+  const original = console.error;
+  console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
+  try {
+    const crash = job();
+    assert.equal(await advancePluginJob(pluginJobOf(crash.root)), 'failed');
+    assert.equal(dbApi.listPluginJobSteps(crash.root.id)[0]?.reason, 'crashed');
+  } finally {
+    console.error = original;
+  }
+  assert.ok(logged.some((l) => /threw \(Error\)/.test(l)));
+  assert.ok(!logged.some((l) => l.includes('ghp_leaked_value')));
+  const notes = db.prepare(`SELECT title, body FROM notifications`).all() as { title: string; body: string }[];
+  assert.ok(notes.length > 0);
+  assert.ok(!notes.some((n) => n.body.includes('ghp_leaked_value')));
+});
+
+test('a plugin that went away makes the job wait, never a built-in fallback, and it runs once the plugin is back', async () => {
+  reset();
+  const { root, dependent } = job();
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'waiting');
+  const [row] = dbApi.listPluginJobSteps(root.id);
+  assert.equal(row?.reason, 'plugin_missing');
+  assert.equal(row?.notified, 1);
+  const gate = taskDepsGate(dependent);
+  assert.equal(gate.ok, false);
+  assert.match(gate.ok ? '' : gate.waitingFor ?? '', /waits \(plugin_missing\)/);
+  // Another plugin providing the same name is not the one the copy records.
+  const definition = dbApi.chainDefinitionOf(root).definition;
+  const step = definition.steps[1]!;
+  const outcome = await runPluginStep({ ...definition, plugins: { ...definition.plugins, 'acme-notes:post_summary': { plugin: 'someone-else', version: '1' } } },
+    step, { id: 'j', project: null, pipeline: { id: 'p', version: 1 }, parts: [], outputs: {} });
+  assert.equal(outcome.reason, 'plugin_missing');
+  // Back: the step runs and the job is released.
+  register(PASS);
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'passed');
+  assert.equal(taskDepsGate(dependent).ok, true);
+});
+
+test('a part run again reopens the job: its plugin steps run anew once it is complete', async () => {
+  reset();
+  let runs = 0;
+  register(async () => { runs++; return { outcome: 'pass', output: { posted: true } }; });
+  const { root } = job();
+  await advancePluginJob(pluginJobOf(root));
+  dbApi.updateTaskStatus(root.id, 'IN_PROGRESS');
+  assert.equal(await advancePluginJob(pluginJobOf(dbApi.getTask(root.id)!)), 'reopened');
+  assert.deepEqual(dbApi.listPluginJobSteps(root.id), []);
+  dbApi.updateTaskStatus(root.id, 'DONE', { doneComment: 'again' });
+  assert.equal(await advancePluginJob(pluginJobOf(dbApi.getTask(root.id)!)), 'passed');
+  assert.equal(runs, 2);
+});
+
+test('a built-in chain is never held by the plugin step gate', () => {
+  reset();
+  const id = randomUUID();
+  dbApi.createTask(id, 'Built-in', 'tester', { type: 'code', pipeline: 'code-self' });
+  dbApi.updateTaskStatus(id, 'IN_PROGRESS');
+  assert.equal(pluginJobHold(dbApi.getTask(id)!), null);
+});
