@@ -54,14 +54,16 @@ export const PROOFS = [
 ] as const;
 export type ProofId = (typeof PROOFS)[number];
 
-export const IMPLEMENTED_PROOFS = ['review_verdict', 'merged_sha'] as const satisfies readonly ProofId[];
+export const IMPLEMENTED_PROOFS = ['review_verdict', 'merged_sha', 'approved_by_human'] as const satisfies readonly ProofId[];
 
-/** The field type a proof reads. A proof names a contract field instead of
- *  redeclaring it, so the contract and the proof cannot drift apart. */
+/** The proofs that read a contract field, and the field type each reads. A
+ *  proof names a contract field instead of redeclaring it, so the contract and
+ *  the proof cannot drift apart. `approved_by_human` reads no field: what it
+ *  proves is a person's decision, taken after the step closed. */
 const PROOF_FIELD_TYPE = {
   review_verdict: 'enum',
   merged_sha: 'git_sha',
-} as const satisfies Record<(typeof IMPLEMENTED_PROOFS)[number], FieldType>;
+} as const satisfies Record<Exclude<(typeof IMPLEMENTED_PROOFS)[number], 'approved_by_human'>, FieldType>;
 
 export const MAX_STEPS = 20;
 export const MAX_OUTPUT_FIELDS = 20;
@@ -89,6 +91,8 @@ const fieldSchema = z.discriminatedUnion('type', [
 const proofSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('review_verdict'), field: slug, equals: enumValue }),
   z.strictObject({ id: z.literal('merged_sha'), field: slug }),
+  // A person approves the step once its other proofs pass (`chain-approval.ts`).
+  z.strictObject({ id: z.literal('approved_by_human') }),
 ]);
 
 /** A backend or model id as the catalogue spells it (`claude`, `gpt-5.5`,
@@ -173,6 +177,25 @@ export const pipelineDefinitionSchema = z.strictObject({
       }
     }
     step.proof.forEach((proof, p) => {
+      if (proof.id === 'approved_by_human') {
+        // The chain waits for a person after this step: a built-in never does
+        // (its behaviour stays exactly what it always was), a step outside
+        // the part's chain has no chain to hold, and one approval is enough.
+        if (def.builtin) ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a built-in pipeline never waits for an approval' });
+        else if (step.scope !== 'part') ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'only a part step can wait for an approval' });
+        else if (step.proof.findIndex((other) => other.id === 'approved_by_human') !== p) {
+          ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a step waits for one approval at most' });
+        } else {
+          // Changes requested take the step's `fail` transition: a new code
+          // round, or a new review of the code. Nothing else can answer a
+          // person's comment (a merge or a doc again would redo the same).
+          const target = step.on.fail === undefined ? undefined : def.steps[indexOf.get(step.on.fail) ?? -1];
+          if (target && target.kind !== 'code' && target.kind !== 'review') {
+            ctx.addIssue({ code: 'custom', path: at('on', 'fail'), message: 'changes a person requests go back to a code or review step' });
+          }
+        }
+        return;
+      }
       const field = step.output[proof.field];
       if (!field) {
         ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: 'proof on a field missing from the output' });
@@ -204,3 +227,8 @@ export type PipelineDefinition = z.output<typeof pipelineDefinitionSchema>;
 export type PipelineStep = z.output<typeof pipelineStepSchema>;
 export type OutputField = z.output<typeof fieldSchema>;
 export type StepProof = z.output<typeof proofSchema>;
+
+/** Does the step wait for a person's approval once its other proofs pass? */
+export function requiresApproval(step: Pick<PipelineStep, 'proof'>): boolean {
+  return step.proof.some((p) => p.id === 'approved_by_human');
+}

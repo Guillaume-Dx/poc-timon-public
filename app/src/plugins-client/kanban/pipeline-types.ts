@@ -19,7 +19,9 @@ export type PipelineOutputField =
 
 export type PipelineStepProof =
   | { id: 'review_verdict'; field: string; equals: string }
-  | { id: 'merged_sha'; field: string };
+  | { id: 'merged_sha'; field: string }
+  /** A person approves the step once its other proofs pass: no field. */
+  | { id: 'approved_by_human' };
 
 export type PipelineTransitions = { pass?: string; fail?: string; timeout?: string };
 

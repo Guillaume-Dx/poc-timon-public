@@ -63,7 +63,8 @@
     },
     "proof": {
       "review_verdict": "{field} is {value}",
-      "merged_sha": "the merged sha ({field}) is a real commit"
+      "merged_sha": "the merged sha ({field}) is a real commit",
+      "approved_by_human": "approved by you"
     },
     "behaviour": {
       "ends_chain_without_changes": "Without changes on the branch, the chain ends here",
@@ -152,15 +153,20 @@
       "endOfJob": "end of the job",
       "maxRounds": "max {max} rounds",
       "declaredOnly": "declared, not run yet",
-      "terminalNote": "Reaching the end of this step releases the tasks that wait on the chain."
+      "terminalNote": "Reaching the end of this step releases the tasks that wait on the chain.",
+      "approvalBack": "If changes are requested: back to {step} with their comment, at most {max} rounds, then the chain's first code task is blocked",
+      "approvalForward": "If changes are requested: on to {step} with their comment",
+      "approvalWaits": "If changes are requested: the chain waits and its pilot is told, since the step has no way back to a code or review step"
     },
     "proofKind": {
       "review_verdict": "Verdict",
-      "merged_sha": "Merged commit"
+      "merged_sha": "Merged commit",
+      "approved_by_human": "Approved by you"
     },
     "proofHelp": {
       "review_verdict": "The step leaves when a choice field it hands over has the expected value.",
-      "merged_sha": "The step leaves when the sha it hands over is a real commit of the base branch."
+      "merged_sha": "The step leaves when the sha it hands over is a real commit of the base branch.",
+      "approved_by_human": "Once the step's other proofs pass, its chain waits until a person approves it or requests changes. Nothing expires."
     },
     "leave": {
       "title": "Leave with unsaved changes?",
@@ -217,7 +223,10 @@
       "maxIterations": "Max rounds",
       "timeoutTo": "Declare a timeout to {step} (not run yet)",
       "lineNote": "A pass always leads to the next step: a pipeline has no branches.",
-      "proofAdd": "Add a proof: {proof}"
+      "proofAdd": "Add a proof: {proof}",
+      "approvalWho": "Who can approve",
+      "approvalWhoText": "The task's owner, or an administrator, from the task on the board. Never an agent: a step cannot approve its own work.",
+      "approvalOtherwise": "If changes are requested"
     }
   }
 }

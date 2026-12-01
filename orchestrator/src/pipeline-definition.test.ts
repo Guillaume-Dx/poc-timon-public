@@ -193,3 +193,63 @@ test('a model id with spaces, or a fallback model with no fallback allowed, is r
   contradictory.steps[0]!.fallbackModel = 'gpt-5.5';
   assert.match(refusal(contradictory), /steps\.0\.fallbackModel: no fallback model when the fallback backend is "none"/);
 });
+
+/** A user copy of `full`: what an account would write starting from it. */
+function userCopy(): Record<string, unknown> & { steps: Record<string, unknown>[] } {
+  return { ...fullCopy(), id: 'mine', name: 'Mine', builtin: false };
+}
+
+test('an approval proof names no field and is accepted on any part step of a user pipeline', () => {
+  const def = userCopy();
+  for (const step of def.steps) (step.proof as unknown[]).push({ id: 'approved_by_human' });
+  const parsed = pipelineDefinitionSchema.safeParse(def);
+  assert.ok(parsed.success, parsed.error?.message);
+  assert.deepEqual(parsed.data.steps[0]!.proof, [{ id: 'approved_by_human' }]);
+  assert.deepEqual(parsed.data.steps[1]!.proof.at(-1), { id: 'approved_by_human' });
+});
+
+test('only the approval proof may leave its field out', () => {
+  const def = userCopy();
+  def.steps[2]!.proof = [{ id: 'merged_sha' }];
+  assert.match(refusal(def), /steps\.2\.proof\.0\.field/);
+  const named = userCopy();
+  named.steps[0]!.proof = [{ id: 'approved_by_human', field: 'summary' }];
+  assert.match(refusal(named), /steps\.0\.proof\.0/);
+});
+
+test('a step waits for one approval at most', () => {
+  const def = userCopy();
+  def.steps[0]!.proof = [{ id: 'approved_by_human' }, { id: 'approved_by_human' }];
+  assert.match(refusal(def), /steps\.0\.proof\.1\.id: a step waits for one approval at most/);
+});
+
+test('a built-in never carries an approval, nor does a job step', () => {
+  const builtin = fullCopy();
+  builtin.steps[2]!.proof = [...(builtin.steps[2]!.proof as unknown[]), { id: 'approved_by_human' }];
+  assert.match(refusal(builtin), /steps\.2\.proof\.1\.id: a built-in pipeline never waits for an approval/);
+
+  const job = { ...(structuredClone(definitionFor('code-group')) as unknown as Record<string, unknown> & { steps: Record<string, unknown>[] }), id: 'grouped', builtin: false };
+  job.steps[1]!.proof = [{ id: 'approved_by_human' }];
+  assert.match(refusal(job), /steps\.1\.proof\.0\.id: only a part step can wait for an approval/);
+  for (const def of BUILTIN_PIPELINES) {
+    for (const step of def.steps) assert.equal(step.proof.some((p) => p.id === 'approved_by_human'), false, `${def.id}.${step.id}`);
+  }
+});
+
+test('changes a person requests go back to a code or review step only', () => {
+  for (const target of ['code', 'review']) {
+    const def = userCopy();
+    def.steps[2]!.proof = [...(def.steps[2]!.proof as unknown[]), { id: 'approved_by_human' }];
+    def.steps[2]!.on = { pass: 'doc', fail: target };
+    const parsed = pipelineDefinitionSchema.safeParse(def);
+    assert.ok(parsed.success, `${target}: ${parsed.error?.message}`);
+  }
+  const doc = userCopy();
+  doc.steps[3]!.proof = [{ id: 'approved_by_human' }];
+  doc.steps[3]!.on = { fail: 'merge' };
+  assert.match(refusal(doc), /steps\.3\.on\.fail: changes a person requests go back to a code or review step/);
+  // Without an approval, a fail to a merge stays what it was: declared.
+  const plain = userCopy();
+  plain.steps[3]!.on = { fail: 'merge' };
+  assert.ok(pipelineDefinitionSchema.safeParse(plain).success);
+});

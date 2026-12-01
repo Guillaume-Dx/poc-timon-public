@@ -39,6 +39,7 @@ import { orchestratorForProject } from './main-agent.js';
 import { messageTime } from './message-dates.js';
 import { CONVENTION_ROLES, inheritedLlm, previewRoleAgent, resolveRoleAgentPreview, roleForTaskType, type RoleAgentPreview } from './agent-seed.js';
 import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
+import { depApprovalOf } from './chain-approval.js';
 import {
   describeInterruption,
   interruptionMessage,
@@ -53,7 +54,7 @@ import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } fro
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
 import { pendingRootOf, taskFallbackOf, taskRoleOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
-import type { OutputField, PipelineDefinition, PipelineStep } from './pipeline-definition.js';
+import { requiresApproval, type OutputField, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
 import {
@@ -304,6 +305,7 @@ function depsGate(task: TaskRow): DepGate {
       return row ? chainLanding(row) : 'local';
     },
     (dep) => dbApi.gateDefinitionOf(dep),
+    (dep) => depApprovalOf(dep),
   );
 }
 
@@ -1562,6 +1564,10 @@ export function stepClosingRules(user: UserPipelineStep | null): string {
       + `(\`${definition.id}\`, version ${definition.version}). The daemon creates the next steps itself: create NO review, `
       + `merge or doc task.`,
   ];
+  if (requiresApproval(step)) {
+    lines.push('', 'Once you close, a person approves this step before the chain goes on. You cannot approve it: '
+      + 'do not ask for it and do not try. Changes they request come back as a new round.');
+  }
   if (fields.length === 0) {
     lines.push('', 'This step hands over nothing but your comment: close with `kanban_mark_as_done` (or `timon task done <TASK_ID> --comment-file <file>`).');
   } else {

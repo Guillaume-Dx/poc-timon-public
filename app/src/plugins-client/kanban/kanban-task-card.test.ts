@@ -216,3 +216,24 @@ test('a blocked or interrupted task says why in the context zone, and a finished
     await m.unmount();
   }
 });
+
+test('a done step whose chain waits for a person carries the approval pill, worded for who reads it', async () => {
+  const m = await mount();
+  const approval = {
+    id: 'a-1', step_id: 'review', iteration: 1, status: 'pending' as const, requested_at: NOW,
+    owner_user_id: 'u-1', owner_name: 'Olivia', can_resolve: true,
+  };
+  try {
+    await m.render(task({ status: 'DONE', type: 'review', awaiting_approval: approval }));
+    const pill = () => m.zone('context')?.querySelector('[data-awaiting-approval="a-1"]');
+    assert.equal(pill()?.textContent, 'Waiting for your approval');
+    await m.render(task({ status: 'DONE', type: 'review', awaiting_approval: { ...approval, can_resolve: false } }));
+    assert.equal(pill()?.textContent, "Waiting for Olivia's approval");
+    await m.render(task({ status: 'DONE', type: 'review', awaiting_approval: { ...approval, can_resolve: false, owner_name: null } }));
+    assert.equal(pill()?.textContent, "Waiting for its owner's approval");
+    await m.render(task({ status: 'DONE', type: 'review' }));
+    assert.equal(m.zone('context'), null, 'no approval, no pill');
+  } finally {
+    await m.unmount();
+  }
+});

@@ -358,7 +358,7 @@ Each step has these fields:
 | `maxIterations` | How many times a `fail` may send the chain back, from 1 to 10 (3 by default) |
 | `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |
 | `instructions` | Text for the agent that runs the step |
-| `output`, `proof` | The fields the step's agent reports, and the ones that decide a pass (a review's verdict, a merge's commit) |
+| `output`, `proof` | The fields the step's agent reports, and the ones that decide a pass (a review's verdict, a merge's commit); `approved_by_human` makes the step wait for your approval (see below) |
 | `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task, over the agent's own; the series plan's choice still wins (see below) |
 
 A pipeline is a line: it starts with a `code` step, each step leads to the next
@@ -366,8 +366,8 @@ one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
 is terminal. The kinds come in the order code, review, merge, doc (leave out
 the ones you do not want); a doc step is never terminal, since it documents the
 chain once it has ended; a review proves its verdict (a `review_verdict`
-proof), a merge proves its commit (a `merged_sha` proof), and only a review
-has a `fail` transition. A backend or a model the catalogue does not know
+proof), a merge proves its commit (a `merged_sha` proof), and only a review,
+or a step you approve, has a `fail` transition. A backend or a model the catalogue does not know
 (`timon backends`) is refused when you save. When something is wrong, the
 refusal names the step and the field, for example `step "review"
 (steps.1.maxIterations)`.
@@ -466,6 +466,43 @@ Some closings have no agent behind them:
 - a task you close yourself on the board is your decision: the contract is
   not checked, and a review needs a `verdict: pass` or `verdict:
   changes_requested` line in its comment, as in a built-in pipeline.
+
+#### Wait for your approval
+
+Any step of your own pipeline can leave only once you approve it: in the
+editor, **Leaves when → Add a proof: Approved by you**, or `{"id":
+"approved_by_human"}` in the step's `proof`. It names no field, a step has one
+at most, and the built-ins never carry it.
+
+When that step's agent closes it, its output is checked as usual, then its
+other proofs: a review whose verdict sends the work back takes its `fail`
+transition without asking you. Only a step that passed them waits. Its task
+stays done; what waits is its chain: nothing follows the step, no doc is
+written, the tasks that depend on the step, or on a chain whose terminal step
+it is, stay on hold, and a restart of Timon keeps the request. Nothing
+expires.
+
+You get a notification, and the task's card reads **Waiting for your
+approval**. Open the task to see what the step handed over, then:
+
+- **Approve**: the chain goes on with the step's next step, or ends there and
+  releases its dependents when the step is terminal;
+- **Request changes**, with a comment saying what to change: the chain takes
+  the step's `fail` transition, back to its code step (a new round of the
+  work) or to its review step (a new review of the code, for a merge or a doc
+  you send back), and that round reads your comment, as data, in its brief.
+  Past the step's `maxIterations`, the chain's first code task is blocked, as
+  for a review loop. A step with no `fail` transition leaves the chain
+  waiting, and its pilot is told. Tasks that depended on the step you sent
+  back keep waiting: make them depend on the chain's first code task instead.
+
+The `fail` transition of a step you approve leads to a code or a review step:
+running a merge or a doc again would not answer your comment.
+
+Only the person who owns the task, or an administrator, can decide, from a
+signed-in session of the app. Others read whose approval the task waits for.
+An agent never can: no tool, command or agent token reaches these decisions,
+and the pilot is only told that the chain waits for you.
 
 The `backend` and `model` of a step pre-fill the models of its task. From
 weakest to strongest: the agent's own setting (the default, with the

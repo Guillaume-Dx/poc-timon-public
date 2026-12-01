@@ -68,6 +68,8 @@ export type ReturnPayload = {
   /** `integrating`: the integration branch the idea waits in (it closes when
    *  that branch lands). */
   todo_progress?: { id: number; progress: string; landed?: number; total?: number; integrating?: string }[];
+  /** The task's chain waits for a person's approval (`approved_by_human`). */
+  awaiting_approval?: boolean;
   /** Landed ideas whose coder reported an OS test still owed (A-TESTER-MULTI-OS.md). */
   todo_os_test?: number[];
   /** Final report of a mission WITHOUT a task (`mission_spawn` delegation):
@@ -242,6 +244,9 @@ function returnBody(p: ReturnPayload, share = Infinity, missionId: string | null
   if (p.task_status === 'BLOCKED') {
     text(`Blocked reason: ${p.blocked_reason ?? '(not given)'}`);
   }
+  if (p.awaiting_approval) {
+    text('The chain waits for a person\'s approval of this step: it goes on once they approve or request changes in the app. Nothing to do: do not try to approve it, an agent cannot.');
+  }
   // Only when present: a return without one keeps its historic text.
   if (p.summary?.trim()) text(`Summary: ${p.summary.trim()}`);
   const { comment, report } = reportsOf(p);
@@ -411,6 +416,9 @@ export function isUrgentReturn(
   // goes on or was automatically queued again — nothing to decide. It is the
   // same rule as "no task_blocked on a system requeue".
   if (p.task_status !== 'DONE') return false;
+  // The chain waits for a person, not for the pilot: nothing to decide, the
+  // line rides along with the next digest.
+  if (p.awaiting_approval) return false;
 
   switch (p.task_type) {
     case 'review': {

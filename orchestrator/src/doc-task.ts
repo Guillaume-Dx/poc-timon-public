@@ -30,6 +30,7 @@ import { taskProjectSlug } from './task-project.js';
 import { agentDir } from './paths.js';
 import { apiBaseUrl } from './api-url.js';
 import { pendingLanding } from './chain-landing.js';
+import { awaitsApproval } from './chain-approval.js';
 
 /** The name the librarian used to be REQUIRED to carry. Kept as a last
  *  resort for installs whose librarian predates roles. */
@@ -170,6 +171,10 @@ export async function maybeCreateDocTask(task: TaskRow, chain?: ChainDefinition)
   // "Code only" pipelines: day mode explicitly chosen by the user to
   // go fast, the doc does not have to slot in.
   if (!chainDocuments(task, chain ?? dbApi.chainDefinitionOf(task))) return;
+
+  // A step waiting for a person's approval has not ended its chain: the doc
+  // comes once the decision lets the chain end.
+  if (awaitsApproval(task)) return;
 
   // Only create a doc if the task is terminal: no non-doc task depends on it.
   // Covers every pipeline: code→review→merge, code→review (without git), code only, chore, research.

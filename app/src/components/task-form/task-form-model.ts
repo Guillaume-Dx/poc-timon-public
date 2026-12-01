@@ -4,6 +4,7 @@
  * replaces the form reads the same types from `@timon/ui` (`useTaskForm`).
  */
 
+import type { TaskApproval } from '@/lib/task-approval';
 import type { TaskRunBy } from '@/lib/task-runner';
 import type { PendingPermission } from '@/lib/kanban-card';
 
@@ -49,6 +50,10 @@ export type TaskFormSource = {
   mission_id?: string | null;
   /** The card a running task's mission waits on, as the task route reads it (TODO #1200). */
   pending_permission?: PendingPermission | null;
+  /** The person's approval the task's chain waits for (`approved_by_human`). */
+  awaiting_approval?: TaskApproval | null;
+  /** What the step handed over through its contract, sent with a pending approval. */
+  step_output?: Record<string, unknown> | null;
 };
 
 /** What `POST /api/tasks` (creation) or `PUT /api/tasks/:id` (edition) receives from the form. */

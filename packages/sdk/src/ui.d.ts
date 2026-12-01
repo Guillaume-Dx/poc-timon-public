@@ -2396,7 +2396,8 @@ declare module '@timon/ui' {
     role: string;
     instructions: string;
     output: Record<string, { type: string; required: boolean; values?: string[] }>;
-    proof: Array<{ id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string }>;
+    /** `approved_by_human` names no field: a person approves the step once its other proofs pass. */
+    proof: Array<{ id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string } | { id: 'approved_by_human' }>;
     on: { pass?: string; fail?: string; timeout?: string };
     maxIterations: number;
     terminal: boolean;
