@@ -266,7 +266,6 @@
       "confirmTitle": "This pipeline pushes and opens pull requests on GitHub",
       "confirmDescription": "Every job that follows it pushes its branch and opens a pull request on GitHub, with the account of its project. You are recorded as the person who allowed it.",
       "confirm": "Allow",
-      "byPlugin": "Allowed by the plugin {plugin} on {date}",
       "pendingPlugin": "Not allowed yet: saving asks you to confirm.",
       "confirmTitlePlugin": "This pipeline writes on a remote system",
       "confirmDescriptionPlugin": "A plugin step of this pipeline writes on a remote system for every job that follows it. You are recorded as the person who allowed it."

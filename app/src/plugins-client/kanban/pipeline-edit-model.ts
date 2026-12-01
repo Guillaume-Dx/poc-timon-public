@@ -434,26 +434,37 @@ export function setPublicationApproval(step: PipelineStepView, on: boolean): Pip
   return { ...step, proof: on ? [{ id: APPROVAL_PROOF }, ...others] : others };
 }
 
+/** Does this step write on a remote: `open_pr`, or a plugin kind that writes remotely? */
+function writesRemotely(step: Pick<PipelineStepView, 'kind'>, extensions?: PipelineExtensions): boolean {
+  return step.kind === 'open_pr'
+    || (isPluginStepKind(step.kind) && extensions?.kinds.some((k) => k.kind === step.kind && k.writes_remote) === true);
+}
+
 /**
  * Does the pipeline write on a remote: push and open pull requests on the
  * forge (`open_pr`), or run a plugin step whose kind writes remotely?
  */
 export function writesOnForge(pipeline: Pick<KanbanPipelineView, 'steps'>, extensions?: PipelineExtensions): boolean {
-  return pipeline.steps.some((s) => s.kind === 'open_pr'
-    || (isPluginStepKind(s.kind) && extensions?.kinds.some((k) => k.kind === s.kind && k.writes_remote) === true));
+  return pipeline.steps.some((s) => writesRemotely(s, extensions));
 }
 
 /**
- * Must a save ask the person first? When the draft opens pull requests and
- * the stored pipeline did not (a new one, a duplicate, one that gains
- * `open_pr`): the daemon then records them as the one who allowed it.
+ * Must a save ask the person first? When a remote-writing step of the draft
+ * is not one the stored pipeline's decision covers as it is (a new pipeline,
+ * a duplicate, one that gains such a step or changes one): the daemon then
+ * records them as the one who allowed it, as it does on its side.
  */
 export function needsRemoteWriteConfirmation(
   saved: Pick<KanbanPipelineView, 'steps' | 'remoteWrites'> | null | undefined,
   draft: Pick<KanbanPipelineView, 'steps'>,
   extensions?: PipelineExtensions,
 ): boolean {
-  return writesOnForge(draft, extensions) && !saved?.remoteWrites;
+  const remote = draft.steps.filter((s) => writesRemotely(s, extensions));
+  if (remote.length === 0) return false;
+  if (!saved?.remoteWrites) return true;
+  const covered = saved.remoteWrites.steps ?? saved.steps.filter((s) => s.kind === 'open_pr').map((s) => s.id);
+  const before = new Map(saved.steps.map((s) => [s.id, JSON.stringify(s)]));
+  return !remote.every((s) => covered.includes(s.id) && before.get(s.id) === JSON.stringify(s));
 }
 
 // ── Plugin steps ───────────────────────────────────────────────────────────

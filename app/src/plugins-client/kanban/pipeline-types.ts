@@ -93,7 +93,8 @@ export type PipelineStepView = {
 
 /** Who allowed a pipeline to push and open pull requests, and when (set by
  *  the daemon; `userId` null for the operator). */
-export type PipelineRemoteWrites = { userId: string | null; name: string; at: number };
+/** `steps`: the remote-writing steps the decision covers (absent: the `open_pr` steps). */
+export type PipelineRemoteWrites = { userId: string | null; name: string; at: number; steps?: string[] };
 
 export type KanbanPipelineView = {
   id: string;

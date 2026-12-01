@@ -276,6 +276,10 @@ test('the GitHub steps: offered in order, placed at their rank, removed with ope
   assert.equal(model.needsRemoteWriteConfirmation(null, { steps: line }), false, 'nothing written on the forge');
   assert.equal(model.needsRemoteWriteConfirmation(null, { steps: both }), true, 'a new pipeline that opens pull requests');
   assert.equal(model.needsRemoteWriteConfirmation({ steps: both, remoteWrites: { userId: 'u', name: 'U', at: 1 } }, { steps: both }), false, 'already allowed');
+  const allowed = { steps: both, remoteWrites: { userId: 'u', name: 'U', at: 1, steps: [pr.id] } };
+  assert.equal(model.needsRemoteWriteConfirmation(allowed, { steps: both.map((s) => ({ ...s })) }), false, 'an unchanged copy of the steps');
+  assert.equal(model.needsRemoteWriteConfirmation(allowed, { steps: model.updateStep(both, pr.id, () => approved) }), true, 'a remote-writing step changed');
+  assert.equal(model.needsRemoteWriteConfirmation({ ...allowed, remoteWrites: { ...allowed.remoteWrites, steps: [] } }, { steps: both }), true, 'a step the decision does not cover');
 });
 
 test('a plugin step is built as the daemon accepts it, and one job-ending family hides the other', async () => {

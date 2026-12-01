@@ -452,10 +452,6 @@ const REPAIR_CAP = 3;
 /** "Allowed by Ada on 1 Dec 2026", from what the daemon recorded. */
 function remoteWritesText(writes: NonNullable<KanbanPipelineView['remoteWrites']>): string {
   const date = formatDate(writes.at);
-  // A plugin's job saved it: the daemon records the plugin by its owner name.
-  if (writes.userId === null && writes.name.startsWith('plugin:')) {
-    return t('kanbanPipelines.remoteWrites.byPlugin', { plugin: writes.name.slice('plugin:'.length), date });
-  }
   return writes.userId === null || !writes.name
     ? t('kanbanPipelines.remoteWrites.byOperator', { date })
     : t('kanbanPipelines.remoteWrites.by', { name: writes.name, date });
@@ -853,9 +849,10 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
     });
     if (yes) await editor.remove(pipeline.id);
   };
-  // A pipeline that pushes and opens pull requests is a decision the person
-  // takes: asked the first time (a new one, a duplicate, one that gains
-  // open_pr), after which the daemon records who took it.
+  // A pipeline that writes on a remote is a decision the person takes: asked
+  // whenever a remote-writing step is not one the stored decision covers as
+  // it is (a new one, a duplicate, one that gains or changes such a step),
+  // after which the daemon records who took it.
   // A plugin step that writes remotely says so in its own words: it is not GitHub.
   const forge = pipeline.steps.some((s) => s.kind === 'open_pr');
   const confirmRemoteWrites = (): Promise<boolean> => confirmAction({
@@ -864,7 +861,8 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
     confirmLabel: t('kanbanPipelines.remoteWrites.confirm'),
   });
   const save = async () => {
-    if (needsRemoteWriteConfirmation(pipeline, pipeline, editor.extensions) && !(await confirmRemoteWrites())) return;
+    const stored = editor.pipelines.find((p) => p.id === pipeline.id) ?? null;
+    if (needsRemoteWriteConfirmation(stored, pipeline, editor.extensions) && !(await confirmRemoteWrites())) return;
     await editor.save();
   };
   const duplicate = async () => {

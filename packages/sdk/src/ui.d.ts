@@ -2439,8 +2439,8 @@ declare module '@timon/ui' {
     version: number;
     builtin: boolean;
     steps: KanbanPipelineStep[];
-    /** Who allowed the pipeline to push and open pull requests, and when: set by the daemon when a step is `open_pr` (`userId` null for the operator), never by a client. */
-    remoteWrites?: { userId: string | null; name: string; at: number };
+    /** Who allowed the pipeline to write on a remote, and when: set by the daemon when a step is `open_pr` or a plugin kind that writes remotely (`userId` null for the operator), never by a client. `steps`: the remote-writing steps that decision covers (absent: the `open_pr` steps). */
+    remoteWrites?: { userId: string | null; name: string; at: number; steps?: string[] };
     /** Which plugin, at which version, provides each plugin kind and proof the steps name: set by the daemon. */
     plugins?: Record<string, { plugin: string; version: string }>;
     owner_user_id: string | null;
