@@ -449,8 +449,12 @@ Each step has these fields:
 | `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |
 | `instructions` | Text for the agent that runs the step |
 | `output` | The contract: the fields the step's agent hands over (**Hands over**), each typed and required or not |
-| `proof` | What lets the step leave (**Leaves when**): a review's verdict (`review_verdict`), a merge's commit (`merged_sha`), your approval (`approved_by_human`) |
+| `proof` | What lets the step leave (**Leaves when**): a review's verdict (`review_verdict`), a merge's commit (`merged_sha`), your approval (`approved_by_human`), the forge's state on a wait step (`checks_green`, `pr_merged`) or a plugin's proof |
 | `backend`, `model`, `fallbackBackend`, `fallbackModel` | The models of the step's task ([Instructions and models of a step](#instructions-and-models-of-a-step)) |
+| `scope` | `part` (the default): the step runs in each part's chain. `job`: it runs once per job, after every part ([Steps run once per job](#steps-run-once-per-job)) |
+| `createdBy` | Who creates a job step: `daemon` (the default) or `pilot`, the orchestrator of the job, from the plan's commands |
+| `onFail` | `wait_checks` and `wait_remote_review` only: `ask` (the default) or `repair` (**On failure**, [GitHub steps](#github-steps)) |
+| `config` | A plugin step's settings, as its plugin declares them ([Plugin steps](#plugin-steps)) |
 
 A pipeline is a line: it starts with a `code` step, each step leads to the next
 one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
@@ -462,6 +466,34 @@ approve, has a `fail` transition. A backend or a model the catalogue does not
 know (`timon backends`) is refused when you save. When something is wrong, the
 refusal names the step and the field, for example `step "review"
 (steps.1.maxIterations)`.
+
+#### Steps run once per job
+
+A step with `"scope": "job"` sits outside the parts' chains: it has no `on`
+transition, nothing leads to it, it is never `terminal`, and the steps run once
+per job come after every part step. Three sorts exist, each with its own
+`createdBy`:
+
+| Step | `kind` | `createdBy` | `role` | What it may carry |
+| --- | --- | --- | --- | --- |
+| The grouped merge of `code-group` | `merge` | `pilot` | `merge` | Like any merge step: `output`, `proof`, `instructions`, models |
+| **Pull request** | `open_pr` | `pilot` | `merge` | `approved_by_human` in its `proof`, nothing else: no instructions, no model, no `output` |
+| **Wait for checks**, **Wait for review**, **Wait for merge** | `wait_checks`, `wait_remote_review`, `wait_remote_merge` | `daemon` | none | `onFail` on the first two; the proofs `checks_green` (on `wait_checks`) and `pr_merged` (on `wait_remote_merge`); no instructions, no model, no `output` |
+| A plugin's step | `<plugin-id>:<kind>` | `daemon` | none | `config`, an `output` and the plugin's own proofs; no instructions, no model, no `onFail` |
+
+The GitHub steps come in the order `open_pr`, `wait_checks`,
+`wait_remote_review`, `wait_remote_merge`, each once, and a pipeline that has
+them has no plugin step. A pipeline ending on a pull request whose checks it
+waits for, then repairs on its own, reads:
+
+```json
+[
+  { "id": "code", "kind": "code", "role": "code", "terminal": true },
+  { "id": "pr", "kind": "open_pr", "role": "merge", "scope": "job", "createdBy": "pilot" },
+  { "id": "checks", "kind": "wait_checks", "scope": "job",
+    "proof": [{ "id": "checks_green" }], "onFail": "repair" }
+]
+```
 
 The agent of a step closes it with its output: `kanban_mark_as_done` with an
 `output` object, or `timon task done <id> --comment-file report.md
@@ -547,10 +579,22 @@ approval**. Open the task to see **What the step handed over**, then:
 The `fail` transition of a step you approve leads to a code or a review step:
 running a merge or a doc again would not answer your comment.
 
-Only the person who owns the task, or an administrator, can decide, from a
-signed-in session of the app. Others read whose approval the task waits for.
-An agent never can: no tool, command or agent token reaches these decisions,
-and the pilot is only told that the chain waits for you.
+Who decides is fixed by the chain's root task, the code task the chain started
+from (for **Pull request**, the pull request task itself), never by the task
+that waits:
+
+- the account that owns that root task can decide;
+- a superadmin can decide every approval;
+- nobody else can, not even an account that reads every user's Kanban tasks:
+  the task shows them whose approval it waits for, without **Approve** or
+  **Request changes**. A root task that belongs to no account can only be
+  decided by a superadmin.
+
+The decision is taken from a browser session signed in to the app, and once:
+a second decision is refused, whoever sends it. An agent never decides: the
+daemon token, a mission's token, a plugin and a paired device are refused, no
+tool or CLI command reaches these decisions, and the pilot is only told that
+the chain waits for you.
 
 ### GitHub steps
 
