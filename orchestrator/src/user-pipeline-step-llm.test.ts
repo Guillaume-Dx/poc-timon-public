@@ -1,10 +1,10 @@
 /**
  * The LLM of a user pipeline step's task (`userStepLlmOf`, `resolveRoleSpec`,
- * `resolveTaskLlm`): the pipeline pre-fills the models, so the step's backend
- * and model win over the agent's own setting (its config, the project role);
- * the series plan override (per group, then per role), chosen at launch, and
- * the task's own override win over the step. Built-in steps never read
- * anything from a pipeline.
+ * `resolveTaskLlm`, which must agree). From weakest to strongest: the agent's
+ * own setting (the default) < the pipeline step's models (pre-filled by the
+ * pipeline) < the series plan override (chosen at launch, per role then per
+ * group), which keeps winning exactly as before; the task's own override stays
+ * above all. Built-in steps never read anything from a pipeline.
  */
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
@@ -47,7 +47,7 @@ function root(agentName: string, opts: { pipeline?: string; seriesId?: string } 
   return dbApi.getTask(id)!;
 }
 
-test('an agent with no LLM of its own runs the step\'s backend and model', () => {
+test('agent default < step: an agent with no LLM of its own runs the step\'s backend and model', () => {
   const task = root('llm.bare');
   assert.deepEqual(userStepLlmOf(task), { backend: 'claude', model: 'sonnet', fallbackBackend: 'none', fallbackModel: undefined });
   const spec = resolveRoleSpec(task);
@@ -60,13 +60,13 @@ test('an agent with no LLM of its own runs the step\'s backend and model', () =>
   assert.equal(resolveRoleSpec(ownBackend).model, 'sonnet');
 });
 
-test('the step\'s model wins over the agent\'s own model', () => {
+test('agent default < step: the step\'s models, pre-filled by the pipeline, win over the agent\'s own model', () => {
   const task = root('llm.own-model');
   assert.equal(resolveRoleSpec(task).model, 'sonnet', 'the spawn runs the step\'s model, not the agent\'s opus');
   assert.deepEqual(resolveTaskLlm(task), { backend: 'claude', model: 'sonnet' });
 });
 
-test('the step\'s model wins over the project role\'s', () => {
+test('agent default < step: the step\'s models win over the project role\'s', () => {
   setRole('llmrole', 'code', { agent: 'llm.role.coder', backend: 'claude', model: 'opus' });
   const task = root('llm.role.coder');
   assert.equal(resolveRoleSpec(task).model, 'sonnet');
@@ -75,7 +75,7 @@ test('the step\'s model wins over the project role\'s', () => {
   assert.equal(resolveRoleSpec(builtin).model, 'opus', 'a built-in step keeps the role\'s model');
 });
 
-test('the series plan override wins over the step, per role then per group, and the task\'s own over all', () => {
+test('step < series plan override: chosen at launch, it keeps winning over the step, and the task\'s own over all', () => {
   const seriesId = randomUUID();
   dbApi.setSeriesRole(seriesId, 'code', null, 'haiku');
   const task = root('llm.own-model', { seriesId });

@@ -411,10 +411,13 @@ Some closings have no agent behind them:
   not checked, and a review needs a `verdict: pass` or `verdict:
   changes_requested` line in its comment, as in a built-in pipeline.
 
-The `backend` and `model` of a step pre-fill the models of its task: they
-win over the project's role and the agent's own settings. What you choose at
-launch still wins over the pipeline: the Kanban planner's choice (per group,
-then per role) and the task's own override. A step's model only goes with its
+The `backend` and `model` of a step pre-fill the models of its task. From
+weakest to strongest: the agent's own setting (the default, with the
+project's role) < the pipeline step's models (pre-filled by the pipeline) <
+the series plan override (chosen at launch in the Kanban planner, per role
+then per group), which keeps winning as it always has: the pipeline
+pre-fills, and you can still override at launch. A task's own backend and
+model win over all of them. A step's model only goes with its
 own backend: a task sent to another backend runs on that backend's model. A
 step's `fallbackBackend` stands in for a task that sets none.
 

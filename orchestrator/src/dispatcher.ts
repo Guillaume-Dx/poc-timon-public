@@ -788,9 +788,12 @@ export type SeriesLlmChoice = { backend: string | null; model: string | null };
  * Resolution chain (symmetric backend/model):
  *   backend = task.backend_override ?? group.backend ?? series.backend ?? step.backend ?? roleSpec.backend ?? null  (null → agent config)
  *   model   = task.model_override   ?? group.model   ?? series.model   ?? step.model   ?? roleSpec.model   ?? null  (null → backend default)
- * where `step` is the user pipeline step the task runs (none for a built-in):
- * the pipeline pre-fills the models over the agent's own setting, and the
- * person still overrides them at launch through the series plan.
+ * where `step` is the user pipeline step the task runs (none for a built-in).
+ * From weakest to strongest: the agent's own setting (the default) < the
+ * pipeline step's models (pre-filled by the pipeline) < the series plan
+ * override (chosen at launch, per role then per group), which keeps winning
+ * exactly as before: the pipeline pre-fills, the person can still override at
+ * launch. The task's own override stays above all of them.
  *
  * Anti-mismatch guard: a model whose origin doesn't match the effective
  * backend is cancelled (the CLI would crash otherwise, e.g.
@@ -805,9 +808,10 @@ export function resolveRoleSpec(
   const roleType = taskRoleOf(task);
   const spec = slug ? readRoleSpec(slug, roleType) : undefined;
   const series = readSeriesRole(task, roleType);
-  // A user pipeline step's LLM pre-fills the choice: over the project role
-  // and the agent's own config, under the series plan and the task's own
-  // override, which the person picks at launch (`userStepLlmOf`).
+  // Weakest to strongest: agent's own setting (default: agent config, project
+  // role) < pipeline step's models (pre-filled by the pipeline) < series plan
+  // override (chosen at launch, per role then per group) < the task's own
+  // override (`userStepLlmOf`). `resolveTaskLlm` reads the same order.
   const step = userStepLlmOf(task);
   const named = task.backend_override ?? series?.backend ?? step?.backend ?? spec?.backend ?? cfg.backend;
   assertBackendEnabled(named);
@@ -934,8 +938,8 @@ export function resolveTaskLlm(
     cache?.series?.set(seriesKey, series);
   }
 
-  // A user pipeline step's pair sits between the series plan and the project
-  // role, as at spawn (`resolveRoleSpec`).
+  // Same order as at spawn (`resolveRoleSpec`), weakest to strongest: agent's
+  // own setting < pipeline step's models < series plan override < task's own.
   const step = userStepLlmOf(task, cache ? (cache.steps ??= {}) : undefined);
   const backend = task.backend_override ??
     series?.backend ??

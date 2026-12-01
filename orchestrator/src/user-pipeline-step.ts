@@ -94,12 +94,13 @@ export type StepLlm = Pick<PipelineStep, 'backend' | 'model' | 'fallbackBackend'
 
 /**
  * The LLM a user pipeline step asks for, for `task`, or null. Where it sits
- * in the resolution (`dispatcher.ts`, `resolveRoleSpec`): the pipeline
- * pre-fills the models, so the step wins over the agent's own setting (the
- * project role, the agent's config); the series plan override (per group,
- * then per role), which the person chooses at launch, and the task's own
- * override win over the step. Null for every built-in step, and for a step
- * that sets none.
+ * in the resolution (`dispatcher.ts`: `resolveRoleSpec` at spawn and
+ * `resolveTaskLlm` for the preview, which agree), from weakest to strongest:
+ * the agent's own setting (the default) < the pipeline step's models
+ * (pre-filled by the pipeline) < the series plan override (chosen at launch,
+ * per role then per group), which keeps winning exactly as before. The
+ * task's own override stays above all. Null for every built-in step, and for
+ * a step that sets none.
  *
  * Cheap on a board of built-in chains: a task is only resolved when a user
  * chain exists at all (one query, memoised in `cache`), or when it names a
