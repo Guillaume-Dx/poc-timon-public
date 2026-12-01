@@ -474,8 +474,9 @@ When that step's agent closes it, its output is checked as usual, then its
 other proofs: a review whose verdict sends the work back takes its `fail`
 transition without asking you. Only a step that passed them waits. Its task
 stays done; what waits is its chain: nothing follows the step, no doc is
-written, the tasks that depend on a terminal step stay on hold, and a restart
-of Timon keeps the request. Nothing expires.
+written, the tasks that depend on the step, or on a chain whose terminal step
+it is, stay on hold, and a restart of Timon keeps the request. Nothing
+expires.
 
 You get a notification, and the task's card reads **Waiting for your
 approval**. Open the task to see what the step handed over, then:
@@ -483,10 +484,16 @@ approval**. Open the task to see what the step handed over, then:
 - **Approve**: the chain goes on with the step's next step, or ends there and
   releases its dependents when the step is terminal;
 - **Request changes**, with a comment saying what to change: the chain takes
-  the step's `fail` transition back to its code step, and the next round reads
-  your comment, as data, in its brief. Past the step's `maxIterations`, the
-  chain's first code task is blocked, as for a review loop. A step with no
-  `fail` transition leaves the chain waiting, and its pilot is told.
+  the step's `fail` transition, back to its code step (a new round of the
+  work) or to its review step (a new review of the code, for a merge or a doc
+  you send back), and that round reads your comment, as data, in its brief.
+  Past the step's `maxIterations`, the chain's first code task is blocked, as
+  for a review loop. A step with no `fail` transition leaves the chain
+  waiting, and its pilot is told. Tasks that depended on the step you sent
+  back keep waiting: make them depend on the chain's first code task instead.
+
+The `fail` transition of a step you approve leads to a code or a review step:
+running a merge or a doc again would not answer your comment.
 
 Only the person who owns the task, or an administrator, can decide, from a
 signed-in session of the app. Others read whose approval the task waits for.
