@@ -10,7 +10,10 @@
  *   request is open, `wait_checks` until every check passed (skipped ones
  *   count as passed), `wait_remote_review` until the forge says approved,
  *   `wait_remote_merge` until it merged. Read again on every pass: a repair
- *   pushed after an approval sends the job back to its checks.
+ *   pushed after an approval sends the job back to its checks. Only a reading
+ *   of the pull request and head the job records counts
+ *   (`checksOfCurrentHead`): one of an earlier head never releases a
+ *   dependent nor asks a repair.
  * - **Dependents** (`releasedBeforeLanding`): with `wait_remote_merge` the
  *   job's dependents wait for the merge, as every pull request landing does.
  *   Without it the job ends once its last step is met (the pull request
@@ -32,7 +35,7 @@
  * dependents wait for the merge, nothing is repaired on its own).
  */
 import { dbApi, type IntegrationRow } from './db.js';
-import { parseStoredChecks, refreshIntegrationChecks, type PreviewDeps, type StoredChecks } from './integration-preview.js';
+import { checksOfCurrentHead, refreshIntegrationChecks, type PreviewDeps, type StoredChecks } from './integration-preview.js';
 import { REPAIR_CAP, requestRepair, type RepairDeps, type RepairKind } from './landing-repair.js';
 import { jobGithubSteps, type JobGithubSteps } from './job-landing-policy.js';
 import type { GithubStepKind } from './pipeline-definition.js';
@@ -74,7 +77,7 @@ export function releasedBeforeLanding(row: IntegrationRow): boolean {
   if (row.state !== 'open') return false;
   const steps = jobGithubSteps(row);
   if (!steps?.open_pr || steps.wait_remote_merge) return false;
-  return jobGithubStage(row, steps, parseStoredChecks(row.checks)) === 'released';
+  return jobGithubStage(row, steps, checksOfCurrentHead(row)) === 'released';
 }
 
 /**
@@ -137,7 +140,7 @@ export async function advanceJobGithubSteps(deps: JobStepsDeps = {}): Promise<Ma
       const read = await refreshIntegrationChecks(listed, deps.preview ?? {});
       if (!read.ok) continue;
       const row = dbApi.getIntegrationById(listed.id) ?? listed;
-      const checks = parseStoredChecks(row.checks);
+      const checks = checksOfCurrentHead(row);
       const stage = jobGithubStage(row, steps, checks);
       let kind: RepairKind | null = null;
       if (stage === 'wait_checks' && checksFailing(checks) && steps.wait_checks?.onFail === 'repair') kind = 'checks';

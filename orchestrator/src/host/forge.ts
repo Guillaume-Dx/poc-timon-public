@@ -182,6 +182,9 @@ export type PullRequestChecks = {
   checks: PullRequestCheck[];
   labels: ForgeLabel[];
   closingIssues: IssueReference[];
+  /** The commit the pull request ends on when the forge answered: what these
+   *  checks and this review describe. Null when the forge did not say. */
+  headSha: string | null;
 };
 
 export type PullRequestChecksOutcome =
@@ -674,7 +677,7 @@ function checkOf(item: unknown): PullRequestCheck | null {
 
 /** The answer of `gh pr view --json state,isDraft,mergeable,reviewDecision,
  *  mergeStateStatus,title,body,statusCheckRollup,labels,
- *  closingIssuesReferences`, or null when it is not what gh prints. */
+ *  closingIssuesReferences,headRefOid`, or null when it is not what gh prints. */
 export function parsePullRequestChecks(stdout: string): PullRequestChecks | null {
   let parsed: unknown;
   try { parsed = JSON.parse(stdout); } catch { return null; }
@@ -701,6 +704,7 @@ export function parsePullRequestChecks(stdout: string): PullRequestChecks | null
     mergeStateStatus: MergeStateSchema.parse(o.mergeStateStatus),
     labels: itemsOf(o.labels, LabelSchema, LABEL_LIMIT),
     closingIssues: itemsOf(o.closingIssuesReferences, IssueReferenceSchema, CLOSING_ISSUE_LIMIT),
+    headSha: typeof o.headRefOid === 'string' && COMMIT_SHA.test(o.headRefOid) ? o.headRefOid : null,
   };
 }
 
@@ -1161,7 +1165,7 @@ export function githubForge(
       let result: ExecResult;
       try {
         result = await gh(
-          ['pr', 'view', String(number), `--repo=${repo}`, '--json=state,isDraft,mergeable,reviewDecision,mergeStateStatus,title,body,statusCheckRollup,labels,closingIssuesReferences'],
+          ['pr', 'view', String(number), `--repo=${repo}`, '--json=state,isDraft,mergeable,reviewDecision,mergeStateStatus,title,body,statusCheckRollup,labels,closingIssuesReferences,headRefOid'],
           { env: ghEnv(configDir), timeout: GH_TIMEOUT_MS, windowsHide: true, maxBuffer: 4 * 1024 * 1024 },
         );
       } catch {

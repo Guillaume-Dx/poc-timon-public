@@ -13,7 +13,7 @@ import { db, dbApi, type IntegrationRow } from './db.js';
 import type { FailedCheckLogOutcome, PullRequestChecks } from './host/forge.js';
 import { createKanbanPipeline } from './kanban-pipelines.js';
 import { REPAIR_CAP, type RepairDeps } from './landing-repair.js';
-import type { PreviewDeps } from './integration-preview.js';
+import { checksOfCurrentHead, parseStoredChecks, refreshIntegrationChecks, type PreviewDeps } from './integration-preview.js';
 import { updateProjectIntegration } from './project-integration.js';
 import {
   advanceJobGithubSteps, jobGithubStage, jobGithubSteps, releasedBeforeLanding, type JobGithubSteps,
@@ -79,7 +79,7 @@ function job(pipeline: string, head = 'a'.repeat(40), more: readonly string[] = 
 function viewOf(extra: Partial<PullRequestChecks> = {}): PullRequestChecks {
   return {
     state: 'open', draft: false, mergeable: 'mergeable', review: null, mergeStateStatus: 'blocked',
-    title: 'Job', body: '', labels: [], closingIssues: [],
+    title: 'Job', body: '', labels: [], closingIssues: [], headSha: null,
     checks: [
       { name: 'unit', status: 'fail', url: 'https://github.com/acme/app/actions/runs/1/job/11' },
       { name: 'lint', status: 'pass', url: null },
@@ -91,10 +91,15 @@ function viewOf(extra: Partial<PullRequestChecks> = {}): PullRequestChecks {
 let view = viewOf();
 let now = 1_000_000;
 
+/** The head the forge reports: the one the job records, unless a test says otherwise. */
+const recordedHead = (number: number): string | null =>
+  dbApi.listOpenIntegrations().find((r) => r.pr_number === number)?.head_sha ?? null;
+let forgeHead: (number: number) => string | null = recordedHead;
+
 const forge = () => ({
   async login() { return { ok: true as const, login: 'ai-bot' }; },
   async createPullRequest(): Promise<never> { throw new Error('the steps never open a pull request'); },
-  async pullRequestChecks() { return { ok: true as const, view }; },
+  async pullRequestChecks(_repo: string, number: number) { return { ok: true as const, view: { ...view, headSha: forgeHead(number) } }; },
   async pullRequestReviewThreads() { return { ok: true as const, threads: [], unresolved: 0, truncated: false }; },
   async pullRequestReviews() { return { ok: true as const, reviews: [], truncated: false }; },
   async failedCheckLog(): Promise<FailedCheckLogOutcome> { return { ok: true, log: { tail: 'npm ERR! test failed', truncated: false } }; },
@@ -252,4 +257,72 @@ test('the planner\'s frozen steps decide for the job, whatever order its groups 
       assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(row.id)!), released, `${githubPolicyText(frozen)}: ${order.join(' then ')}`);
     }
   }
+});
+
+test('a reading that straddles a repair push is dropped: the old head\'s green checks never release a dependent', async () => {
+  view = viewOf({ checks: [{ name: 'unit', status: 'pass', url: null }] });
+  const { row } = job('opens-only', 'a'.repeat(40));
+  // The forge answers the checks of head a, then the review threads only once
+  // the test lets it: meanwhile a repair pushes head b.
+  let threadsAsked!: () => void;
+  const asked = new Promise<void>((resolve) => { threadsAsked = resolve; });
+  let answerThreads!: () => void;
+  const answered = new Promise<void>((resolve) => { answerThreads = resolve; });
+  const slow = () => ({
+    ...forge(),
+    async pullRequestReviewThreads() {
+      threadsAsked();
+      await answered;
+      return { ok: true as const, threads: [], unresolved: 0, truncated: false };
+    },
+  });
+  const reading = refreshIntegrationChecks(row, { forge: slow, now: () => (now += 60_000) });
+  await asked;
+  assert.equal(dbApi.setIntegrationHead(row.id, 'b'.repeat(40)), true, 'the repair pushed');
+  answerThreads();
+  const out = await reading;
+  assert.ok(out.ok);
+  assert.equal(out.fresh, false, 'the reading of head a is not written');
+  const after = dbApi.getIntegrationById(row.id)!;
+  assert.equal(after.checks, null, 'the copy the push cleared stays cleared');
+  assert.equal(releasedBeforeLanding(after), false, 'no dependent released on the old head');
+
+  // The next reading describes head b: green there, the dependents go.
+  await advanceJobGithubSteps(deps);
+  const read = dbApi.getIntegrationById(row.id)!;
+  assert.equal(checksOfCurrentHead(read)?.head_sha, 'b'.repeat(40));
+  assert.equal(releasedBeforeLanding(read), true);
+});
+
+test('a stored reading of another head or pull request releases nothing and asks no repair', async () => {
+  // The forge answers for a head the job does not record (a stale or foreign reading).
+  forgeHead = () => 'c'.repeat(40);
+  try {
+    view = viewOf({ checks: [{ name: 'unit', status: 'pass', url: null }] });
+    const green = job('opens-only');
+    await advanceJobGithubSteps(deps);
+    const greenRow = dbApi.getIntegrationById(green.row.id)!;
+    assert.equal(parseStoredChecks(greenRow.checks)?.head_sha, 'c'.repeat(40), 'shown on the board as read');
+    assert.equal(checksOfCurrentHead(greenRow), null);
+    assert.equal(releasedBeforeLanding(greenRow), false);
+
+    view = viewOf();
+    const failing = job('repairs');
+    assert.equal(await only(failing.row)(), 'wait_checks', 'failing checks of another head ask no repair');
+    assert.equal(repairsOf(failing.row).length, 0);
+  } finally {
+    forgeHead = recordedHead;
+  }
+  // A copy stored for the right head but another pull request number counts for nothing either.
+  view = viewOf({ checks: [{ name: 'unit', status: 'pass', url: null }] });
+  const other = job('opens-only');
+  await advanceJobGithubSteps(deps);
+  const stored = parseStoredChecks(dbApi.getIntegrationById(other.row.id)!.checks)!;
+  assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(other.row.id)!), true);
+  db.prepare('UPDATE integrations SET checks = ? WHERE id = ?').run(JSON.stringify({ ...stored, pr_number: 1 }), other.row.id);
+  assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(other.row.id)!), false);
+  // A copy stored before the head was kept counts for nothing.
+  const { pr_number: _n, head_sha: _h, ...legacy } = stored;
+  db.prepare('UPDATE integrations SET checks = ? WHERE id = ?').run(JSON.stringify(legacy), other.row.id);
+  assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(other.row.id)!), false);
 });
