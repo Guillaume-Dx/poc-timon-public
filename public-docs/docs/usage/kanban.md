@@ -532,8 +532,10 @@ refused. Their proofs are `checks_green` (on `wait_checks`) and `pr_merged`
 pushing**, the `approved_by_human` proof): the job's pull request task then
 waits on the board until you approve it, and nothing of the job is pushed or
 opened before, whoever asks (the task's own `timon pr open`, or the board's
-landing gesture). Requesting changes instead blocks the task with your
-comment; retrying it asks you again. The wait steps never wait for a person.
+landing gesture). You are asked only once every part of the job is finished,
+and an approval does not count while a part is reopened. Requesting changes
+instead blocks the task with your comment; retrying it asks you again. The
+wait steps never wait for a person.
 
 Choosing a pipeline with **Pull request** in the Kanban planner, for the
 series or for any group, lands the whole job through a pull request, even in a
@@ -553,8 +555,10 @@ its groups run different pipelines, every one of them that has GitHub steps
 must have the same ones (the same steps, **On failure** settings and approval);
 otherwise the planner refuses the plan and names the two that differ. A
 pipeline without GitHub steps has no say. Once planned, the job keeps that set:
-planning it again with other GitHub steps is refused, and planning another job
-of the same series on another branch changes nothing for it.
+planning it again with other GitHub steps is refused, planning it again with a
+pipeline that has none (or a built-in) keeps its pull request and its steps,
+even in a project that merges locally, and planning another job of the same
+series on another branch changes nothing for it.
 
 A pipeline that pushes and opens pull requests is a decision you take: the
 first time you save one (a new one, a duplicate, or one that gains **Pull
