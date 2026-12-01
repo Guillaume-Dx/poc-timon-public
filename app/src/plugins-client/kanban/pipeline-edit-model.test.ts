@@ -197,3 +197,30 @@ test('changes are the name and the steps; a pipeline never saved always has some
   assert.equal(hasChanges(draft, { ...draft, name: ' Mine ' }), false, 'the name is saved trimmed');
   assert.equal(hasChanges(draft, { ...draft, steps: insertStep(draft.steps, 'code', 'doc').steps }), true);
 });
+
+test('an approval reads no field: offered once per part step, the daemon accepts it, a rename leaves it alone', async () => {
+  const { APPROVAL_PROOF, canAddApproval, setProof } = await import('./pipeline-edit-model');
+  const { approvalOtherwise, hasApproval, transitionRuns } = await import('./pipeline-editor-model');
+  const schema = await daemonSchema();
+  const steps = newPipelineDraft('Mine').steps;
+  const code = steps[0]!;
+  assert.equal(canAddApproval(code), true);
+  const approved = setProof(code, code.proof.length, { id: APPROVAL_PROOF });
+  assert.equal(canAddApproval(approved), false, 'once per step');
+  assert.equal(hasApproval(approved), true);
+  accepted(schema, [approved, ...steps.slice(1)]);
+  assert.deepEqual(setOutputField(approved, 'notes', { type: 'text', required: false }, undefined).proof, [{ id: 'approved_by_human' }]);
+  assert.equal(canAddApproval({ ...code, scope: 'job' }), false, 'a step run once per job has no chain to hold');
+
+  const pipeline = { steps: [approved, ...steps.slice(1)] };
+  assert.equal(approvalOtherwise(pipeline, approved), 'waits', 'a code step has no way back');
+  const review = steps.find((s) => s.kind === 'review');
+  if (review) {
+    const sent = { ...setProof(review, review.proof.length, { id: APPROVAL_PROOF }), on: { ...review.on, fail: code.id } };
+    assert.equal(approvalOtherwise({ steps: [code, sent] }, sent), 'loop');
+  }
+  // A merge a person sends back into a code step: the daemon runs that fail.
+  const merge = { ...code, id: 'merge', kind: 'merge' as const, proof: [{ id: APPROVAL_PROOF }], on: { fail: code.id } };
+  assert.equal(transitionRuns({ steps: [code, merge] }, merge, 'fail'), true);
+  assert.equal(transitionRuns({ steps: [code, { ...merge, proof: [] }] }, { ...merge, proof: [] }, 'fail'), false);
+});

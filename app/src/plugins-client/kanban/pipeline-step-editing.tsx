@@ -20,7 +20,7 @@ import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { PipelineEditorValue } from './pipeline-editor-context';
 import {
-  ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableKinds, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS,
+  APPROVAL_PROOF, canAddApproval, ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableKinds, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS,
   MAX_OUTPUT_FIELDS, MAX_PROOFS, newProof, parseEnumValues, PROOF_FIELD_TYPE, proofFields, removeOutputField, removeProof,
   rolesFor, setOutputField, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
   type PipelineIssue, type ProofId,
@@ -347,12 +347,13 @@ function ProofPopover({
   onRemove: () => void;
 }): ReactElement {
   const [draft, setDraft] = useState<PipelineStepProof>(proof);
-  const fields = proofFields(step, draft.id);
   const enumValues = (field: string) => {
     const f = step.output[field];
     return f?.type === 'enum' ? f.values : [];
   };
   const values = draft.id === 'review_verdict' ? enumValues(draft.field) : [];
+  // The approval reads no field: what it checks is a person's decision.
+  const approval = draft.id === 'approved_by_human';
   return (
     <AnchoredPopover open={open} onClose={onClose} anchorRef={anchor} align="start" width={300}
       label={t(`kanbanPipelines.proofKind.${draft.id}`)}>
@@ -362,15 +363,14 @@ function ProofPopover({
           <span className="font-medium">{t(`kanbanPipelines.proofKind.${draft.id}`)}</span>
           <span className="text-[11.5px] text-muted-foreground">{t(`kanbanPipelines.proofHelp.${draft.id}`)}</span>
         </div>
-        <Labelled label={t('kanbanPipelines.edit.proofField')}>
-          <select data-proof-field value={draft.field} className={SELECT}
-            onChange={(e) => setDraft(draft.id === 'review_verdict'
-              ? { ...draft, field: e.target.value, equals: enumValues(e.target.value).includes(draft.equals) ? draft.equals : enumValues(e.target.value)[0] ?? '' }
-              : { ...draft, field: e.target.value })}>
-            {!fields.includes(draft.field) && <option value={draft.field}>{draft.field}</option>}
-            {fields.map((f) => <option key={f} value={f}>{f}</option>)}
-          </select>
-        </Labelled>
+        {draft.id === 'approved_by_human' ? (
+          <div data-proof-approvers className="flex flex-col gap-0.5">
+            <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('kanbanPipelines.edit.approvalWho')}</span>
+            <span className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.edit.approvalWhoText')}</span>
+          </div>
+        ) : (
+          <ProofFieldSelect step={step} draft={draft} enumValues={enumValues} onChange={setDraft} />
+        )}
         {draft.id === 'review_verdict' && (
           <Labelled label={t('kanbanPipelines.edit.proofEquals')}>
             <select data-proof-equals value={draft.equals} className={SELECT}
@@ -381,7 +381,9 @@ function ProofPopover({
           </Labelled>
         )}
         <div className="flex flex-col gap-0.5 rounded-md bg-muted/50 px-2.5 py-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('kanbanPipelines.edit.proofOtherwise')}</span>
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+            {t(approval ? 'kanbanPipelines.edit.approvalOtherwise' : 'kanbanPipelines.edit.proofOtherwise')}
+          </span>
           <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
         </div>
         <div className="flex items-center justify-between gap-2">
@@ -393,6 +395,29 @@ function ProofPopover({
         </div>
       </div>
     </AnchoredPopover>
+  );
+}
+
+/** The contract field a field proof reads; a verdict keeps an expected value of the new field. */
+function ProofFieldSelect({
+  step, draft, enumValues, onChange,
+}: {
+  step: PipelineStepView;
+  draft: Exclude<PipelineStepProof, { id: 'approved_by_human' }>;
+  enumValues: (field: string) => string[];
+  onChange: (proof: PipelineStepProof) => void;
+}): ReactElement {
+  const fields = proofFields(step, draft.id);
+  return (
+    <Labelled label={t('kanbanPipelines.edit.proofField')}>
+      <select data-proof-field value={draft.field} className={SELECT}
+        onChange={(e) => onChange(draft.id === 'review_verdict'
+          ? { ...draft, field: e.target.value, equals: enumValues(e.target.value).includes(draft.equals) ? draft.equals : enumValues(e.target.value)[0] ?? '' }
+          : { ...draft, field: e.target.value })}>
+        {!fields.includes(draft.field) && <option value={draft.field}>{draft.field}</option>}
+        {fields.map((f) => <option key={f} value={f}>{f}</option>)}
+      </select>
+    </Labelled>
   );
 }
 
@@ -432,19 +457,29 @@ export function ProofRow({
 /** "+ Add a proof": the proofs the daemon checks whose field type the step hands over. */
 export function AddProof({ editor, pipeline, step }: { editor: PipelineEditorValue; pipeline: KanbanPipelineView; step: PipelineStepView }): ReactElement | null {
   const patch = useStepPatch(editor, pipeline);
-  const choices = (Object.keys(PROOF_FIELD_TYPE) as ProofId[])
+  const fieldChoices = (Object.keys(PROOF_FIELD_TYPE) as ProofId[])
     .map((id) => ({ id, proof: newProof(step, id) }))
     .filter((c): c is { id: ProofId; proof: PipelineStepProof } => c.proof !== null);
+  // The approval reads no field: any part step may wait for a person, once.
+  const choices: { id: PipelineStepProof['id']; proof: PipelineStepProof }[] = canAddApproval(step)
+    ? [...fieldChoices, { id: APPROVAL_PROOF, proof: { id: APPROVAL_PROOF } }]
+    : fieldChoices;
   if (step.proof.length >= MAX_PROOFS) return null;
-  if (!choices.length) return <p className="m-0 text-[11.5px] text-muted-foreground">{t('kanbanPipelines.edit.proofNeedsField')}</p>;
+  const needsField = !fieldChoices.length
+    ? <p className="m-0 text-[11.5px] text-muted-foreground">{t('kanbanPipelines.edit.proofNeedsField')}</p>
+    : null;
+  if (!choices.length) return needsField;
   return (
-    <div className="flex flex-wrap gap-1.5">
-      {choices.map(({ id, proof }) => (
-        <Button key={id} type="button" variant="ghost" size="sm" data-proof-add={id}
-          onClick={() => patch(step.id, (s) => setProof(s, s.proof.length, proof))}>
-          <Plus aria-hidden />{t('kanbanPipelines.edit.proofAdd', { proof: t(`kanbanPipelines.proofKind.${id}`) })}
-        </Button>
-      ))}
+    <div className="flex flex-col gap-1.5">
+      <div className="flex flex-wrap gap-1.5">
+        {choices.map(({ id, proof }) => (
+          <Button key={id} type="button" variant="ghost" size="sm" data-proof-add={id}
+            onClick={() => patch(step.id, (s) => setProof(s, s.proof.length, proof))}>
+            <Plus aria-hidden />{t('kanbanPipelines.edit.proofAdd', { proof: t(`kanbanPipelines.proofKind.${id}`) })}
+          </Button>
+        ))}
+      </div>
+      {needsField}
     </div>
   );
 }

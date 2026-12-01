@@ -226,7 +226,7 @@ export function setOutputField(step: PipelineStepView, name: string, field: Pipe
     else if (key !== name) output[key] = value;
   }
   if (!placed) output[name] = field;
-  const proof = source === name ? step.proof : step.proof.map((p) => (p.field === source ? { ...p, field: name } : p));
+  const proof = source === name ? step.proof : step.proof.map((p) => ('field' in p && p.field === source ? { ...p, field: name } : p));
   return { ...step, output, proof };
 }
 
@@ -258,6 +258,17 @@ export function newProof(step: PipelineStepView, id: ProofId): PipelineStepProof
   if (id === 'merged_sha') return { id, field };
   const values = step.output[field]?.type === 'enum' ? (step.output[field] as { values: string[] }).values : [];
   return { id, field, equals: values.includes('pass') ? 'pass' : values[0] ?? '' };
+}
+
+/**
+ * The approval proof: a person approves the step once its other proofs pass.
+ * It reads no field, so any part step may carry it, once (the daemon refuses a
+ * second one and one on a step run once per job).
+ */
+export const APPROVAL_PROOF = 'approved_by_human' as const;
+
+export function canAddApproval(step: PipelineStepView): boolean {
+  return step.scope === 'part' && !step.proof.some((p) => p.id === APPROVAL_PROOF);
 }
 
 export function setProof(step: PipelineStepView, index: number, proof: PipelineStepProof): PipelineStepView {

@@ -13,7 +13,7 @@ import {
   AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, ProofRow, TransitionFields,
 } from './pipeline-step-editing';
 import {
-  canvasArrows, canvasLayout, chainSummary, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofOtherwise, proofText,
+  canvasArrows, canvasLayout, chainSummary, approvalOtherwise, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofOtherwise, proofText,
   stepBehaviours, transitionRuns, type CanvasArrow, type CanvasArrowKind,
 } from './pipeline-editor-model';
 import type { KanbanPipelineView, PipelineOutputField, PipelineStepKind, PipelineStepView } from './pipeline-types';
@@ -442,6 +442,13 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
     declared: () => t('kanbanPipelines.inspector.otherwiseDeclared', { step: failName }),
     block: () => t('kanbanPipelines.inspector.otherwiseBlock'),
   }[unmet]();
+  // The approval's "otherwise" is a person's request for changes, not a failed field.
+  const approvalUnmet = approvalOtherwise(pipeline, step);
+  const approvalText = {
+    loop: () => t('kanbanPipelines.inspector.approvalBack', { step: failName, max: step.maxIterations }),
+    forward: () => t('kanbanPipelines.inspector.approvalForward', { step: failName }),
+    waits: () => t('kanbanPipelines.inspector.approvalWaits'),
+  }[approvalUnmet]();
   const editing = !editor.readOnly;
   const issuesOf = (...prefixes: string[]) => stepIssues(editor.issues, pipeline.steps, step.id, prefixes);
   // Issues of the step no section shows (its id, kind, scope).
@@ -540,10 +547,13 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
         <Section title={t('kanbanPipelines.leavesWhen')}>
           {step.proof.length ? step.proof.map((proof, i) => {
             const { key, vars } = proofText(proof);
+            const approval = proof.id === 'approved_by_human';
+            const said = approval ? approvalText : otherwise;
+            const state = approval ? approvalUnmet : unmet;
             const body = (
               <>
-                <span className="font-medium">{t(key, vars)}</span>
-                <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
+                <span className="font-medium">{approval ? t('kanbanPipelines.proofKind.approved_by_human') : t(key, vars)}</span>
+                <span className="text-[11.5px] text-muted-foreground">{said}</span>
                 {/* A verdict that cannot be read is not a failed one: the review's own guard blocks it. */}
                 {proof.id === 'review_verdict' && (
                   <span data-unreadable className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.inspector.unreadableBlocks')}</span>
@@ -552,13 +562,13 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
             );
             return editing ? (
               // Keyed by place and kind: a removed proof does not hand its popover to the next one.
-              <div key={`${i}:${proof.id}`} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-1">
-                <ProofRow editor={editor} pipeline={pipeline} step={step} index={i} otherwise={otherwise} issues={issuesOf(`proof.${i}`)}>
+              <div key={`${i}:${proof.id}`} data-proof={proof.id} data-otherwise={state} className="flex flex-col gap-1">
+                <ProofRow editor={editor} pipeline={pipeline} step={step} index={i} otherwise={said} issues={issuesOf(`proof.${i}`)}>
                   {body}
                 </ProofRow>
               </div>
             ) : (
-              <div key={i} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+              <div key={i} data-proof={proof.id} data-otherwise={state} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
                 {body}
               </div>
             );

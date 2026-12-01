@@ -754,6 +754,62 @@ test('a proof opens in a popover; the row keeps its shape until validated', asyn
   }
 });
 
+test('"Approved by you" is offered on any part step, once, and says who approves and what changes requested do', async () => {
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('review'));
+    const inspector = () => document.querySelector('[data-pipeline-inspector="review"]')!;
+    await m.click(inspector().querySelector('[data-proof-add="approved_by_human"]'));
+    const row = () => inspector().querySelector('[data-proof-open="approved_by_human"]');
+    await m.until(() => !!row(), 'the approval row');
+    assert.equal(inspector().querySelector('[data-proof-add="approved_by_human"]'), null, 'one approval per step');
+    assert.match(row()?.textContent ?? '', /^Approved by you/);
+    // The review loops back to its code step: a request for changes goes there, bounded.
+    assert.equal(row()?.closest('[data-proof]')?.getAttribute('data-otherwise'), 'loop');
+    assert.match(row()?.textContent ?? '', /If changes are requested: back to .+ with their comment, at most 5 rounds/);
+    assert.match(card('review')?.querySelector('[data-leaves-when]')?.textContent ?? '', /approved by you/);
+
+    await m.click(row());
+    await m.until(() => !!document.querySelector('[data-proof-popover="approved_by_human"]'), 'the popover');
+    const popover = document.querySelector('[data-proof-popover="approved_by_human"]')!;
+    assert.equal(popover.querySelector('[data-proof-field]'), null, 'the approval reads no field');
+    assert.match(popover.querySelector('[data-proof-approvers]')?.textContent ?? '', /owner, or an administrator.*Never an agent/);
+    assert.match(popover.textContent ?? '', /If changes are requested/);
+    assert.match(popover.textContent ?? '', /Nothing expires/);
+    await m.click(popover.querySelector('[data-proof-validate]'));
+    await m.until(() => !document.querySelector('[data-proof-popover]'), 'closed');
+
+    // A code step has no way back: the chain waits for its pilot.
+    await m.click(card('code'));
+    const code = () => document.querySelector('[data-pipeline-inspector="code"]')!;
+    await m.click(code().querySelector('[data-proof-add="approved_by_human"]'));
+    await m.until(() => !!code().querySelector('[data-proof="approved_by_human"]'), 'the approval on the code step');
+    assert.equal(code().querySelector('[data-proof="approved_by_human"]')?.getAttribute('data-otherwise'), 'waits');
+    assert.match(code().textContent ?? '', /the chain waits and its pilot is told/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a read-only pipeline shows its approval without the popover', async () => {
+  const m = await mount([], { can: false, respond: ({ url }) => {
+    if (url !== '/api/ui/kanban/pipelines') return undefined;
+    const approved = userPipeline();
+    approved.steps[2]!.proof = [{ id: 'approved_by_human' }];
+    return Response.json({ pipelines: [approved] });
+  } });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('merge'));
+    const inspector = document.querySelector('[data-pipeline-inspector="merge"]')!;
+    assert.equal(inspector.querySelector('[data-proof-open]'), null);
+    assert.match(inspector.querySelector('[data-proof="approved_by_human"]')?.textContent ?? '', /Approved by you.*the chain waits/);
+  } finally {
+    await m.unmount();
+  }
+});
+
 test('the contract, the role, the fail transition and its rounds are edited in the inspector', async () => {
   const m = await mount([], { can: true });
   try {
