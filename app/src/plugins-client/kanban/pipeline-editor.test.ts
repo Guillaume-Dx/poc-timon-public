@@ -843,3 +843,53 @@ test('leaving the page by a link with unsaved changes asks first', async () => {
     await m.unmount();
   }
 });
+
+/** `examples/plugin-pipeline-editor`, loaded as the platform loads it: `react` and `@timon/ui` are the platform's own. */
+async function loadExample(): Promise<{ apply: (ctx: unknown) => () => void; cleanup: () => void }> {
+  const source = readFileSync(resolve(process.cwd(), '..', 'examples', 'plugin-pipeline-editor', 'lib', 'client.js'), 'utf8');
+  const platform = source
+    .replace(/import React from 'react'\n/, 'const React = globalThis.__pipelineTestReact\n')
+    .replace(/import \{([^}]*)\} from '@timon\/ui'\n/, 'const {$1} = globalThis.__pipelineTestUi\n');
+  assert.notEqual(platform, source, 'the client still imports react and @timon/ui');
+  const React = await import('react');
+  const { UI_KIT } = await import('@/lib/plugin-host/ui-kit');
+  Object.assign(globalThis, { __pipelineTestReact: React, __pipelineTestUi: UI_KIT });
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-pipeline-editor-'));
+  const file = join(dir, 'client.mjs');
+  writeFileSync(file, platform);
+  const mod = await import(pathToFileURL(file).href) as { apply: (ctx: unknown) => () => void };
+  return { apply: mod.apply, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('the examples/plugin-pipeline-editor template edits and saves a pipeline with the SDK alone', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH'
+      ? json(400, { error: 'invalid pipeline', issues: [{ path: ['steps', 0, 'instructions'], message: 'too long', step: 'code' }] })
+      : undefined),
+  });
+  const example = await loadExample();
+  const off = example.apply({ id: 'example-pipeline-editor', slots: {
+    register: (options: { slot: string }, Component: ComponentType) => m.slots.register({ ...options, pluginId: 'example-pipeline-editor' }, Component),
+  } });
+  try {
+    await m.render();
+    await m.until(() => document.querySelectorAll('[data-example-pick]').length === 6, 'the template\'s list');
+    assert.equal(document.querySelector('[data-pipeline-canvas]'), null, 'the product\'s editor is not painted under it');
+    assert.ok(document.querySelector('[data-example-duplicate]'), 'a built-in offers its copy');
+    await m.click(document.querySelector('[data-example-pick="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-example-pipeline="review-twice"]'), 'the user pipeline');
+    await type(m, document.querySelector('[data-example-step="code"] textarea'), 'Name the tests you ran.');
+    assert.ok(document.querySelector('[data-example-pick="review-twice"]')?.textContent?.includes('unsaved'));
+    await m.click(document.querySelector('[data-example-save]'));
+    await m.until(() => !!document.querySelector('[data-example-issue="code"]'), 'the issue on its step');
+    const body = patches(m)[0]!.body as { version: number; steps: KanbanPipelineView['steps'] };
+    assert.equal(body.version, 2);
+    assert.equal(body.steps[0]!.instructions, 'Name the tests you ran.');
+    assert.equal(body.steps[1]!.backend, 'claude', 'the fields it did not touch are kept');
+  } finally {
+    off();
+    example.cleanup();
+    await m.unmount();
+  }
+});
