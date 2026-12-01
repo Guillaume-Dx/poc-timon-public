@@ -262,11 +262,15 @@ export const pipelineDefinitionSchema = z.strictObject({
         // The chain waits for a person after this step: a built-in never does
         // (its behaviour stays exactly what it always was), a step outside
         // the part's chain has no chain to hold, and one approval is enough.
+        // The one job step that may wait for a person is `open_pr`: nothing
+        // is pushed before they approve (`publication-approval.ts`).
+        const publication = step.kind === 'open_pr';
         if (def.builtin) ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a built-in pipeline never waits for an approval' });
-        else if (step.scope !== 'part') ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'only a part step can wait for an approval' });
-        else if (step.proof.findIndex((other) => other.id === 'approved_by_human') !== p) {
+        else if (step.scope !== 'part' && !publication) {
+          ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'only a part step or the open_pr step can wait for an approval' });
+        } else if (step.proof.findIndex((other) => other.id === 'approved_by_human') !== p) {
           ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a step waits for one approval at most' });
-        } else {
+        } else if (!publication) {
           // Changes requested take the step's `fail` transition: a new code
           // round, or a new review of the code. Nothing else can answer a
           // person's comment (a merge or a doc again would redo the same).

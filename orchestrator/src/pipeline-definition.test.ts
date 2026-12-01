@@ -223,14 +223,14 @@ test('a step waits for one approval at most', () => {
   assert.match(refusal(def), /steps\.0\.proof\.1\.id: a step waits for one approval at most/);
 });
 
-test('a built-in never carries an approval, nor does a job step', () => {
+test('a built-in never carries an approval, nor does a job step other than open_pr', () => {
   const builtin = fullCopy();
   builtin.steps[2]!.proof = [...(builtin.steps[2]!.proof as unknown[]), { id: 'approved_by_human' }];
   assert.match(refusal(builtin), /steps\.2\.proof\.1\.id: a built-in pipeline never waits for an approval/);
 
   const job = { ...(structuredClone(definitionFor('code-group')) as unknown as Record<string, unknown> & { steps: Record<string, unknown>[] }), id: 'grouped', builtin: false };
   job.steps[1]!.proof = [{ id: 'approved_by_human' }];
-  assert.match(refusal(job), /steps\.1\.proof\.0\.id: only a part step can wait for an approval/);
+  assert.match(refusal(job), /steps\.1\.proof\.0\.id: only a part step or the open_pr step can wait for an approval/);
   for (const def of BUILTIN_PIPELINES) {
     for (const step of def.steps) assert.equal(step.proof.some((p) => p.id === 'approved_by_human'), false, `${def.id}.${step.id}`);
   }
@@ -328,8 +328,12 @@ test('the forge proofs sit on their own step, once, with no field', () => {
   onMerge.steps[2]!.proof = [...(onMerge.steps[2]!.proof as unknown[]), { id: 'checks_green' }];
   assert.match(refusal(onMerge), /steps\.2\.proof\.1\.id: proof checks_green belongs to a wait_checks step/);
   assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, proof: [{ id: 'checks_green', field: 'x' }] })), /field/);
-  // No approval on a job step, a GitHub one included.
-  assert.match(refusal(withGithub({ ...OPEN_PR, proof: [{ id: 'approved_by_human' }] })), /only a part step can wait for an approval/);
+  // A person may approve the pull request before anything is pushed, once;
+  // no wait step waits for a person.
+  const approved = pipelineDefinitionSchema.parse(withGithub({ ...OPEN_PR, proof: [{ id: 'approved_by_human' }] }));
+  assert.deepEqual(approved.steps.at(-1)!.proof, [{ id: 'approved_by_human' }]);
+  assert.match(refusal(withGithub({ ...OPEN_PR, proof: [{ id: 'approved_by_human' }, { id: 'approved_by_human' }] })), /steps\.4\.proof\.1\.id: a step waits for one approval at most/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, proof: [{ id: 'approved_by_human' }] })), /steps\.5\.proof\.0\.id: only a part step or the open_pr step can wait for an approval/);
 });
 
 test('onFail is a wait_checks or wait_remote_review setting, absent by default', () => {

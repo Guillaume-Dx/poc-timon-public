@@ -2134,6 +2134,13 @@ CREATE TABLE IF NOT EXISTS chain_approvals (
 )`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_status ON chain_approvals(status)`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_root ON chain_approvals(root_task_id, step_id)`);
+// 'step': a closed step of a part's chain waits for the decision (above).
+// 'publish': a job's pull request task waits for it before it is dispatched,
+// and nothing of the job is pushed before it (`publication-approval.ts`, an
+// `open_pr` step that carries `approved_by_human`). A publication approval
+// is about the job, not about one run of its task: a re-dispatch keeps it.
+const chainApprovalCols = (db.prepare(`PRAGMA table_info(chain_approvals)`).all() as { name: string }[]).map((c) => c.name);
+if (!chainApprovalCols.includes('kind')) db.exec(`ALTER TABLE chain_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'step'`);
 // What the Kanban planner decided for one job's pull request, keyed by the
 // job's branch (`job-landing-policy.ts`): written when a person answers a
 // plan whose pipeline opens a pull request (`open_pr`). `forced` = the
@@ -2718,6 +2725,8 @@ export type ChainApprovalRow = {
   resolved_by: string | null;
   resolved_at: number | null;
   comment: string | null;
+  /** 'step' (a closed chain step) or 'publish' (a job's pull request); see the `kind` migration. */
+  kind?: 'step' | 'publish';
 };
 
 /** What the planner decided for one job's pull request (`job_pull_request_plans`). */
@@ -5989,7 +5998,8 @@ export const dbApi = {
     resetChainStmt.run(id);
     // A person's approval is about the output it was asked on: the new run
     // closes with another, which asks again.
-    db.prepare(`DELETE FROM chain_approvals WHERE task_id = ?`).run(id);
+    // A publication approval is about the job: it outlives a run of its task.
+    db.prepare(`DELETE FROM chain_approvals WHERE task_id = ? AND kind = 'step'`).run(id);
     // A root code task freezes the definition its whole chain will follow, at
     // its first start only: a root that already started before copies existed
     // (`started_at` set, no copy) keeps the legacy fallback when re-dispatched.
@@ -6038,12 +6048,28 @@ export const dbApi = {
   },
   /** The approval a task's closing asked for, if any. */
   chainApprovalOfTask(taskId: string): ChainApprovalRow | undefined {
-    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ?`).get(taskId) as ChainApprovalRow | undefined;
+    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ? AND kind = 'step'`).get(taskId) as ChainApprovalRow | undefined;
+  },
+  /** Asks a person to approve the publication of a job, on its pull request
+   *  task. Once per task: false when it already has its row. */
+  createPublicationApproval(a: { id: string; taskId: string; stepId: string }): boolean {
+    return db.prepare(
+      `INSERT OR IGNORE INTO chain_approvals (id, root_task_id, task_id, step_id, iteration, status, requested_at, kind)
+       VALUES (?, ?, ?, ?, 1, 'pending', ?, 'publish')`,
+    ).run(a.id, a.taskId, a.taskId, a.stepId, Date.now()).changes === 1;
+  },
+  /** The publication approval of a job's pull request task, if any. */
+  publicationApprovalOfTask(taskId: string): ChainApprovalRow | undefined {
+    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ? AND kind = 'publish'`).get(taskId) as ChainApprovalRow | undefined;
+  },
+  /** Forgets a publication approval a person refused: a retry of the task asks again. */
+  deletePublicationApproval(id: string): void {
+    db.prepare(`DELETE FROM chain_approvals WHERE id = ? AND kind = 'publish'`).run(id);
   },
   /** The latest approval asked on one step of a chain, every iteration together. */
   latestChainApproval(rootTaskId: string, stepId: string): ChainApprovalRow | undefined {
     return db.prepare(
-      `SELECT * FROM chain_approvals WHERE root_task_id = ? AND step_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1`,
+      `SELECT * FROM chain_approvals WHERE root_task_id = ? AND step_id = ? AND kind = 'step' ORDER BY requested_at DESC, rowid DESC LIMIT 1`,
     ).get(rootTaskId, stepId) as ChainApprovalRow | undefined;
   },
   listPendingChainApprovals(): ChainApprovalRow[] {
@@ -6054,7 +6080,7 @@ export const dbApi = {
   listResolvedApprovalsAwaitingChain(): ChainApprovalRow[] {
     return db.prepare(
       `SELECT a.* FROM chain_approvals a JOIN tasks t ON t.id = a.task_id
-        WHERE a.status != 'pending' AND t.status = 'DONE' AND t.chain_ran NOT IN (2, 3)`,
+        WHERE a.status != 'pending' AND a.kind = 'step' AND t.status = 'DONE' AND t.chain_ran NOT IN (2, 3)`,
     ).all() as ChainApprovalRow[];
   },
   /** Records a person's decision and re-arms the chain of its task, in one

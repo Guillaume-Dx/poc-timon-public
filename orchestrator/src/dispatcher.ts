@@ -65,6 +65,7 @@ import { integrationBaseRef, readProjectIntegration } from './project-integratio
 import { chainLanding, integrationOfTask } from './chain-landing.js';
 import { releasedBeforeLanding } from './job-github-steps.js';
 import { plannedJobOf } from './job-landing-policy.js';
+import { holdForPublication } from './publication-approval.js';
 import { accountOverrideAuthority, bypassMissionGrant, pipelineLlmRefusal, spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import { liveTaskHolder } from './task-launch-guard.js';
@@ -1775,6 +1776,16 @@ async function dispatch(): Promise<void> {
       } else if (gate.waitingFor && lastWaitLogged.get(task.id) !== gate.waitingFor) {
         lastWaitLogged.set(task.id, gate.waitingFor);
         console.log(`[dispatcher] task ${task.id} waiting: ${gate.waitingFor}`);
+      }
+      continue;
+    }
+    // A job's pull request task whose pipeline waits for a person before it
+    // publishes: held (asked once) until they approve, blocked if they refuse.
+    const publication = holdForPublication(task);
+    if (publication !== 'go') {
+      if (publication === 'held' && lastWaitLogged.get(task.id) !== 'publication') {
+        lastWaitLogged.set(task.id, 'publication');
+        console.log(`[dispatcher] task ${task.id} waiting: a person's approval before the pull request is published`);
       }
       continue;
     }

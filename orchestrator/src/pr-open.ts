@@ -30,6 +30,7 @@ import type { ExecResult } from './host/types.js';
 import { readProjectIntegration, type ProjectIntegration } from './project-integration.js';
 import { issueLines, jobIssueClosings, pullRequestBody } from './issue-closing.js';
 import { plannedForcedPullRequest } from './job-landing-policy.js';
+import { publicationRefusal } from './publication-approval.js';
 import { notifyIntegrationOutcome } from './wake.js';
 
 export const PR_CHECKS = [
@@ -548,6 +549,10 @@ export async function openPullRequest(request: PrOpenRequest, deps: PrOpenDeps =
   const resolvedSetting = pullRequestSetting(row, project);
   if ('refusal' in resolvedSetting) return refuse(409, 'pr_refused', resolvedSetting.refusal);
   const { setting, remoteUrl, account, repository } = resolvedSetting;
+  // A pipeline whose `open_pr` waits for a person: nothing is checked on the
+  // forge, pushed or opened before they approved, whoever asks.
+  const unapproved = publicationRefusal(row);
+  if (unapproved) return refuse(409, 'pr_refused', unapproved);
 
   const key = `${row.repo}\0${row.branch}`;
   if (busy.has(key)) return refuse(409, 'pr_open_busy', `a pull request is already being opened for ${row.branch}`);
