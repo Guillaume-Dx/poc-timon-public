@@ -19,6 +19,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, beforeEach, test } from 'node:test';
 import { dbApi } from './db.js';
+import { agentDir } from './paths.js';
 import type { Forge, GitTransport } from './host/forge.js';
 import { freezeSteps } from './job-landing-policy.js';
 import { pipelineDefinitionSchema } from './pipeline-definition.js';
@@ -51,11 +52,15 @@ function steps(approval: boolean): string {
 
 let counter = 0;
 
-type Job = { repo: string; slug: string; branch: string; seriesId: string; prTask: string; integrationId: string };
+type Job = { repo: string; slug: string; branch: string; seriesId: string; code: string; prTask: string; integrationId: string };
 
 /** A repository with `origin/main` and one job branch a commit ahead, its
- *  integration row, its pull request task, and the planner's record. */
-function job(opts: { mode?: 'pr' | 'local'; approval?: boolean; branch?: string; repo?: string; slug?: string; seriesId?: string } = {}): Job {
+ *  integration row, its part (finished unless `partDone: false`), its pull
+ *  request task, and the planner's record. */
+function job(opts: {
+  mode?: 'pr' | 'local'; approval?: boolean; branch?: string; repo?: string; slug?: string; seriesId?: string;
+  partDone?: boolean; merger?: string;
+} = {}): Job {
   counter += 1;
   const branch = opts.branch ?? `feat/topic-${counter}`;
   let repo = opts.repo;
@@ -87,8 +92,9 @@ function job(opts: { mode?: 'pr' | 'local'; approval?: boolean; branch?: string;
   const seriesId = opts.seriesId ?? randomUUID();
   const code = randomUUID();
   dbApi.createTask(code, 'Add x', 'acme.coder', { type: 'code', project: slug, baseBranch: branch, integrationMode: 'pr', baseRef: 'origin/main', seriesId });
+  if (opts.partDone !== false) dbApi.updateTaskStatus(code, 'DONE');
   const prTask = randomUUID();
-  dbApi.createTask(prTask, 'Pull request', 'acme.merger', {
+  dbApi.createTask(prTask, 'Pull request', opts.merger ?? 'acme.merger', {
     type: 'merge', project: slug, baseBranch: branch, landing: 'pr', deps: [code], seriesId, ownerUserId: null,
     integrationMode: 'pr', baseRef: 'origin/main',
   });
@@ -97,7 +103,7 @@ function job(opts: { mode?: 'pr' | 'local'; approval?: boolean; branch?: string;
     project: slug, branch, repo, series_id: seriesId, base_ref: 'origin/main', forced: mode === 'local' ? 1 : 0,
     github_steps: steps(opts.approval ?? true),
   });
-  return { repo, slug, branch, seriesId, prTask, integrationId: row.id };
+  return { repo, slug, branch, seriesId, code, prTask, integrationId: row.id };
 }
 
 type Calls = { login: number; push: string[]; created: number };
@@ -219,4 +225,64 @@ test('in a project that merges locally, a job landed through a pull request keep
   const other = dbApi.recordIntegration({ repo: first.repo, branch: 'feat/by-hand', remote: 'origin', target: 'main', mode: 'pr', project: first.slug, seriesId: first.seriesId });
   const refused = pullRequestSetting(other, first.slug);
   assert.match('refusal' in refused ? refused.refusal : '', /does not land through pull requests \(mode "local"\)/);
+});
+
+test('nothing is asked or honoured while a part of the job is unfinished, even from a direct series request', async () => {
+  const j = job({ partDone: false });
+  // A series target names no task: it reaches the approval through the job.
+  const early = await openPullRequest({ target: 'series', id: j.seriesId, ...REQUEST }, deps(j.repo));
+  assert.equal(early.ok, false);
+  assert.match(early.ok ? '' : early.reason, /asks for once it can run/);
+  assert.equal(dbApi.publicationApprovalOfTask(j.prTask), undefined, 'no approval asked before the part is done');
+  // The dispatcher's own path holds it the same way, asking nothing.
+  assert.equal(holdForPublication(dbApi.getTask(j.prTask)!), 'held');
+  assert.equal(dbApi.publicationApprovalOfTask(j.prTask), undefined);
+
+  // The part finishes: asked, approved.
+  dbApi.updateTaskStatus(j.code, 'DONE');
+  assert.equal(holdForPublication(dbApi.getTask(j.prTask)!), 'held');
+  const asked = dbApi.publicationApprovalOfTask(j.prTask)!;
+  assert.equal(dbApi.resolveChainApproval(asked.id, 'approved', 'person-1', null), true);
+  // A part reopened after the approval: the approval is not honoured meanwhile.
+  dbApi.updateTaskStatus(j.code, 'IN_PROGRESS');
+  const reopened = await openPullRequest({ target: 'series', id: j.seriesId, ...REQUEST }, deps(j.repo));
+  assert.equal(reopened.ok, false);
+  assert.match(reopened.ok ? '' : reopened.reason, /cannot run yet/);
+  assert.deepEqual(calls, { login: 0, push: [], created: 0 }, 'nothing reached the forge');
+
+  dbApi.updateTaskStatus(j.code, 'DONE');
+  const out = await openPullRequest({ target: 'series', id: j.seriesId, ...REQUEST }, deps(j.repo));
+  assert.equal(out.ok, true, JSON.stringify(out));
+});
+
+test('an approval on a task of another repository with the same branch never publishes this job', async () => {
+  const agentFor = (name: string, cwd: string): string => {
+    mkdirSync(agentDir(name), { recursive: true });
+    writeFileSync(join(agentDir(name), 'config.json'), JSON.stringify({ cwd }));
+    return name;
+  };
+  const branch = `feat/same-${randomUUID().slice(0, 8)}`;
+  // Its agent's folder is what finds its row among two of the same name.
+  const a = job({ branch, merger: 'repo-a.merger' });
+  agentFor('repo-a.merger', a.repo);
+  const repoB = join(root, `repo-b-${counter}`);
+  execFileSync('git', ['init', '-q', '-b', 'main', repoB]);
+  const rowB = dbApi.recordIntegration({ repo: repoB, branch, remote: 'origin', target: 'main', mode: 'pr', project: null, seriesId: null });
+  assert.notEqual(rowB.id, a.integrationId);
+  // A pull request task of repository B that names no project, approved.
+  const merger = agentFor('repo-b.merger', repoB);
+  const other = randomUUID();
+  dbApi.createTask(other, 'Pull request of B', merger, {
+    type: 'merge', baseBranch: branch, landing: 'pr', ownerUserId: null, integrationMode: 'pr', baseRef: 'origin/main',
+  });
+  const approvalId = randomUUID();
+  assert.ok(dbApi.createPublicationApproval({ id: approvalId, taskId: other, stepId: 'pr' }));
+  assert.equal(dbApi.resolveChainApproval(approvalId, 'approved', 'person-1', null), true);
+
+  const out = await openPullRequest({ target: 'integration', id: a.integrationId, ...REQUEST }, deps(a.repo));
+  assert.equal(out.ok, false);
+  assert.match(out.ok ? '' : out.reason, new RegExp(`task ${a.prTask}`));
+  assert.deepEqual(calls, { login: 0, push: [], created: 0 }, 'nothing reached the forge');
+  // The approval asked is this job's own task's, never the other's.
+  assert.equal(dbApi.publicationApprovalOfTask(a.prTask)?.status, 'pending');
 });

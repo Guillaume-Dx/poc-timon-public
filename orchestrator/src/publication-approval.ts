@@ -17,6 +17,10 @@
  *   `timon pr open`, the board's landing gesture and a series or integration
  *   target alike. A job whose pipeline asks for it opens nothing until a
  *   person approved its pull request task.
+ * - Neither asks nor honours an approval before the pull request task could
+ *   run: the dispatcher's dependency gate (`task-deps-gate.ts`) holds every
+ *   path alike, so a series target never publishes, or asks to publish, a job
+ *   whose parts are still under way.
  *
  * A publication approval is about the job, not about one run of its task: a
  * re-dispatch keeps it (`db.ts`, the `kind` migration).
@@ -29,6 +33,7 @@ import { integrationOfTask } from './chain-landing.js';
 import { jobGithubSteps } from './job-landing-policy.js';
 import { createNotification } from './notifications.js';
 import { requiresApproval, type PipelineStep } from './pipeline-definition.js';
+import { taskDepsGate } from './task-deps-gate.js';
 
 /** The job's `open_pr` step when it waits for a person, else null. */
 function approvalStepOf(row: IntegrationRow): PipelineStep | null {
@@ -36,10 +41,32 @@ function approvalStepOf(row: IntegrationRow): PipelineStep | null {
   return step && requiresApproval(step) ? step : null;
 }
 
-/** The pull request tasks of the job on `row`'s branch, oldest first. */
+/** The task's integration row; its mode is frozen at its first dispatch, and
+ *  the branch it names finds the job either way. */
+function integrationOfPullRequestTask(task: TaskRow): IntegrationRow | undefined {
+  return task.base_branch ? integrationOfTask({ ...task, integration_mode: task.integration_mode ?? 'pr' }) : undefined;
+}
+
+/**
+ * The pull request tasks of the job on `row`, oldest first: those whose own
+ * integration row is this very one. Another repository may have a branch of
+ * the same name, and a task that names no project would match both.
+ */
 function pullRequestTasks(row: IntegrationRow): TaskRow[] {
   return dbApi.listTasksByBaseBranch(row.branch).filter((t) =>
-    t.type === 'merge' && t.landing === 'pr' && (!row.project || !t.project || t.project === row.project));
+    t.type === 'merge' && t.landing === 'pr' && integrationOfPullRequestTask(t)?.id === row.id);
+}
+
+/**
+ * Why the job's pull request task cannot run yet, or null: the dispatcher's
+ * own gate (`task-deps-gate.ts`). A publication is never asked for, nor an
+ * approval honoured, while a part of the job is still unfinished: the person
+ * would approve a pull request that is not the one pushed.
+ */
+function notReady(task: TaskRow): string | null {
+  const gate = taskDepsGate(task);
+  if (gate.ok) return null;
+  return gate.blockedReason ?? gate.waitingFor ?? 'a task it depends on is not finished yet';
 }
 
 /** Asks once for the approval of `task`'s publication; the row it stands at. */
@@ -93,12 +120,12 @@ export type PublicationHold = 'go' | 'held' | 'blocked';
  */
 export function holdForPublication(task: TaskRow): PublicationHold {
   if (task.type !== 'merge' || task.landing !== 'pr') return 'go';
-  // Its mode is frozen at its first dispatch, after this: the branch it names
-  // finds the job either way.
-  const row = task.base_branch ? integrationOfTask({ ...task, integration_mode: task.integration_mode ?? 'pr' }) : undefined;
+  const row = integrationOfPullRequestTask(task);
   if (!row) return 'go';
   const step = approvalStepOf(row);
   if (!step) return 'go';
+  // The dispatcher calls this once the task's deps are met; held otherwise.
+  if (notReady(task)) return 'held';
   const approval = dbApi.publicationApprovalOfTask(task.id) ?? askPublication(task, step, row);
   if (approval?.status === 'approved') return 'go';
   if (approval?.status !== 'changes_requested') return 'held';
@@ -116,18 +143,31 @@ export function holdForPublication(task: TaskRow): PublicationHold {
 /**
  * Why the job's pull request cannot be published yet, or null. Read by every
  * opening before it pushes anything: the job's pipeline waits for a person,
- * and none of its pull request tasks carries their approval. A pull request
- * task that never asked asks now.
+ * and none of its pull request tasks carries their approval, or the one that
+ * does cannot run yet. A pull request task that never asked asks now, once
+ * its dependencies are met.
  */
 export function publicationRefusal(row: IntegrationRow): string | null {
   const step = approvalStepOf(row);
   if (!step) return null;
   const tasks = pullRequestTasks(row);
-  if (tasks.some((t) => dbApi.publicationApprovalOfTask(t.id)?.status === 'approved')) return null;
+  const approved = tasks.find((t) => dbApi.publicationApprovalOfTask(t.id)?.status === 'approved');
+  if (approved) {
+    const unmet = notReady(approved);
+    return unmet
+      ? `its pipeline waits for a person's approval before ${row.branch} is pushed, and the job's pull request task `
+        + `(${approved.id}) cannot run yet: ${unmet}`
+      : null;
+  }
   const waiting = tasks.find((t) => t.status !== 'DONE');
   if (!waiting) {
     return `its pipeline waits for a person's approval before ${row.branch} is pushed, which the job's pull request task `
       + 'asks for; the job has none: create it (a merge task with --landing pr on this branch)';
+  }
+  const unmet = notReady(waiting);
+  if (unmet) {
+    return `its pipeline waits for a person's approval before ${row.branch} is pushed, which the job's pull request task `
+      + `(${waiting.id}) asks for once it can run: ${unmet}`;
   }
   const approval = dbApi.publicationApprovalOfTask(waiting.id) ?? askPublication(waiting, step, row);
   const how = approval?.status === 'changes_requested'
