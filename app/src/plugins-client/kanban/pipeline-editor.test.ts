@@ -41,11 +41,12 @@ async function daemon(): Promise<{
   return { builtins, behaviours: definition.STEP_KIND_BEHAVIOURS };
 }
 
+const step = (id: string, kind: PipelineStepKind, extra: Partial<KanbanPipelineView['steps'][number]> = {}) => ({
+  id, kind, role: kind, instructions: '', output: {}, proof: [], on: {}, maxIterations: 3, terminal: false,
+  scope: 'part' as const, createdBy: 'daemon' as const, ...extra,
+});
+
 function userPipeline(): KanbanPipelineView {
-  const step = (id: string, kind: PipelineStepKind, extra: Partial<KanbanPipelineView['steps'][number]> = {}) => ({
-    id, kind, role: kind, instructions: '', output: {}, proof: [], on: {}, maxIterations: 3, terminal: false,
-    scope: 'part' as const, createdBy: 'daemon' as const, ...extra,
-  });
   return {
     id: 'review-twice', name: 'Review twice', version: 2, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2,
     steps: [
@@ -56,6 +57,28 @@ function userPipeline(): KanbanPipelineView {
         on: { pass: 'merge', fail: 'code' }, maxIterations: 5, backend: 'claude', model: 'opus',
       }),
       step('merge', 'merge', { terminal: true }),
+    ],
+  };
+}
+
+/**
+ * A failed review skips the merge and goes on to the doc, and so does a review
+ * that times out: a forward `fail` (no loop, no round limit, whatever
+ * `maxIterations` says) and a `timeout` to the same step. Valid for the daemon
+ * (`pipeline-definition.ts` only refuses a backward pass or timeout).
+ */
+function forwardFailPipeline(): KanbanPipelineView {
+  return {
+    id: 'skip-merge', name: 'Skip the merge on failure', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2,
+    steps: [
+      step('code', 'code', { on: { pass: 'review' } }),
+      step('review', 'review', {
+        output: { verdict: { type: 'enum', values: ['pass', 'changes_requested'], required: true } },
+        proof: [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }],
+        on: { pass: 'merge', fail: 'doc', timeout: 'doc' }, maxIterations: 4,
+      }),
+      step('merge', 'merge', { on: { pass: 'doc' } }),
+      step('doc', 'doc', { terminal: true }),
     ],
   };
 }
@@ -84,9 +107,13 @@ async function mount(plugins: unknown[] = []) {
     requests.push(url);
     if (url === '/api/ui/plugins') return Response.json({ plugins });
     // The daemon's order: the built-ins, then the account's own.
-    if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...builtins, userPipeline()] });
+    if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...builtins, forwardFailPipeline(), userPipeline()] });
     if (url === '/api/ui/projects/acme/roles') {
-      return Response.json({ roles: {}, resolved: { code: { agent: 'acme.coder' }, review: { agent: 'acme.reviewer' } } });
+      // As the daemon answers it: `doc` names the librarian the doc-task creator picks.
+      return Response.json({ roles: {}, resolved: {
+        code: { agent: 'acme.coder', source: 'role' }, review: { agent: 'acme.reviewer', source: 'role' },
+        doc: { agent: 'acme.books', source: 'role', exists: true },
+      } });
     }
     return Response.json({}, { status: 404 });
   });
@@ -167,6 +194,19 @@ test('the model draws the three built-ins exactly as the daemon defines them', a
 
   // The behaviour lines are the daemon's, word for word.
   assert.deepEqual(types.STEP_KIND_BEHAVIOURS, behaviours);
+
+  // A forward fail stays a fail, distinct from a timeout to the same step,
+  // and carries no bound: only a backward fail is a loop.
+  const skip = forwardFailPipeline();
+  assert.deepEqual(model.canvasArrows(skip), [
+    { from: 'code', to: 'review', kind: 'pass', adjacent: true },
+    { from: 'review', to: 'merge', kind: 'pass', adjacent: true },
+    { from: 'review', to: 'doc', kind: 'fail', adjacent: false },
+    { from: 'review', to: 'doc', kind: 'timeout', adjacent: false },
+    { from: 'merge', to: 'doc', kind: 'pass', adjacent: true },
+  ]);
+  assert.equal(model.failGoesBack(skip, skip.steps[1]!), false);
+  assert.equal(model.failGoesBack(full, full.steps[1]!), true);
 });
 
 test('the page lists the built-ins then the account\'s own, and draws each built-in from its definition', async () => {
@@ -176,7 +216,7 @@ test('the page lists the built-ins then the account\'s own, and draws each built
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'the full pipeline on the canvas');
     assert.deepEqual(
       Array.from(document.querySelectorAll('[data-pipeline-item]')).map((el) => el.getAttribute('data-pipeline-item')),
-      ['full', 'code-self', 'code-group', 'review-twice'],
+      ['full', 'code-self', 'code-group', 'review-twice', 'skip-merge'],
     );
 
     // full: one stack of four cards, three green connectors, the loop back to code with its bound.
@@ -195,6 +235,8 @@ test('the page lists the built-ins then the account\'s own, and draws each built
     assert.equal(review.querySelector('[data-behaviour-line]')?.textContent, 'Only when the branch has changes; otherwise the chain ends');
     assert.equal(review.querySelector('[data-leaves-when]')?.textContent, 'Leaves whenverdict is pass');
     assert.ok(card('merge')!.querySelector('[data-leaves-when]')?.textContent?.includes('the merged sha (merged_sha) is a real commit'));
+    // The doc step names the librarian the daemon resolves for the project.
+    assert.ok(card('doc')!.textContent?.includes('role doc → acme.books'));
     assert.equal(card('merge')!.textContent?.includes('acme.'), false, 'a role the project does not resolve stays a role');
 
     // code-self: one card, no arrow.
@@ -232,6 +274,8 @@ test('clicking a step shows it in the read-only inspector, a user pipeline inclu
     assert.ok(text.includes('Choice: pass · changes_requested'));
     assert.ok(text.includes('Otherwise: back to Code, at most 3 rounds, then the task is blocked'));
     assert.ok(text.includes('max 3 rounds'));
+    assert.equal(inspector.querySelector('[data-then="loop"]')?.textContent, 'back');
+    assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'loop');
     assert.equal(inspector.querySelector('textarea, input'), null, 'nothing to edit');
     assert.equal(card('review')!.getAttribute('aria-pressed'), 'true');
 
@@ -242,6 +286,72 @@ test('clicking a step shows it in the read-only inspector, a user pipeline inclu
     await m.click(card('review'));
     const own = document.querySelector('[data-pipeline-inspector="review"]')?.textContent ?? '';
     assert.ok(own.includes('claude · opus'), 'the step\'s own models');
+
+    // The doc step's inspector names the project's librarian too.
+    await m.click(document.querySelector('[data-pipeline-item="full"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full again');
+    await m.click(card('doc'));
+    await m.until(() => !!document.querySelector('[data-pipeline-inspector="doc"]'), 'the doc in the inspector');
+    assert.ok(document.querySelector('[data-pipeline-inspector="doc"]')!.textContent?.includes('acme.books'));
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a forward fail and a timeout to the same step are two outcomes, neither of them a loop', async () => {
+  const m = await mount();
+  const errors: unknown[][] = [];
+  const consoleError = console.error;
+  console.error = (...args: unknown[]) => { errors.push(args); };
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'the editor');
+    await m.click(document.querySelector('[data-pipeline-item="skip-merge"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="skip-merge"]'), 'the forward-fail pipeline');
+
+    // Canvas: two arcs from the review to the doc, each with its own word, no loop, no bound.
+    const fail = document.querySelector('g[data-arrow="fail"][data-arrow-from="review"][data-arrow-to="doc"]');
+    const timeout = document.querySelector('g[data-arrow="timeout"][data-arrow-from="review"][data-arrow-to="doc"]');
+    assert.equal(fail?.textContent, 'fail');
+    assert.equal(timeout?.textContent, 'timeout');
+    assert.equal(document.querySelectorAll('g[data-arrow="loop"]').length, 0);
+    assert.equal(document.querySelector('[data-pipeline-canvas]')!.textContent?.includes('max'), false);
+    assert.deepEqual(Array.from(document.querySelectorAll('[data-legend-kind]')).map((el) => el.getAttribute('data-legend-kind')),
+      ['pass', 'fail', 'timeout']);
+
+    // Inspector: "fail → Doc" with no round limit, "timeout → Doc", and the proof's otherwise goes on.
+    await m.click(card('review'));
+    await m.until(() => !!document.querySelector('[data-pipeline-inspector="review"]'), 'the review in the inspector');
+    const inspector = document.querySelector<HTMLElement>('[data-pipeline-inspector="review"]')!;
+    assert.equal(inspector.querySelector('[data-then="fail"]')?.textContent, 'fail');
+    assert.equal(inspector.querySelector('[data-then="loop"]'), null);
+    assert.equal(inspector.querySelector('[data-then="timeout"]')?.textContent, 'timeout');
+    const text = inspector.textContent ?? '';
+    assert.equal(text.includes('rounds'), false, 'a forward fail has no round limit');
+    assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'fail');
+    assert.ok(text.includes('Otherwise: on to Doc'));
+    assert.equal(errors.some((args) => String(args[0]).includes('same key')), false, 'each arrow has its own key');
+  } finally {
+    console.error = consoleError;
+    await m.unmount();
+  }
+});
+
+test('narrower than lg, the list, canvas and inspector stack and the editor scrolls', async () => {
+  const m = await mount();
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-inspector]'), 'the editor');
+    const classes = (el: Element | null) => new Set((el?.getAttribute('class') ?? '').split(/\s+/));
+    const editor = classes(document.querySelector('[data-pipeline-editor]'));
+    for (const c of ['flex-col', 'overflow-y-auto', 'lg:flex-row', 'lg:overflow-hidden']) assert.ok(editor.has(c), c);
+    // No fixed width below lg: each area takes the width of the screen.
+    const list = classes(document.querySelector('nav[aria-label]'));
+    assert.ok(list.has('w-full') && list.has('lg:w-64') && !list.has('w-64'));
+    const inspector = classes(document.querySelector('[data-pipeline-inspector]'));
+    assert.ok(inspector.has('w-full') && inspector.has('lg:w-80') && !inspector.has('w-80'));
+    const canvas = classes(document.querySelector('[data-pipeline-canvas]')!.parentElement);
+    assert.ok(canvas.has('flex-none') && canvas.has('overflow-x-auto') && canvas.has('lg:flex-1'), 'the canvas keeps its height and scrolls sideways');
   } finally {
     await m.unmount();
   }
@@ -291,7 +401,7 @@ test('a plugin takes the editor, reads its state, calls the host, and its remova
     await m.loader.syncClientPlugins();
     assert.equal(m.occupants()[0], 'acme-pipeline-editor', 'the replacement wins over the fallback');
     await m.render();
-    await m.until(() => document.querySelectorAll('[data-acme-pick]').length === 4, 'the replacement with the pipelines');
+    await m.until(() => document.querySelectorAll('[data-acme-pick]').length === 5, 'the replacement with the pipelines');
     assert.equal(document.querySelector('[data-pipeline-canvas]'), null, 'the product editor is not painted under it');
     const last = seen.filter((v): v is PipelineEditorValue => !!v).at(-1)!;
     assert.equal(last.readOnly, true);

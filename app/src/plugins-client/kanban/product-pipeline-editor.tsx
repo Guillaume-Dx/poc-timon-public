@@ -6,8 +6,8 @@ import { cn } from '@/lib/utils';
 import { t } from '@/lib/i18n';
 import { usePipelineEditor, type PipelineEditorValue } from './pipeline-editor-context';
 import {
-  canvasArrows, canvasLayout, chainSummary, hasOwnInstructions, orderPipelines, passTarget, proofText, stepBehaviours,
-  type CanvasArrow,
+  canvasArrows, canvasLayout, chainSummary, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofText, stepBehaviours,
+  type CanvasArrow, type CanvasArrowKind,
 } from './pipeline-editor-model';
 import type { KanbanPipelineView, PipelineOutputField, PipelineStepKind, PipelineStepView } from './pipeline-types';
 
@@ -98,7 +98,7 @@ function PipelineList({ editor }: { editor: PipelineEditorValue }): ReactElement
     </div>
   );
   return (
-    <nav aria-label={t('kanbanPipelines.list.label')} className="timon-island flex w-64 flex-none flex-col gap-4 overflow-y-auto p-3">
+    <nav aria-label={t('kanbanPipelines.list.label')} className="timon-island flex max-h-64 w-full flex-none flex-col gap-4 overflow-y-auto p-3 lg:max-h-none lg:w-64">
       {section(t('kanbanPipelines.list.builtin'), builtin, null)}
       {section(t('kanbanPipelines.list.mine'), mine, t('kanbanPipelines.list.mineEmpty'))}
     </nav>
@@ -152,8 +152,9 @@ function StepCard({ step, editor }: { step: PipelineStepView; editor: PipelineEd
   );
 }
 
-const ARROW_TINT: Record<CanvasArrow['kind'], string> = {
+const ARROW_TINT: Record<CanvasArrowKind, string> = {
   pass: 'hsl(var(--success))',
+  fail: 'hsl(var(--destructive))',
   loop: 'hsl(var(--destructive))',
   timeout: 'hsl(var(--muted-foreground))',
 };
@@ -179,9 +180,12 @@ function Connector({ tint, dashed = false, arrow }: { tint: string; dashed?: boo
 
 type Box = { top: number; bottom: number; left: number; right: number };
 
+/** The word on a forward arc: the outcome it stands for (a pass needs none). */
+const ARC_LABEL: Partial<Record<CanvasArrowKind, string>> = { fail: 'kanbanPipelines.arrow.fail', timeout: 'kanbanPipelines.arrow.timeout' };
+
 /**
  * The arrows that do not join two neighbours — a loop back, a pass that skips
- * a card, a timeout — drawn as arcs beside the column. Laid over the canvas
+ * a card, a forward fail, a timeout — drawn as arcs beside the column. Laid over the canvas
  * from the cards' measured boxes; each arc keeps its own lane so two loops do
  * not overlap. The labels are always in the drawing, measured or not.
  */
@@ -191,7 +195,7 @@ function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, 
   return (
     <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-visible">
       <defs>
-        {(['pass', 'loop', 'timeout'] as const).map((kind) => (
+        {(['pass', 'fail', 'loop', 'timeout'] as const).map((kind) => (
           <marker key={kind} id={`kp-arrow-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
             <path d="M0 0L10 5L0 10z" fill={ARROW_TINT[kind]} />
           </marker>
@@ -202,6 +206,8 @@ function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, 
         const b = boxes[arrow.to];
         const ay = a ? (a.top + a.bottom) / 2 : 0;
         const by = b ? (b.top + b.bottom) / 2 : 0;
+        // A step has one transition per outcome, and each outcome its own
+        // kind: a fail and a timeout to the same step stay two arrows.
         const key = `${arrow.kind}:${arrow.from}:${arrow.to}`;
         if (arrow.kind === 'loop') {
           left += 1;
@@ -222,12 +228,13 @@ function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, 
         const ax = a?.right ?? 0;
         const bx = b?.right ?? 0;
         const rx = Math.max(ax, bx) + 18 + right * 16;
+        const label = ARC_LABEL[arrow.kind];
         return (
           <g key={key} data-arrow={arrow.kind} data-arrow-from={arrow.from} data-arrow-to={arrow.to}>
             <path d={`M${ax} ${ay} C${rx} ${ay},${rx} ${by},${bx + 2} ${by}`} stroke={ARROW_TINT[arrow.kind]} strokeWidth="1.4"
               strokeDasharray={arrow.kind === 'timeout' ? '2 3' : undefined} fill="none" markerEnd={`url(#kp-arrow-${arrow.kind})`} />
-            {arrow.kind === 'timeout' && (
-              <text x={rx + 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT.timeout} fontSize="10.5">{t('kanbanPipelines.arrow.timeout')}</text>
+            {label && (
+              <text x={rx + 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT[arrow.kind]} fontSize="10.5">{t(label)}</text>
             )}
           </g>
         );
@@ -265,7 +272,7 @@ function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: Pi
   }, [measure, pipeline]);
 
   return (
-    <div ref={area} data-pipeline-canvas={pipeline.id} className="relative mx-auto flex w-fit flex-col items-center px-24 py-6">
+    <div ref={area} data-pipeline-canvas={pipeline.id} className="relative mx-auto flex w-fit flex-col items-center px-16 py-6 sm:px-24">
       <div data-part-stack className="relative">
         {/* Two offset layers behind the stack say "one chain per part" at a glance. */}
         <div aria-hidden className="absolute inset-0 translate-x-3.5 translate-y-3.5 rounded-2xl bg-muted/25" />
@@ -366,15 +373,19 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
   const own = hasOwnInstructions(step);
   const fallback = fallbackText(step);
   const next = passTarget(pipeline, step);
-  const back = byId(step.on.fail);
+  const fail = byId(step.on.fail);
+  // Only a fail that goes back is a loop, and only a loop has a round limit.
+  const loops = !!fail && failGoesBack(pipeline, step);
   const timeout = byId(step.on.timeout);
-  const otherwise = back
-    ? t('kanbanPipelines.inspector.otherwiseBack', { step: stepTitle(back), max: step.maxIterations })
-    : t('kanbanPipelines.inspector.otherwiseBlock');
+  const otherwise = !fail
+    ? t('kanbanPipelines.inspector.otherwiseBlock')
+    : loops
+      ? t('kanbanPipelines.inspector.otherwiseBack', { step: stepTitle(fail), max: step.maxIterations })
+      : t('kanbanPipelines.inspector.otherwiseForward', { step: stepTitle(fail) });
 
   return (
     <aside data-pipeline-inspector={step.id} aria-label={t('kanbanPipelines.inspector.label')}
-      className="timon-island flex w-80 flex-none flex-col gap-4 overflow-y-auto p-4">
+      className="timon-island flex w-full flex-none flex-col gap-4 p-4 lg:w-80 lg:overflow-y-auto">
       <header className="flex items-center gap-3">
         <KindTile kind={step.kind} size="md" />
         <div className="flex min-w-0 flex-col">
@@ -451,7 +462,7 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
         {step.proof.length ? step.proof.map((proof, i) => {
           const { key, vars } = proofText(proof);
           return (
-            <div key={i} data-proof={proof.id} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+            <div key={i} data-proof={proof.id} data-otherwise={!fail ? 'block' : loops ? 'loop' : 'fail'} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
               <span className="font-medium">{t(key, vars)}</span>
               <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
             </div>
@@ -461,20 +472,22 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
 
       <Section title={t('kanbanPipelines.inspector.then')}>
         <Row aside={next ? null : t(step.scope === 'job' ? 'kanbanPipelines.inspector.endOfJob' : 'kanbanPipelines.inspector.endOfChain')}>
-          <span className="font-medium text-success">{t('kanbanPipelines.port.pass')}</span>
+          <span data-then="pass" className="font-medium text-success">{t('kanbanPipelines.port.pass')}</span>
           {' → '}
           {next ? stepTitle(next) : t('kanbanPipelines.inspector.end')}
         </Row>
-        {back && (
-          <Row aside={t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations })}>
-            <span className="font-medium text-destructive">{t('kanbanPipelines.port.back')}</span>
+        {fail && (
+          <Row aside={loops ? t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations }) : null}>
+            <span data-then={loops ? 'loop' : 'fail'} className="font-medium text-destructive">
+              {t(loops ? 'kanbanPipelines.port.back' : 'kanbanPipelines.port.fail')}
+            </span>
             {' → '}
-            {stepTitle(back)}
+            {stepTitle(fail)}
           </Row>
         )}
         {timeout && (
           <Row>
-            <span className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
+            <span data-then="timeout" className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
             {' → '}
             {stepTitle(timeout)}
           </Row>
@@ -482,6 +495,25 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
         {step.terminal && <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.terminalNote')}</p>}
       </Section>
     </aside>
+  );
+}
+
+/** The outcomes the canvas draws for this pipeline, each in its own look. */
+const LEGEND: ReadonlyArray<{ kind: CanvasArrowKind; key: string; tone: string }> = [
+  { kind: 'pass', key: 'kanbanPipelines.legend.pass', tone: 'text-success' },
+  { kind: 'fail', key: 'kanbanPipelines.legend.fail', tone: 'text-destructive' },
+  { kind: 'loop', key: 'kanbanPipelines.legend.back', tone: 'text-destructive' },
+  { kind: 'timeout', key: 'kanbanPipelines.legend.timeout', tone: 'text-muted-foreground' },
+];
+
+function Legend({ pipeline }: { pipeline: KanbanPipelineView }): ReactElement | null {
+  const drawn = new Set(canvasArrows(pipeline).map((a) => a.kind));
+  const entries = LEGEND.filter((e) => drawn.has(e.kind));
+  if (!entries.length) return null;
+  return (
+    <span data-legend className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted-foreground">
+      {entries.map((e) => <span key={e.kind} data-legend-kind={e.kind} className={e.tone}>{t(e.key)}</span>)}
+    </span>
   );
 }
 
@@ -497,9 +529,15 @@ export function ProductPipelineEditor(): ReactElement | null {
   if (!editor) return null;
   const pipeline = editor.selected;
   return (
-    <div className="timon-island-backdrop flex min-h-0 flex-1 gap-[var(--timon-island-gap)] overflow-hidden rounded-[var(--timon-island-radius)] p-[var(--timon-island-gap)]">
+    // Narrower than `lg`, the three areas no longer fit side by side: they
+    // stack (list, canvas, inspector) and the editor scrolls as a whole, the
+    // canvas scrolling sideways on its own when its drawing is wider.
+    <div
+      data-pipeline-editor
+      className="timon-island-backdrop flex min-h-0 flex-1 flex-col gap-[var(--timon-island-gap)] overflow-y-auto rounded-[var(--timon-island-radius)] p-[var(--timon-island-gap)] lg:flex-row lg:overflow-hidden"
+    >
       <PipelineList editor={editor} />
-      <section aria-label={t('kanbanPipelines.canvas.label')} className="timon-island flex min-w-0 flex-1 flex-col overflow-auto">
+      <section aria-label={t('kanbanPipelines.canvas.label')} className="timon-island flex min-w-0 flex-none flex-col overflow-x-auto lg:flex-1 lg:overflow-auto">
         {editor.error ? (
           <p role="alert" className="m-auto p-6 text-[13px] text-destructive">{editor.error}</p>
         ) : !pipeline ? (
@@ -512,10 +550,7 @@ export function ProductPipelineEditor(): ReactElement | null {
               <h2 className="m-0 text-[16px] font-semibold">{pipeline.name}</h2>
               <Chip>{t(pipeline.builtin ? 'kanbanPipelines.badge.builtin' : 'kanbanPipelines.badge.mine')}</Chip>
               <Chip>{t('kanbanPipelines.readOnly')}</Chip>
-              <span className="ml-auto flex items-center gap-4 text-[11.5px] text-muted-foreground">
-                <span className="text-success">{t('kanbanPipelines.legend.pass')}</span>
-                <span className="text-destructive">{t('kanbanPipelines.legend.back')}</span>
-              </span>
+              <Legend pipeline={pipeline} />
             </header>
             <Canvas pipeline={pipeline} editor={editor} />
           </>

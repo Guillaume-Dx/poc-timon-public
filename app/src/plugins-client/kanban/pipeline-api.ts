@@ -24,8 +24,9 @@ export async function listKanbanPipelines(): Promise<Read<KanbanPipelineView[]>>
 
 /**
  * Who runs each kind of task on `project`, as the daemon resolves it (pin,
- * then the project's agent holding the role, then the naming default): the
- * editor shows the agent beside the role. Empty when it cannot be read.
+ * then the project's agent holding the role, then the naming default; for
+ * `doc`, the librarian the doc-task creator would pick): the editor shows the
+ * agent beside the role. Empty when it cannot be read.
  */
 export async function readProjectRoleAgents(project: string): Promise<Record<string, string>> {
   try {

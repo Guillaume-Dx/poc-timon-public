@@ -39,15 +39,19 @@
     },
     "legend": {
       "pass": "→ pass",
-      "back": "⇢ back"
+      "fail": "→ fail",
+      "back": "⇢ back",
+      "timeout": "⇢ timeout"
     },
     "arrow": {
       "max": "max {max}",
+      "fail": "fail",
       "timeout": "timeout"
     },
     "port": {
       "pass": "pass",
       "back": "back",
+      "fail": "fail",
       "timeout": "timeout"
     },
     "proof": {
@@ -129,6 +133,7 @@
       "optional": "optional",
       "noProof": "No proof: the step passes once its contract is handed over.",
       "otherwiseBack": "Otherwise: back to {step}, at most {max} rounds, then the task is blocked",
+      "otherwiseForward": "Otherwise: on to {step}",
       "otherwiseBlock": "Otherwise: the task is blocked",
       "then": "Then",
       "end": "end",

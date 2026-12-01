@@ -9,7 +9,7 @@ import { PipelineEditorHost } from './pipeline-editor-host';
 /** `/kanban/pipelines`: how a job goes through the Kanban, pipeline by pipeline. */
 export function KanbanPipelinesPage(): ReactElement {
   return (
-    <div className="relative z-[1] flex h-full min-h-0 flex-col px-6 pb-4 pt-3">
+    <div className="relative z-[1] flex h-full min-h-0 flex-col px-3 pb-4 pt-3 sm:px-6">
       <header className="flex flex-wrap items-center gap-3 pb-3">
         <Link
           href="/kanban"

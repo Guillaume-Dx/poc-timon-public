@@ -23,16 +23,20 @@ export function canvasLayout(pipeline: Pick<KanbanPipelineView, 'steps'>): Canva
 }
 
 /**
- * One arrow of the canvas. Only the path is drawn: `pass` (green, forward),
- * `loop` (dashed red, a `fail` back to an earlier step, with its bound) and
- * `timeout` (forward, muted). `adjacent`: a forward arrow to the very next
- * card of the stack, drawn as a short connector between the two cards; any
- * other arrow is drawn as an arc beside the column.
+ * One arrow of the canvas, one per transition of a step, so each keeps the
+ * outcome it stands for: `pass` (green, forward), `fail` (a forward failure
+ * path, red), `loop` (a `fail` back to an earlier step: dashed red, with its
+ * bound, since `maxIterations` only bounds a backward edge) and `timeout`
+ * (forward, muted). `adjacent`: a pass to the very next card of the stack,
+ * drawn as a short connector between the two cards; any other arrow is drawn
+ * as an arc beside the column.
  */
+export type CanvasArrowKind = 'pass' | 'fail' | 'loop' | 'timeout';
+
 export type CanvasArrow = {
   from: string;
   to: string;
-  kind: 'pass' | 'loop' | 'timeout';
+  kind: CanvasArrowKind;
   adjacent: boolean;
   /** The bound of a loop (`maxIterations` of the step it leaves). */
   max?: number;
@@ -43,22 +47,32 @@ export function canvasArrows(pipeline: Pick<KanbanPipelineView, 'steps'>): Canva
   const index = new Map(stack.map((s, i) => [s.id, i]));
   const arrows: CanvasArrow[] = [];
   stack.forEach((step, i) => {
-    const forward = (to: string | undefined, kind: 'pass' | 'timeout') => {
-      if (!to || !index.has(to)) return;
-      arrows.push({ from: step.id, to, kind, adjacent: kind === 'pass' && index.get(to) === i + 1 });
-    };
-    forward(step.on.pass, 'pass');
-    const back = step.on.fail;
-    if (back && index.has(back)) {
-      const target = index.get(back)!;
+    const pass = step.on.pass;
+    if (pass && index.has(pass)) arrows.push({ from: step.id, to: pass, kind: 'pass', adjacent: index.get(pass) === i + 1 });
+    const fail = step.on.fail;
+    if (fail && index.has(fail)) {
       // Only a `fail` may go back (the schema refuses any other backward
-      // transition); a forward `fail` is still a path, drawn like a timeout.
-      if (target < i) arrows.push({ from: step.id, to: back, kind: 'loop', adjacent: false, max: step.maxIterations });
-      else arrows.push({ from: step.id, to: back, kind: 'timeout', adjacent: false });
+      // transition), and only going back counts against `maxIterations`.
+      arrows.push(failGoesBack(pipeline, step)
+        ? { from: step.id, to: fail, kind: 'loop', adjacent: false, max: step.maxIterations }
+        : { from: step.id, to: fail, kind: 'fail', adjacent: false });
     }
-    forward(step.on.timeout, 'timeout');
+    const timeout = step.on.timeout;
+    if (timeout && index.has(timeout)) arrows.push({ from: step.id, to: timeout, kind: 'timeout', adjacent: false });
   });
   return arrows;
+}
+
+/**
+ * Does the step's `fail` lead back to an earlier step? Then it is the loop the
+ * daemon bounds by `maxIterations`; a forward `fail` is a plain path, with no
+ * round count (`nextStep` in `pipeline-evaluator.ts`).
+ */
+export function failGoesBack(pipeline: Pick<KanbanPipelineView, 'steps'>, step: PipelineStepView): boolean {
+  const target = step.on.fail;
+  if (!target) return false;
+  const to = pipeline.steps.findIndex((s) => s.id === target);
+  return to >= 0 && to < pipeline.steps.indexOf(step);
 }
 
 /** The step a pass leads to, or null at the end of the chain. */
