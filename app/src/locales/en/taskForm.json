@@ -177,7 +177,8 @@
         "statusSync": "General models",
         "statusCustom": "Own models",
         "customEmpty": "own models — pick below, otherwise the general ones apply",
-        "follows": "follows {name}"
+        "follows": "follows {name}",
+        "fallbackUnsure": "No fallback is chosen for the {role} here, but at run time it takes the general {other} fallback. Pick a fallback for the {role} in this group to be sure."
       },
       "roles": { "orchestrator": "Orchestrator", "mission": "New mission", "code": "Coder", "review": "Reviewer", "merge": "Merger", "doc": "Docs", "research": "Researcher", "chore": "Chores" },
       "modes": {

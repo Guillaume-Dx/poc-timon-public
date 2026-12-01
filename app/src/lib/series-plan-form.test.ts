@@ -913,7 +913,7 @@ test('built-ins send the answer they always sent: a mode, no pipeline field', as
     }
     // Outside the Kanban, no pipeline list at all.
     await r.click(Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-where]')).find((b) => b.dataset.where === 'new')!);
-    assert.equal(document.querySelector('[data-testid="plan-pipelines"]'), null);
+    assert.ok(!document.querySelector('[data-testid="plan-pipelines"]'));
     assert.ok(whatHappens().some((line) => line?.startsWith('A new mission does the part')));
   } finally { await r.unmount(); }
 });
@@ -947,7 +947,7 @@ test('a group may follow another pipeline: its rows follow it, it reads as its o
 
       // Under code-group, a group cannot follow another pipeline.
       await r.click(pipelineButton('code-group'));
-      assert.equal(r.panel(r.headers()[1]!)!.querySelector('select'), null);
+      assert.ok(!r.panel(r.headers()[1]!)!.querySelector('select'));
     } finally { await r.unmount(); }
   });
 });
@@ -1087,6 +1087,75 @@ test('the rows follow the project role each step runs on; steps sharing it are e
       await r.choose(mains[1]!, 'Opus');
       await r.launch();
       assert.deepEqual(r.answers[0]!.roles, { merge: { backend: 'claude', model: 'opus' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
+});
+
+test('a group inherits only the general picks the answer carries: none of a role the series pipeline hides', async () => {
+  await withPipelines(async () => {
+    const r = await mount(grouped);
+    try {
+      await r.until(() => pipelineRow('on-merge') !== null, 'the account\'s pipelines to be listed');
+      // Under full, a general Reviewer model.
+      const generalMains = () => r.pickersIn(document.querySelector('[data-testid="plan-models"]')!)
+        .filter((p) => p.title === 'Primary model' && !p.closest('[data-testid="plan-groups"]'));
+      await r.choose(generalMains()[1]!, 'GPT-5.5');
+      // A series pipeline with no review role, and a group back on full.
+      await r.click(pipelineButton('on-merge'));
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'full');
+      await r.click(r.modeButton(header, 'override'));
+      const reviewMain = r.pickersIn(r.panel(header)!).filter((p) => p.title === 'Primary model')[1]!;
+      assert.notEqual(reviewMain.textContent, 'GPT-5.5');
+      await r.openMenu(reviewMain);
+      assert.doesNotMatch(r.options()[0]!.textContent!, /general setting/);
+      await r.closeMenu();
+      await r.launch();
+      // What the card showed is what is sent: no review model anywhere.
+      assert.deepEqual(r.answers[0]!.roles, {});
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'full' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
+});
+
+test('a group on another pipeline shows the fallback the plan gives it, or says when none can run as shown', async () => {
+  await withPipelines(async () => {
+    const r = await mount(grouped);
+    try {
+      await r.until(() => pipelineRow('on-merge') !== null, 'the account\'s pipelines to be listed');
+      const FB = 'Fallback if the primary model runs out of quota';
+      const generalFallbacks = () => r.pickersIn(document.querySelector('[data-testid="plan-models"]')!)
+        .filter((p) => p.title === FB && !p.closest('[data-testid="plan-groups"]'));
+      const unsure = (header: HTMLButtonElement) =>
+        Array.from(r.panel(header)!.querySelectorAll('[data-testid="group-fallback-unsure"]')).map((el) => el.textContent);
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+
+      // Series full with a Merger fallback; the group's on-merge runs its review
+      // on the Merger: its Merger row inherits that fallback, which the plan
+      // writes on the group's review kind (daemon test: same scenario). Rows of
+      // `full`: orchestrator, coder, reviewer, merger, docs.
+      await r.choose(generalFallbacks()[3]!, 'Opus');
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'on-merge');
+      await r.click(r.modeButton(header, 'override'));
+      const mergerFb = r.pickersIn(r.panel(header)!).filter((p) => p.title === FB)[1]!;
+      assert.equal(mergerFb.textContent, 'Opus');
+      assert.deepEqual(unsure(header), []);
+
+      // The other way round: series on-merge with a Merger fallback, the group
+      // back on full shows no Reviewer fallback, which cannot run as shown.
+      await r.click(pipelineButton('on-merge'));
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'full');
+      assert.deepEqual(unsure(header), [
+        'No fallback is chosen for the Reviewer here, but at run time it takes the general Merger fallback. Pick a fallback for the Reviewer in this group to be sure.',
+      ]);
+      // A Reviewer fallback of the group's own settles it.
+      const reviewFb = r.pickersIn(r.panel(header)!).filter((p) => p.title === FB)[1]!;
+      await r.choose(reviewFb, 'GPT-5.5');
+      assert.deepEqual(unsure(header), []);
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'full', review: { fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' } } });
     } finally { await r.unmount(); }
   }, [...LISTED, ON_MERGE]);
 });

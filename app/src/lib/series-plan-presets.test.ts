@@ -341,7 +341,7 @@ test('a preset stores the pipeline it was saved for, and applying it selects tha
 
     await r.applyTo(r.generalBar(), 'Self', 'main');
     assert.equal(document.querySelector('[data-pipeline="code-self"] button')!.getAttribute('aria-pressed'), 'true');
-    assert.equal(document.querySelector('[data-testid="preset-pipeline-missing"]'), null);
+    assert.ok(!document.querySelector('[data-testid="preset-pipeline-missing"]'));
     assert.deepEqual(await r.launch(), { mode: 'kanban-code-self', roles: { code: { backend: 'claude', model: 'sonnet' } }, note: undefined });
   } finally { await r.unmount(); }
 });
@@ -367,7 +367,7 @@ test('a preset whose pipeline was deleted falls back to full, says so, and still
   } finally { await r.unmount(); }
 });
 
-test('in a group, a preset selects its pipeline for the group, and a deleted one leaves the series pipeline', async () => {
+test('in a group, a preset selects its pipeline for the group, and a deleted one falls back to full', async () => {
   const self: StoredPreset = { id: 'p-self', name: 'Self', roles: { code: { backend: 'claude', model: 'sonnet' } }, pipeline: 'code-self' };
   const gone: StoredPreset = { id: 'p-gone', name: 'Gone', roles: { code: { backend: 'claude', model: 'opus' } }, pipeline: 'gone-flow' };
   const r = await mount(grouped, [self, gone]);
@@ -380,6 +380,16 @@ test('in a group, a preset selects its pipeline for the group, and a deleted one
 
     await r.applyTo(bar(), 'Gone', 'main');
     assert.match(bar().querySelector('[data-testid="preset-pipeline-missing"]')!.textContent!, /“gone-flow” no longer exists/);
+    // Full is the series pipeline here: the group follows the series.
     assert.deepEqual((await r.launch()).groups, { simple: { code: { backend: 'claude', model: 'opus' } } });
+
+    // With the series on another pipeline, the group still falls back to
+    // full, never to the series pipeline, and says so.
+    await r.click(document.querySelector<HTMLButtonElement>('[data-pipeline="code-self"] button')!);
+    await r.applyTo(bar(), 'Gone', 'main');
+    assert.match(bar().querySelector('[data-testid="preset-pipeline-missing"]')!.textContent!, /“gone-flow” no longer exists: Code, review, merge, doc is used instead/);
+    const answer = await r.launch();
+    assert.equal(answer.mode, 'kanban-code-self');
+    assert.deepEqual(answer.groups, { simple: { pipeline: 'full', code: { backend: 'claude', model: 'opus' } } });
   } finally { await r.unmount(); }
 });

@@ -165,6 +165,55 @@ export function planRoleBindings(option: PlanPipelineOption): PlanRoleBinding[] 
   });
 }
 
+/** Each fallback scope (a task kind) the plan writes for `roles`, and the role
+ *  whose row writes it; the last one wins. Mirrors `scopeRoles` in
+ *  `orchestrator/src/series-plan.ts`. */
+function fallbackScopeRoles(option: PlanPipelineOption, roles: readonly SeriesPlanRole[]): Map<string, SeriesPlanRole> {
+  const bindings = option.builtin ? null : planRoleBindings(option);
+  const map = new Map<string, SeriesPlanRole>();
+  for (const role of roles) {
+    const binding = bindings?.find((b) => b.role === role);
+    const scopes = binding ? binding.steps.map((s) => s.kind) : [role === 'mission' ? 'orchestrator' : role];
+    for (const scope of scopes) map.set(scope, role);
+  }
+  return map;
+}
+
+/** A group role whose fallback cannot run as its card shows it. */
+export type UnsureGroupFallback = { role: SeriesPlanRole; seriesRole: SeriesPlanRole };
+
+/**
+ * The rows of a group on its own pipeline whose fallback the plan cannot make
+ * run as shown. A fallback rule is read by task kind; when the group runs a
+ * kind on another role than the series, the plan gives the group the fallback
+ * its card shows (`groupKindFallbacks` in `orchestrator/src/series-plan.ts`).
+ * When the card shows none chosen (no pick for the role, no step fallback)
+ * while the series sets one on that kind for another role, no rule can undo
+ * it: that is said under the group. `has(role)`: a fallback is picked for the
+ * role, in the series (only its visible roles) or in the group.
+ */
+export function unsureGroupFallbacks(
+  series: PlanPipelineOption,
+  seriesRoles: readonly SeriesPlanRole[],
+  seriesHas: (role: SeriesPlanRole) => boolean,
+  group: PlanPipelineOption,
+  groupRoles: readonly SeriesPlanRole[],
+  groupHas: (role: SeriesPlanRole) => boolean,
+): UnsureGroupFallback[] {
+  const seriesKinds = fallbackScopeRoles(series, seriesRoles);
+  const stepFallback = new Set(group.builtin ? [] : planRoleBindings(group)
+    .flatMap((b) => b.steps.filter((s) => s.step?.fallbackBackend).map((s) => s.kind as string)));
+  const out: UnsureGroupFallback[] = [];
+  for (const [kind, role] of fallbackScopeRoles(group, groupRoles)) {
+    const seriesRole = seriesKinds.get(kind);
+    if (!seriesRole || seriesRole === role || groupHas(role)) continue;
+    if (seriesRoles.includes(role) && seriesHas(role)) continue;
+    if (stepFallback.has(kind) || !seriesHas(seriesRole)) continue;
+    if (!out.some((u) => u.role === role && u.seriesRole === seriesRole)) out.push({ role, seriesRole });
+  }
+  return out;
+}
+
 /** The group roles a pipeline's steps run on, in the card's order. */
 function stepRoles(option: PlanPipelineOption): SeriesPlanGroupRole[] {
   return planRoleBindings(option).map((binding) => binding.role);

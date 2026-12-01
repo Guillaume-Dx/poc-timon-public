@@ -44,8 +44,8 @@ import {
 } from '@/lib/series-plan-draft';
 import {
   answerPipelines, DEFAULT_PLAN_PIPELINE, groupPipelineChoices, isBuiltinPlanPipeline, groupPipelinesAllowed, planChain, planGroupRoles,
-  planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepDefault, whereOfMode,
-  type PlanPipelineOption, type PlanWhere, type StepDefault,
+  planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepDefault, unsureGroupFallbacks, whereOfMode,
+  type PlanPipelineOption, type PlanWhere, type StepDefault, type UnsureGroupFallback,
 } from '@/lib/series-plan-pipelines';
 import { listKanbanPipelines } from '@/plugins-client/kanban/pipeline-api';
 import type { KanbanPipelineView } from '@/plugins-client/kanban/pipeline-types';
@@ -666,6 +666,7 @@ function GroupSection({
   stepCell,
   presetPipelines,
   savePipeline,
+  unsure = [],
   disabled,
 }: {
   name: string;
@@ -694,6 +695,8 @@ function GroupSection({
   presetPipelines?: PresetPipelines;
   /** The pipeline the group's roles are chosen for, stored with a preset. */
   savePipeline?: { id: string; name: string };
+  /** Rows whose fallback cannot run as shown: said under the rows. */
+  unsure?: readonly UnsureGroupFallback[];
   disabled: boolean;
 }) {
   const panelId = useId();
@@ -840,6 +843,16 @@ function GroupSection({
                   );
                 })}
               </div>
+              {unsure.map(({ role, seriesRole }) => (
+                <div
+                  key={`${role}:${seriesRole}`}
+                  role="status"
+                  className="rounded-md bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-foreground/80"
+                  data-testid="group-fallback-unsure"
+                >
+                  {t('taskForm.seriesPlan.groups.fallbackUnsure', { role: t(ROLE_LABEL[role]), other: t(ROLE_LABEL[seriesRole]) })}
+                </div>
+              ))}
             </>
           ) : (
             <div className="text-[11px] text-muted-foreground">{t('taskForm.seriesPlan.groups.noRolesInMode')}</div>
@@ -890,6 +903,20 @@ function collectRoles<R extends SeriesPlanRole>(
       cfg.fallbackModel = fb.model;
     }
     if (Object.keys(cfg).length > 0) out[role] = cfg;
+  }
+  return out;
+}
+
+/** The picks `collectRoles` would send for these roles, still as picks: what
+ *  a group inherits and a preset saves is what the answer carries, never a
+ *  pick left on a role the current pipeline hides. */
+export function activeRolePicks(picks: Picks, roles: readonly SeriesPlanRole[]): Picks {
+  const out: Picks = {};
+  for (const role of roles) {
+    const main = picks[`${role}:main`];
+    if (main && MAIN_EDITABLE[role]) out[`${role}:main`] = main;
+    const fb = picks[`${role}:fallback`];
+    if (fb) out[`${role}:fallback`] = fb;
   }
   return out;
 }
@@ -1614,8 +1641,8 @@ export function SeriesPlanForm({
     (kanban ? stepDefault(option, role, column, roleBackend(role)) : undefined);
   const seriesStep = stepCellOf(series);
   /** A preset saved with a pipeline selects it again; one deleted since falls
-   *  back (`full` for the series, the series pipeline for a group), said under
-   *  the bar. Only on the Kanban: elsewhere a preset sets models only. */
+   *  back to `full`, for the series and for a group alike, said under the
+   *  bar. Only on the Kanban: elsewhere a preset sets models only. */
   const presetPipelines = (fallback: PlanPipelineOption, rolesOf: (option: PlanPipelineOption) => readonly SeriesPlanRole[]): PresetPipelines | undefined => (
     kanban
       ? {
@@ -1632,10 +1659,10 @@ export function SeriesPlanForm({
       }
       : undefined
   );
-  const seriesPresetPipelines = presetPipelines(
-    options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!,
-    (option) => planRoles(where, option),
-  );
+  const fullOption = options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!;
+  const seriesPresetPipelines = presetPipelines(fullOption, (option) => planRoles(where, option));
+  /** The series picks the answer carries: those of the roles on screen. */
+  const activePicks = activeRolePicks(picks, roles);
   const savedPipeline = (option: PlanPipelineOption) => (kanban ? { id: option.id, name: pipelineName(option) } : undefined);
   const missing = [
     ...(seriesResolved.missing ? [t('taskForm.seriesPlan.pipeline.missing', { id: seriesResolved.missing })] : []),
@@ -1888,7 +1915,7 @@ export function SeriesPlanForm({
                   roles={rolesOfGroup(name)}
                   catalog={catalog}
                   picks={groupPicks[name] ?? {}}
-                  generalPicks={picks}
+                  generalPicks={activePicks}
                   defaults={form.defaults}
                   open={openGroup === name}
                   custom={groupIsCustom(name)}
@@ -1902,8 +1929,14 @@ export function SeriesPlanForm({
                     setGroupPicks((prev) => ({ ...prev, [name]: withPairs(prev[name] ?? {}, column, pairs) }));
                     setGroupCustom((prev) => ({ ...prev, [name]: true }));
                   }}
-                  presetPipelines={groupsAllowed ? presetPipelines(series, (option) => planGroupRoles(where, series, option)) : undefined}
+                  presetPipelines={groupsAllowed ? presetPipelines(fullOption, (option) => planGroupRoles(where, series, option)) : undefined}
                   savePipeline={groupsAllowed ? savedPipeline(own ?? series) : undefined}
+                  unsure={own
+                    ? unsureGroupFallbacks(
+                      series, roles, (role) => !!activePicks[`${role}:fallback`],
+                      own, rolesOfGroup(name), (role) => !!groupPicks[name]?.[`${role}:fallback`],
+                    )
+                    : undefined}
                   pipelineName={own ? pipelineName(own) : undefined}
                   pipelineControl={groupsAllowed && (
                     <GroupPipelineSelect
