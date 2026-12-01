@@ -338,7 +338,7 @@ const KANBAN_PLAN_TOOL = {
       pipeline: {
         type: 'string',
         pattern: '^[a-z][a-z0-9_-]{0,39}$',
-        description: 'Optional Kanban pipeline the planner opens on: `full`, `code-self`, `code-group`, or the id of a pipeline the user wrote (`pipeline_list`). Only when the user named one; the human may pick another, and one this account cannot use is ignored. Omit it otherwise.',
+        description: 'Optional Kanban pipeline the planner opens on: `full`, `code-self`, `code-group`, or the id of a pipeline the user wrote (`kanban_pipeline_list`). Only when the user named one; the human may pick another, and one this account cannot use is ignored. Omit it otherwise.',
       },
       group_pipelines: {
         type: 'object',

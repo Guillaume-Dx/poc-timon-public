@@ -264,9 +264,13 @@ test('the planner forwards the proposed pipelines, and hands back the roles and 
   } finally {
     await witness.close();
   }
-  const tools = await listTools() as Array<ListedTool & { inputSchema: { properties: Record<string, { type: string; pattern?: string }>; required: string[] } }>;
+  const tools = await listTools() as Array<ListedTool & { inputSchema: { properties: Record<string, { type: string; pattern?: string; description?: string }>; required: string[] } }>;
   const plan = tools.find((t) => t.name === ASK_TOOL_KANBAN_PLAN)!;
   assert.equal(plan.inputSchema.properties.pipeline?.type, 'string');
+  // Its ids come from the Kanban pipelines tool, not the legacy workflow `pipeline_list`.
+  const pipelineHelp = plan.inputSchema.properties.pipeline!.description!;
+  assert.match(pipelineHelp, /\(`kanban_pipeline_list`\)/);
+  assert.doesNotMatch(pipelineHelp, /`pipeline_list`/);
   assert.equal(plan.inputSchema.properties.group_pipelines?.type, 'object');
   assert.deepEqual(plan.inputSchema.required, ['chantier', 'volets'], 'both stay optional');
   assert.match(plan.description, /pipelines\?:/);
