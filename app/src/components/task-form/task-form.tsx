@@ -29,6 +29,7 @@ import { runByTitle } from '@/lib/task-runner';
 import { pendingPermissionLine } from '@/lib/kanban-card';
 import { useTaskPendingPermission } from '@/lib/pending-permission-events';
 import { MarkMergedSection } from '@/components/mark-merged-section';
+import { TaskApprovalSection } from '@/components/task-approval-section';
 import { canMarkMerged } from '@/lib/mark-merged';
 import { DateTimePicker } from '@/components/date-time-picker';
 import { WorktreeDetachSection } from '@/components/worktree-detach-section';
@@ -528,6 +529,9 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
         <div className="-mx-5 min-h-0 flex-1 overflow-y-auto px-5 pb-1 pt-1">
           {/* ── General ── */}
           <section {...panel('general')}>
+            {isEdit && task.awaiting_approval && (
+              <TaskApprovalSection approval={task.awaiting_approval} output={task.step_output} onDecided={host.finish} />
+            )}
             {isEdit && canMarkMerged(task) && (
               <MarkMergedSection taskId={task.id} done={task.status === 'DONE'} onMerged={host.finish} />
             )}

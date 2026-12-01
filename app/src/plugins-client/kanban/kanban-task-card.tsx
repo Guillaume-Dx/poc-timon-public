@@ -1,6 +1,6 @@
 'use client';
 
-import { Clock, GitMerge, Network, Paperclip, ShieldAlert, Square, SquareArrowOutUpRight } from 'lucide-react';
+import { Clock, GitMerge, Network, Paperclip, ShieldAlert, Square, SquareArrowOutUpRight, UserCheck } from 'lucide-react';
 import { BoardCard } from '@/components/board-card';
 import { ChatLink } from '@/components/chat/chat-link';
 import { RoleBadge } from '@/components/role-badge';
@@ -21,6 +21,7 @@ import {
   type PriorityTone,
 } from '@/lib/kanban-card';
 import { canMarkMerged } from '@/lib/mark-merged';
+import { approvalPill } from '@/lib/task-approval';
 import { effectiveProgress } from '@/lib/project-todo-tags';
 import { hasSeriesGraph } from '@/lib/series-graph';
 import { taskRunAgent } from '@/lib/task-runner';
@@ -138,8 +139,18 @@ export function KanbanTaskCard({
   );
 
   const validation = running && needsAction && !waiting;
-  const context = (waiting || validation || t.interrupted_reason || t.blocked_reason) ? (
+  const approval = t.awaiting_approval ?? null;
+  const context = (waiting || validation || approval || t.interrupted_reason || t.blocked_reason) ? (
     <>
+      {approval && (
+        <div
+          data-awaiting-approval={approval.id}
+          className="flex min-w-0 items-center gap-1 rounded-md bg-warning/10 px-1.5 py-0.5 text-[11px] font-semibold text-warning"
+        >
+          <UserCheck className="size-3.5 flex-none" aria-hidden />
+          <span className="min-w-0 truncate">{approvalPill(approval)}</span>
+        </div>
+      )}
       {waiting && (
         <div
           data-pending-permission={t.pending_permission?.tool_name}

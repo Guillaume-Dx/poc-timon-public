@@ -1,5 +1,6 @@
 import type { PendingPermission } from '@/lib/kanban-card';
 import type { TaskRunBy } from '@/lib/task-runner';
+import type { TaskApproval } from '@/lib/task-approval';
 
 export type TaskStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE' | 'BLOCKED';
 export type TaskType = 'code' | 'review' | 'merge' | 'research' | 'doc' | 'chore';
@@ -64,6 +65,8 @@ export type Task = {
   pending_permission?: PendingPermission | null;
   /** DONE code task whose chain never landed: its dependents wait (TIM-0109). */
   awaiting_merge?: boolean;
+  /** DONE step whose chain waits for a person's approval (`approved_by_human`). */
+  awaiting_approval?: TaskApproval | null;
   /** TO DO idea the task carries out; its tags show on the card. */
   todo_id?: number | null;
   /** Files attached to the task; the list itself is read by the dialog. */
