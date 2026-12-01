@@ -52,7 +52,7 @@ import {
 import { MissionFenceBlockedError, MissionFenceRefusedError, profileLimits } from './resources.js';
 import { fenceMechanismName } from './fence-refusal.js';
 import { codeCloseRefusal, effectiveMergeSha, mergeCloseRefusal, pullRequestCloseRefusal } from './code-gate.js';
-import { pendingRootDefinitionOf, taskFallbackOf, taskRoleOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
+import { pendingRootOf, taskFallbackOf, taskRoleOf, userPipelineStepOf, userStepLlmOf, type StepLlm, type StepLlmCache, type UserPipelineStep } from './user-pipeline-step.js';
 import type { OutputField, PipelineDefinition, PipelineStep } from './pipeline-definition.js';
 import { describeStepOutputIssues, readUserStepOutput } from './pipeline-step-output.js';
 import { GIT_MISSING_MESSAGE, GIT_MISSING_REASON, gitTaskRefusal } from './task-git.js';
@@ -1066,6 +1066,19 @@ export function blockIfPipelineDenied(task: TaskRow, definition: PipelineDefinit
   return true;
 }
 
+/**
+ * BLOCKED before its first start: the root names a user pipeline that no
+ * longer resolves for its owner (deleted, or no longer visible to them, see
+ * `pendingRootOf`). Running it as `full` would chain steps nobody chose, so
+ * nothing is spawned and no copy is frozen; the person picks another
+ * pipeline and retries the task.
+ */
+export function blockIfPipelineUnresolved(task: TaskRow, pipelineId: string): void {
+  const reason = `The Kanban pipeline "${pipelineId}" this task was created with no longer exists, or its owner's account `
+    + 'no longer sees it. The task was not started: choose another pipeline for it, then retry the task.';
+  blockTask(task, reason, daemonMessage('kanban_pipeline_unresolved', { pipeline: pipelineId }));
+}
+
 /** BLOCKED with the reason when this host has no git for a code/review/merge task (TODO #275). */
 export function blockIfGitMissing(task: TaskRow, capabilities?: readonly string[]): boolean {
   const cwd = (() => { try { return loadConfig(task.agent_name).cwd ?? null; } catch { return null; } })();
@@ -1782,7 +1795,12 @@ async function dispatch(): Promise<void> {
       // for its owner, judged, and handed to everything this launch decides
       // and to the copy `assignTaskMission` freezes. Null for any other task,
       // which reads its chain's frozen copy.
-      const rootDefinition = pendingRootDefinitionOf(task);
+      const pendingRoot = pendingRootOf(task);
+      if (pendingRoot && 'unresolvedPipelineId' in pendingRoot) {
+        blockIfPipelineUnresolved(task, pendingRoot.unresolvedPipelineId);
+        continue;
+      }
+      const rootDefinition = pendingRoot?.definition ?? null;
       if (rootDefinition && blockIfPipelineDenied(task, rootDefinition)) continue;
       // The user pipeline step this task runs, if any: its instructions,
       // closing rules and models. Null for every built-in step.

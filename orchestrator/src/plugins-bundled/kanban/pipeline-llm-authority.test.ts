@@ -12,6 +12,9 @@
  *    created and its writer may be someone else.
  * And the dispatcher reads the root's definition once, for its owner, and
  * freezes that very copy (`pendingRootDefinitionOf`, `assignTaskMission`).
+ * A root whose user pipeline no longer resolves for its owner is blocked
+ * before its spawn (`pendingRootOf`, `blockIfPipelineUnresolved`); only an old
+ * row falls back to `full`.
  *
  * `npm test -- src/plugins-bundled/kanban/pipeline-llm-authority.test.ts`
  */
@@ -32,14 +35,15 @@ const { mountOfficialProviders } = await import('../../../tests/helpers/official
 await mountOfficialProviders();
 const { createTestAccount, grantTestPermissions } = await import('../../../tests/helpers/accounts.js');
 const { dbApi } = await import('../../db.js');
+const { decodeDaemonMessage } = await import('../../daemon-message.js');
 const { agentDir } = await import('../../paths.js');
 const { createDaemonAuthMiddleware, ensureDaemonToken } = await import('../http/auth.js');
 const { hashSessionToken, SESSION_COOKIE } = await import('../../users/session.js');
 const { registerRoutes } = await import('./routes.js');
 const { registerKanbanPipelineRoutes, KANBAN_PIPELINES_MANAGE } = await import('./kanban-pipeline-routes.js');
 const { createKanbanPipeline, updateKanbanPipeline } = await import('../../kanban-pipelines.js');
-const { blockIfPipelineDenied } = await import('../../dispatcher.js');
-const { pendingRootDefinitionOf, userPipelineStepOf } = await import('../../user-pipeline-step.js');
+const { blockIfPipelineDenied, blockIfPipelineUnresolved } = await import('../../dispatcher.js');
+const { pendingRootDefinitionOf, pendingRootOf, userPipelineStepOf } = await import('../../user-pipeline-step.js');
 
 for (const name of ['_main', 'worker']) {
   mkdirSync(agentDir(name), { recursive: true });
@@ -189,16 +193,65 @@ test('dispatch: an owner holding the permission, and a task with no owning accou
   }
 });
 
-test('dispatch: a pipeline the owner no longer sees is never run, even under the same id', () => {
+/** What the dispatcher does with a root about to start: blocks it when its
+ *  pipeline no longer resolves, else hands on the definition it read. */
+function dispatchRead(task: ReturnType<typeof root>) {
+  const pending = pendingRootOf(task);
+  if (pending && 'unresolvedPipelineId' in pending) blockIfPipelineUnresolved(task, pending.unresolvedPipelineId);
+  return pending;
+}
+
+function assertBlockedUnresolved(taskId: string, pipelineId: string): void {
+  const blocked = dbApi.getTask(taskId)!;
+  assert.equal(blocked.status, 'BLOCKED');
+  assert.match(String(blocked.blocked_reason), new RegExp(`Kanban pipeline "${pipelineId}" this task was created with no longer exists`));
+  assert.equal(decodeDaemonMessage(blocked.blocked_reason_code)?.code, 'kanban_pipeline_unresolved');
+  assert.equal(decodeDaemonMessage(blocked.blocked_reason_code)?.params.pipeline, pipelineId);
+  assert.equal(blocked.started_at, null, 'never started');
+  assert.equal(dbApi.getChainPipeline(taskId), undefined, 'no copy frozen');
+}
+
+test('dispatch: a task whose user pipeline was deleted before its first start is blocked, never run as full', () => {
+  const flow = createKanbanPipeline({ id: 'deleted-flow', name: 'Deleted', steps: steps() }, viewerOf(editor.id), noCatalogue);
+  const task = root(flow.definition.id, editor.id);
+  assert.equal(pendingRootDefinitionOf(task)?.id, 'deleted-flow');
+  dbApi.deleteKanbanPipeline(flow.definition.id);
+  assert.deepEqual(dispatchRead(task), { unresolvedPipelineId: 'deleted-flow' });
+  assert.equal(pendingRootDefinitionOf(task), null, 'nothing to freeze');
+  assertBlockedUnresolved(task.id, 'deleted-flow');
+});
+
+test('dispatch: a pipeline the owner no longer sees blocks the task, even under the same id', () => {
+  // Hidden from its owner: the account loses the permission it saw it through.
+  const watcher = createTestAccount(dbApi, { email: 'watcher@example.test', name: 'Watcher', passwordHash: 'x' });
+  grantTestPermissions(dbApi, watcher.id, [...BASE, 'tasks:read:all']);
+  const shared = createKanbanPipeline({ id: 'hidden-flow', name: 'Hidden', steps: steps() }, viewerOf(editor.id), noCatalogue);
+  const hidden = root(shared.definition.id, watcher.id);
+  assert.equal(pendingRootDefinitionOf(hidden)?.id, 'hidden-flow');
+  grantTestPermissions(dbApi, watcher.id, BASE);
+  assert.deepEqual(dispatchRead(hidden), { unresolvedPipelineId: 'hidden-flow' });
+  assertBlockedUnresolved(hidden.id, 'hidden-flow');
+
+  // Deleted, then the id taken by another account with other steps.
   const flow = createKanbanPipeline({ id: 'replaced-flow', name: 'Replaced', steps: steps() }, viewerOf(editor.id), noCatalogue);
   const task = root(flow.definition.id, editor.id);
-  assert.equal(pendingRootDefinitionOf(task)?.id, 'replaced-flow');
-  // Deleted, then the id taken by another account with other steps.
   dbApi.deleteKanbanPipeline(flow.definition.id);
   createKanbanPipeline({ id: 'replaced-flow', name: 'Someone else\'s', steps: steps({ backend: 'codex' }) }, viewerOf(trusted.id), noCatalogue);
-  const def = pendingRootDefinitionOf(task)!;
-  assert.equal(def.id, 'full', 'runs as a deleted pipeline always did');
-  assert.equal(userPipelineStepOf(task, def), null);
+  assert.deepEqual(dispatchRead(task), { unresolvedPipelineId: 'replaced-flow' });
+  assert.equal(userPipelineStepOf(task), null, 'the other account\'s steps are never read');
+  assertBlockedUnresolved(task.id, 'replaced-flow');
+});
+
+test('dispatch: an old row with no pipeline or an unknown legacy value still runs as full', () => {
+  for (const pipeline of [null, 'FULL', '__proto__', '']) {
+    const id = randomUUID();
+    dbApi.createTask(id, 'part', 'worker', { type: 'code', pipeline, ownerUserId: editor.id });
+    const task = dbApi.getTask(id)!;
+    const pending = dispatchRead(task);
+    assert.ok(pending && 'definition' in pending, `${String(pipeline)}: a definition`);
+    assert.equal(pending.definition.id, 'full', String(pipeline));
+    assert.equal(dbApi.getTask(id)!.status, 'PENDING', `${String(pipeline)}: not blocked`);
+  }
 });
 
 test('dispatch: the copy the launch read is the copy frozen, whatever the live row says by then', () => {

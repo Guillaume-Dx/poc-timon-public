@@ -7,7 +7,7 @@
  * exactly as they were, and nothing here may change them.
  */
 import { dbApi, isTaskType, type TaskRow, type TaskType } from './db.js';
-import type { PipelineDefinition, PipelineStep } from './pipeline-definition.js';
+import { pipelineDefinitionSchema, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import type { TaskFallbackOverride } from './backend-fallback.js';
 import { builtinDefinitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
@@ -16,28 +16,62 @@ import { getKanbanPipelineForAccount } from './kanban-pipelines.js';
 
 export type UserPipelineStep = { definition: PipelineDefinition; step: PipelineStep };
 
+const pipelineIdSchema = pipelineDefinitionSchema.shape.id;
+
 /**
- * The definition a root code task's first start freezes for its whole chain,
- * or null when `task` is not such a root (a step of a started chain, a repair
- * iteration, a root that started before copies existed, any other type).
+ * What a root code task's first start reads: the definition it freezes for
+ * its whole chain, or the user pipeline id it names that no longer resolves.
+ */
+export type PendingRoot = { definition: PipelineDefinition } | { unresolvedPipelineId: string };
+
+/**
+ * A `tasks.pipeline` value that can only have been written as a user
+ * pipeline id: not a built-in, and shaped like a pipeline id. Every version
+ * of Timon wrote null or a built-in id before user pipelines existed, so a
+ * value that cannot be an id (another case, a stray key, an empty string) is
+ * an old row's unknown value, which falls back to `full`.
+ */
+function namesUserPipeline(id: string | null): id is string {
+  return id != null && !isBuiltinPipelineId(id) && pipelineIdSchema.safeParse(id).success;
+}
+
+/**
+ * The root's pending read (`PendingRoot`), or null when `task` is not a root
+ * about to start (a step of a started chain, a repair iteration, a root that
+ * started before copies existed, any other type).
  *
  * A user pipeline is read for the task's owner, as their own request would
  * read it (`getKanbanPipelineForAccount`): the id was checked against the
  * creator when the task was created, but the row behind it may have been
- * deleted and its id taken by another account since. A pipeline the owner
- * no longer sees runs as `full`, as a deleted one always did.
+ * deleted, or hidden from the owner, and its id taken by another account
+ * since. Such a task must not run on `full` (a code-only pipeline would get a
+ * review, a merge and a doc nobody chose): the read names the id that no
+ * longer resolves, and the dispatcher blocks the task before its spawn
+ * (`blockIfPipelineUnresolved`). Only an old row (no pipeline, or an unknown
+ * legacy value) falls back to `full`.
  *
  * Each call reads the row again: the dispatcher reads it ONCE per launch and
  * hands that copy to everything that launch decides (prompt, models,
  * fallback, authorization, the frozen copy), so an edit landing mid-dispatch
  * cannot give the agent one contract and its closing another.
  */
-export function pendingRootDefinitionOf(task: TaskRow): PipelineDefinition | null {
+export function pendingRootOf(task: TaskRow): PendingRoot | null {
   if (task.type !== 'code' || task.verification_root_id || task.started_at != null) return null;
   if (dbApi.getChainPipeline(task.id)) return null;
   const id = task.pipeline;
-  if (id == null || isBuiltinPipelineId(id)) return builtinDefinitionFor(id);
-  return getKanbanPipelineForAccount(id, task.owner_user_id ?? null)?.definition ?? builtinDefinitionFor(null);
+  if (!namesUserPipeline(id)) return { definition: builtinDefinitionFor(id) };
+  const stored = getKanbanPipelineForAccount(id, task.owner_user_id ?? null)?.definition;
+  return stored ? { definition: stored } : { unresolvedPipelineId: id };
+}
+
+/**
+ * The definition `pendingRootOf` reads, or null when there is none to
+ * freeze: not a root about to start, or a user pipeline that no longer
+ * resolves (that task never starts, so it has no step to run).
+ */
+export function pendingRootDefinitionOf(task: TaskRow): PipelineDefinition | null {
+  const pending = pendingRootOf(task);
+  return pending && 'definition' in pending ? pending.definition : null;
 }
 
 /**
