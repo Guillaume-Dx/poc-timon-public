@@ -1,10 +1,17 @@
 'use client';
 
 import { useCallback, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { BookOpen, Code2, GitMerge, Lock, SearchCheck, type LucideIcon } from 'lucide-react';
+import { BookOpen, Code2, Copy, GitMerge, Lock, Plus, SearchCheck, Trash2, type LucideIcon } from 'lucide-react';
+import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { hasKey, t } from '@/lib/i18n';
 import { usePipelineEditor, type PipelineEditorValue } from './pipeline-editor-context';
+import { canRemoveStep, NEW_PIPELINE_ID, pipelineIssues, removeStep, stepIssues } from './pipeline-edit-model';
+import {
+  AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, ProofRow, TransitionFields,
+} from './pipeline-step-editing';
 import {
   canvasArrows, canvasLayout, chainSummary, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofOtherwise, proofText,
   stepBehaviours, transitionRuns, type CanvasArrow, type CanvasArrowKind,
@@ -68,7 +75,7 @@ function Chip({ children, tone = 'muted' }: { children: ReactNode; tone?: 'muted
 
 // ─── List ────────────────────────────────────────────────────────────────
 
-function ListItem({ pipeline, active, onSelect }: { pipeline: KanbanPipelineView; active: boolean; onSelect: () => void }): ReactElement {
+function ListItem({ pipeline, active, dirty, onSelect }: { pipeline: KanbanPipelineView; active: boolean; dirty: boolean; onSelect: () => void }): ReactElement {
   const chain = chainSummary(pipeline);
   const words = chain.part.map(kindLabel).join(' → ');
   const job = chain.job.map(kindLabel).join(' → ');
@@ -84,7 +91,14 @@ function ListItem({ pipeline, active, onSelect }: { pipeline: KanbanPipelineView
           active ? 'bg-primary/12 text-foreground' : 'hover:bg-muted/60',
         )}
       >
-        <span className="text-[13px] font-semibold">{pipelineName(pipeline)}</span>
+        <span className="flex w-full items-center gap-1.5">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold">{pipelineName(pipeline) || t('kanbanPipelines.edit.untitled')}</span>
+          {dirty && (
+            <span data-unsaved-dot title={t('kanbanPipelines.edit.unsaved')} className="size-2 flex-none rounded-full bg-warning">
+              <span className="sr-only">{t('kanbanPipelines.edit.unsaved')}</span>
+            </span>
+          )}
+        </span>
         <span className="text-[11.5px] text-muted-foreground">
           {job ? t('kanbanPipelines.list.chainWithJob', { part: words, job }) : words}
         </span>
@@ -95,41 +109,54 @@ function ListItem({ pipeline, active, onSelect }: { pipeline: KanbanPipelineView
 
 function PipelineList({ editor }: { editor: PipelineEditorValue }): ReactElement {
   const { builtin, mine } = orderPipelines(editor.pipelines);
-  const section = (title: string, items: KanbanPipelineView[], empty: string | null) => (
+  const section = (title: string, items: KanbanPipelineView[], empty: string | null, action?: ReactNode) => (
     <div className="flex flex-col gap-1">
-      <h3 className="m-0 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+      <div className="flex items-center justify-between gap-2 px-3">
+        <h3 className="m-0 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+        {action}
+      </div>
       {items.length ? (
         <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
           {items.map((p) => (
-            <ListItem key={p.id} pipeline={p} active={editor.selected?.id === p.id} onSelect={() => editor.select(p.id)} />
+            <ListItem key={p.id} pipeline={p} active={editor.selected?.id === p.id} dirty={editor.dirtyIds.includes(p.id)}
+              onSelect={() => editor.select(p.id)} />
           ))}
         </ul>
       ) : empty ? <p className="m-0 px-3 text-[12px] text-muted-foreground">{empty}</p> : null}
     </div>
   );
+  const create = editor.canEdit && !editor.pipelines.some((p) => p.id === NEW_PIPELINE_ID) ? (
+    <button type="button" data-pipeline-create onClick={() => editor.create(t('kanbanPipelines.edit.newName'))}
+      className="flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] font-medium text-primary hover:bg-primary/10">
+      <Plus className="size-3.5" aria-hidden />{t('kanbanPipelines.edit.new')}
+    </button>
+  ) : undefined;
   return (
     <nav aria-label={t('kanbanPipelines.list.label')} className="timon-island flex max-h-64 w-full flex-none flex-col gap-4 overflow-y-auto p-3 lg:max-h-none lg:w-64">
       {section(t('kanbanPipelines.list.builtin'), builtin, null)}
-      {section(t('kanbanPipelines.list.mine'), mine, t('kanbanPipelines.list.mineEmpty'))}
+      {section(t('kanbanPipelines.list.mine'), mine, t('kanbanPipelines.list.mineEmpty'), create)}
     </nav>
   );
 }
 
 // ─── Canvas ──────────────────────────────────────────────────────────────
 
-function StepCard({ step, editor }: { step: PipelineStepView; editor: PipelineEditorValue }): ReactElement {
+function StepCard({ step, editor, pipeline }: { step: PipelineStepView; editor: PipelineEditorValue; pipeline: KanbanPipelineView }): ReactElement {
   const selected = editor.selectedStepId === step.id;
   const behaviour = stepBehaviours(step)[0];
+  // The API's refusals land on their step: a ring and a count, the card's layout unchanged.
+  const issues = stepIssues(editor.issues, pipeline.steps, step.id).length;
   return (
     <button
       type="button"
       data-step-card={step.id}
       data-step-kind={step.kind}
+      data-step-issues={issues || undefined}
       aria-pressed={selected}
       onClick={() => editor.selectStep(step.id)}
       className={cn(
         'relative flex w-60 flex-col overflow-hidden rounded-xl bg-card text-left shadow-sm transition-shadow',
-        selected ? 'ring-2 ring-primary' : 'hover:shadow-md',
+        selected ? 'ring-2 ring-primary' : issues ? 'ring-2 ring-destructive' : 'hover:shadow-md',
       )}
     >
       <span className="flex items-center gap-2.5 px-3 py-2.5">
@@ -137,6 +164,9 @@ function StepCard({ step, editor }: { step: PipelineStepView; editor: PipelineEd
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[13px] font-semibold">{stepTitle(step)}</span>
           <span className="truncate text-[11.5px] text-muted-foreground">{runnerText(step, editor.agents)}</span>
+          {issues > 0 && (
+            <span className="truncate text-[11.5px] font-medium text-destructive">{t('kanbanPipelines.edit.issueCount', { count: issues })}</span>
+          )}
         </span>
         {step.scope === 'job'
           ? <Chip>{t('kanbanPipelines.badge.oncePerJob')}</Chip>
@@ -300,12 +330,20 @@ function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: Pi
           {stack.map((step, i) => {
             const next = stack[i + 1];
             const adjacent = next ? arrows.find((a) => a.adjacent && a.from === step.id && a.to === next.id) : undefined;
+            // The "+" sits beside the middle of the arrow after the step (or
+            // below the last step, where the line can grow).
+            const insert = <InsertStepButton editor={editor} pipeline={pipeline} afterId={step.id} kindLabel={kindLabel} />;
             return (
               <div key={step.id} className="flex flex-col items-center">
-                <StepCard step={step} editor={editor} />
-                {next && (adjacent
-                  ? <Connector tint={ARROW_TINT.pass} arrow={adjacent} />
-                  : <div aria-hidden className="h-[30px]" />)}
+                <StepCard step={step} editor={editor} pipeline={pipeline} />
+                {next ? (
+                  <div className="relative flex flex-col items-center">
+                    {adjacent ? <Connector tint={ARROW_TINT.pass} arrow={adjacent} /> : <div aria-hidden className="h-[30px]" />}
+                    <span className="absolute left-[calc(50%+12px)] top-1/2 -translate-y-1/2">{insert}</span>
+                  </div>
+                ) : !editor.readOnly && (
+                  <div className="flex h-[34px] items-end">{insert}</div>
+                )}
               </div>
             );
           })}
@@ -316,7 +354,7 @@ function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: Pi
           {/* Not a transition: the step waits for every part, then the pilot creates it. */}
           <div className="h-3.5" aria-hidden />
           <Connector tint={ARROW_TINT.timeout} dashed />
-          <StepCard step={step} editor={editor} />
+          <StepCard step={step} editor={editor} pipeline={pipeline} />
         </div>
       ))}
       <Arcs arrows={arcs} boxes={boxes} />
@@ -403,21 +441,34 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
     declared: () => t('kanbanPipelines.inspector.otherwiseDeclared', { step: failName }),
     block: () => t('kanbanPipelines.inspector.otherwiseBlock'),
   }[unmet]();
+  const editing = !editor.readOnly;
+  const issuesOf = (...prefixes: string[]) => stepIssues(editor.issues, pipeline.steps, step.id, prefixes);
+  // Issues of the step no section shows (its id, kind, scope).
+  const headIssues = issuesOf('id', 'kind', 'scope', 'createdBy');
 
   return (
     <aside data-pipeline-inspector={step.id} aria-label={t('kanbanPipelines.inspector.label')}
       className="timon-island flex w-full flex-none flex-col gap-4 p-4 lg:w-80 lg:overflow-y-auto">
       <header className="flex items-center gap-3">
         <KindTile kind={step.kind} size="md" />
-        <div className="flex min-w-0 flex-col">
+        <div className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[14px] font-semibold">{stepTitle(step)}</span>
           <span className="text-[11.5px] text-muted-foreground">
             {t(step.scope === 'job' ? 'kanbanPipelines.inspector.oncePerJob' : 'kanbanPipelines.inspector.perPart')}
-            {' · '}
-            {t('kanbanPipelines.readOnly')}
+            {!editing && <>{' · '}{t('kanbanPipelines.readOnly')}</>}
           </span>
         </div>
+        {editing && canRemoveStep(pipeline.steps, step.id) && (
+          <button type="button" data-step-remove={step.id}
+            aria-label={t('kanbanPipelines.edit.removeStep', { step: stepTitle(step) })}
+            title={t('kanbanPipelines.edit.removeStep', { step: stepTitle(step) })}
+            onClick={() => editor.edit({ name: pipeline.name, steps: removeStep(pipeline.steps, step.id) })}
+            className="grid size-8 flex-none place-items-center rounded-lg text-muted-foreground hover:bg-destructive/10 hover:text-destructive">
+            <Trash2 className="size-4" aria-hidden />
+          </button>
+        )}
       </header>
+      <IssueLines issues={headIssues} />
 
       {behaviours.length > 0 && (
         <Section title={t('kanbanPipelines.inspector.builtinBehaviour')}>
@@ -429,20 +480,24 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
       )}
 
       <Section title={t('kanbanPipelines.inspector.agent')}>
-        <Row aside={editor.agents[step.role] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
-          {t('kanbanPipelines.runnerRole', { role: step.role })}
-        </Row>
-        <Row aside={modelText(step)}>{t('kanbanPipelines.inspector.models')}</Row>
-        {fallback && <Row aside={fallback}>{t('kanbanPipelines.inspector.fallback')}</Row>}
-        <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
-          <span className="font-medium">{t('kanbanPipelines.inspector.instructions')}</span>
-          <Chip tone={own ? 'accent' : 'muted'}>
-            {t(own ? 'kanbanPipelines.badge.ownInstructions' : 'kanbanPipelines.badge.noInstructions')}
-          </Chip>
-        </div>
-        <p className="m-0 whitespace-pre-wrap rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
-          {own ? step.instructions : t('kanbanPipelines.inspector.noInstructionsHint')}
-        </p>
+        {editing ? <AgentFields editor={editor} pipeline={pipeline} step={step} /> : (
+          <>
+            <Row aside={editor.agents[step.role] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
+              {t('kanbanPipelines.runnerRole', { role: step.role })}
+            </Row>
+            <Row aside={modelText(step)}>{t('kanbanPipelines.inspector.models')}</Row>
+            {fallback && <Row aside={fallback}>{t('kanbanPipelines.inspector.fallback')}</Row>}
+            <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
+              <span className="font-medium">{t('kanbanPipelines.inspector.instructions')}</span>
+              <Chip tone={own ? 'accent' : 'muted'}>
+                {t(own ? 'kanbanPipelines.badge.ownInstructions' : 'kanbanPipelines.badge.noInstructions')}
+              </Chip>
+            </div>
+            <p className="m-0 whitespace-pre-wrap rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+              {own ? step.instructions : t('kanbanPipelines.inspector.noInstructionsHint')}
+            </p>
+          </>
+        )}
         <Locked title={t('kanbanPipelines.inspector.generatedContext')}>
           <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
             {Array.from({ length: CONTEXT_LINES[step.kind] }, (_, i) => (
@@ -467,7 +522,7 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
       </Section>
 
       <Section title={t('kanbanPipelines.inspector.handsOver')}>
-        {fields.length ? fields.map(([name, field]) => (
+        {editing ? <ContractFields editor={editor} pipeline={pipeline} step={step} /> : fields.length ? fields.map(([name, field]) => (
           <div key={name} data-output-field={name} className="flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-[12px]">
             <span className="font-medium">{name}</span>
             <span className="min-w-0 flex-1 truncate text-muted-foreground">{fieldTypeText(field)}</span>
@@ -482,17 +537,36 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
       <Section title={t('kanbanPipelines.leavesWhen')}>
         {step.proof.length ? step.proof.map((proof, i) => {
           const { key, vars } = proofText(proof);
-          return (
-            <div key={i} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+          const body = (
+            <>
               <span className="font-medium">{t(key, vars)}</span>
               <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
               {/* A verdict that cannot be read is not a failed one: the review's own guard blocks it. */}
               {proof.id === 'review_verdict' && (
                 <span data-unreadable className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.inspector.unreadableBlocks')}</span>
               )}
+            </>
+          );
+          return editing ? (
+            // Keyed by place and kind: a removed proof does not hand its popover to the next one.
+            <div key={`${i}:${proof.id}`} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-1">
+              <ProofRow editor={editor} pipeline={pipeline} step={step} index={i} otherwise={otherwise} issues={issuesOf(`proof.${i}`)}>
+                {body}
+              </ProofRow>
+            </div>
+          ) : (
+            <div key={i} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+              {body}
             </div>
           );
         }) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.noProof')}</p>}
+        {editing && (
+          <>
+            {/* A refusal about the proofs as a whole (a review without its verdict proof). */}
+            <IssueLines issues={issuesOf('proof').filter((i) => typeof i.path[3] !== 'number')} />
+            <AddProof editor={editor} pipeline={pipeline} step={step} />
+          </>
+        )}
       </Section>
 
       <Section title={t('kanbanPipelines.inspector.then')}>
@@ -520,6 +594,7 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
           </Row>
         )}
         {step.terminal && <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.terminalNote')}</p>}
+        {editing && <TransitionFields editor={editor} pipeline={pipeline} step={step} stepName={stepTitle} />}
       </Section>
     </aside>
   );
@@ -546,12 +621,112 @@ function Legend({ pipeline }: { pipeline: KanbanPipelineView }): ReactElement | 
   );
 }
 
+// ─── Header and actions ──────────────────────────────────────────────────
+
+function Banner({ tone, children, action }: { tone: 'muted' | 'danger' | 'warning'; children: ReactNode; action?: ReactNode }): ReactElement {
+  return (
+    <div role={tone === 'muted' ? 'note' : 'alert'} className={cn(
+      'flex flex-wrap items-center gap-2 rounded-lg px-3 py-2 text-[12.5px]',
+      tone === 'danger' ? 'bg-destructive/10 text-destructive' : tone === 'warning' ? 'bg-warning/10 text-warning' : 'bg-muted/60 text-muted-foreground',
+    )}>
+      <span className="min-w-0 flex-1">{children}</span>
+      {action}
+    </div>
+  );
+}
+
+function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: PipelineEditorValue }): ReactElement {
+  const editing = !editor.readOnly;
+  const isNew = pipeline.id === NEW_PIPELINE_ID;
+  const nameIssues = editor.issues.filter((i) => i.path[0] === 'name' || i.path[0] === 'id');
+  const wholeIssues = pipelineIssues(editor.issues, pipeline.steps).filter((i) => !nameIssues.includes(i));
+  const remove = async () => {
+    const yes = await confirmAction({
+      title: t('kanbanPipelines.edit.deleteTitle', { name: pipelineName(pipeline) || t('kanbanPipelines.edit.untitled') }),
+      description: t(isNew ? 'kanbanPipelines.edit.deleteNewDescription' : 'kanbanPipelines.edit.deleteDescription'),
+      confirmLabel: t('kanbanPipelines.edit.delete'),
+      destructive: true,
+    });
+    if (yes) await editor.remove(pipeline.id);
+  };
+  const reloadAfterConflict = async () => {
+    editor.discard();
+    await editor.reload();
+  };
+  return (
+    <div className="flex flex-col gap-2 px-5 pt-4">
+      <header className="flex flex-wrap items-center gap-2">
+        {editing ? (
+          <Input
+            data-pipeline-name
+            aria-label={t('kanbanPipelines.edit.name')}
+            value={pipeline.name}
+            maxLength={120}
+            placeholder={t('kanbanPipelines.edit.untitled')}
+            onChange={(e) => editor.edit({ name: e.target.value, steps: pipeline.steps })}
+            className={cn('h-8 w-64 max-w-full text-[15px] font-semibold', nameIssues.length && 'ring-1 ring-destructive')}
+          />
+        ) : (
+          <h2 className="m-0 text-[16px] font-semibold">{pipelineName(pipeline)}</h2>
+        )}
+        <Chip>{t(pipeline.builtin ? 'kanbanPipelines.badge.builtin' : 'kanbanPipelines.badge.mine')}</Chip>
+        {!editing && <Chip>{t('kanbanPipelines.readOnly')}</Chip>}
+        {editor.dirty && <Chip tone="accent">{t(isNew ? 'kanbanPipelines.edit.notSavedYet' : 'kanbanPipelines.edit.unsaved')}</Chip>}
+        <span className="ml-auto flex flex-wrap items-center gap-1.5">
+          {editor.canEdit && !isNew && (
+            <Button type="button" size="sm" variant={pipeline.builtin ? 'default' : 'ghost'} data-pipeline-duplicate
+              disabled={editor.saving} onClick={() => void editor.duplicate(pipeline.id)}>
+              <Copy aria-hidden />{t(pipeline.builtin ? 'kanbanPipelines.edit.duplicateToEdit' : 'kanbanPipelines.edit.duplicate')}
+            </Button>
+          )}
+          {editing && (
+            <Button type="button" size="sm" variant="ghost" data-pipeline-delete disabled={editor.saving} onClick={() => void remove()}
+              className="text-destructive hover:bg-destructive/10 hover:text-destructive">
+              <Trash2 aria-hidden />{t('kanbanPipelines.edit.delete')}
+            </Button>
+          )}
+          {editing && editor.dirty && !isNew && (
+            <Button type="button" size="sm" variant="ghost" data-pipeline-discard disabled={editor.saving} onClick={editor.discard}>
+              {t('kanbanPipelines.edit.discard')}
+            </Button>
+          )}
+          {editing && (
+            <Button type="button" size="sm" data-pipeline-save disabled={!editor.dirty || editor.saving || editor.conflict}
+              onClick={() => void editor.save()}>
+              {t(editor.saving ? 'kanbanPipelines.edit.saving' : 'kanbanPipelines.edit.save')}
+            </Button>
+          )}
+        </span>
+      </header>
+      {!editor.canEdit && <Banner tone="muted">{t('kanbanPipelines.edit.noRight')}</Banner>}
+      {editor.canEdit && pipeline.builtin && <Banner tone="muted">{t('kanbanPipelines.edit.builtinNote')}</Banner>}
+      {editor.conflict ? (
+        <Banner tone="warning" action={(
+          <Button type="button" size="sm" variant="ghost" data-pipeline-reload onClick={() => void reloadAfterConflict()}>
+            {t('kanbanPipelines.edit.reload')}
+          </Button>
+        )}>
+          <span data-pipeline-conflict>{t('kanbanPipelines.edit.conflict')}</span>
+        </Banner>
+      ) : editor.issues.length > 0 ? (
+        // The issues themselves are on their steps and fields: say only where to look.
+        <Banner tone="danger"><span data-pipeline-refused>{t('kanbanPipelines.edit.refused', { count: editor.issues.length })}</span></Banner>
+      ) : editor.writeError && (
+        <Banner tone="danger"><span data-pipeline-write-error>{editor.writeError}</span></Banner>
+      )}
+      <IssueLines issues={[...nameIssues, ...wholeIssues]} />
+      <Legend pipeline={pipeline} />
+    </div>
+  );
+}
+
 // ─── Editor ──────────────────────────────────────────────────────────────
 
 /**
  * The product's pipeline editor: the fallback occupant of
- * `kanban.pipeline.editor`. Read-only for now: it shows every pipeline the
- * account sees exactly as its definition says.
+ * `kanban.pipeline.editor`. It shows every pipeline the account sees exactly
+ * as its definition says, and lets an account holding
+ * `kanban-pipelines:manage` change its own (a built-in is duplicated first).
  */
 export function ProductPipelineEditor(): ReactElement | null {
   const editor = usePipelineEditor();
@@ -575,12 +750,7 @@ export function ProductPipelineEditor(): ReactElement | null {
           </p>
         ) : (
           <>
-            <header className="flex flex-wrap items-center gap-2 px-5 pt-4">
-              <h2 className="m-0 text-[16px] font-semibold">{pipelineName(pipeline)}</h2>
-              <Chip>{t(pipeline.builtin ? 'kanbanPipelines.badge.builtin' : 'kanbanPipelines.badge.mine')}</Chip>
-              <Chip>{t('kanbanPipelines.readOnly')}</Chip>
-              <Legend pipeline={pipeline} />
-            </header>
+            <PipelineHeader pipeline={pipeline} editor={editor} />
             <Canvas pipeline={pipeline} editor={editor} />
           </>
         )}

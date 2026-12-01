@@ -1,0 +1,178 @@
+/**
+ * The editor's own rules for a pipeline's line (`pipeline-edit-model.ts`):
+ * whatever a person inserts or removes, the steps stay a line the daemon
+ * accepts — checked against the daemon's schema itself, loaded by path — and
+ * the API's issues land on the step and field they name.
+ */
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  canRemoveStep, defaultStep, failTargets, hasChanges, insertableKinds, insertStep, issueField, issueStep, newPipelineDraft, newProof,
+  normalizeLine, pipelineIssues, readIssues, removeOutputField, removeStep, setOutputField, setStepFallback, setStepModel, stepIssues,
+  type PipelineIssue,
+} from './pipeline-edit-model';
+import type { PipelineStepView } from './pipeline-types';
+
+type SafeParse = { safeParse: (input: unknown) => { success: boolean; error?: { issues: unknown[] } } };
+
+async function daemonSchema(): Promise<SafeParse> {
+  const src = resolve(process.cwd(), '..', 'orchestrator', 'src');
+  const definition = await import(pathToFileURL(resolve(src, 'pipeline-definition.ts')).href) as { pipelineDefinitionSchema: SafeParse };
+  return definition.pipelineDefinitionSchema;
+}
+
+function accepted(schema: SafeParse, steps: PipelineStepView[]): void {
+  const parsed = schema.safeParse({ id: 'mine', name: 'Mine', version: 1, builtin: false, steps });
+  assert.ok(parsed.success, JSON.stringify(parsed.error?.issues));
+}
+
+const line = (steps: PipelineStepView[]) => steps.filter((s) => s.scope === 'part').map((s) => ({
+  id: s.id, pass: s.on.pass, fail: s.on.fail, terminal: s.terminal,
+}));
+
+test('a new pipeline is one terminal code step, and the "+" offers the kinds in their order', async () => {
+  const schema = await daemonSchema();
+  const draft = newPipelineDraft('Mine');
+  assert.equal(draft.version, 0);
+  assert.deepEqual(line(draft.steps), [{ id: 'code', pass: undefined, fail: undefined, terminal: true }]);
+  accepted(schema, draft.steps);
+  assert.deepEqual(insertableKinds(draft.steps, 'code'), ['review', 'merge', 'doc']);
+});
+
+test('inserting keeps a line: each step passes to the next, the review loops back, the terminal is the last non-doc step', async () => {
+  const schema = await daemonSchema();
+  let steps = newPipelineDraft('Mine').steps;
+  steps = insertStep(steps, 'code', 'merge').steps;
+  assert.deepEqual(line(steps), [
+    { id: 'code', pass: 'merge', fail: undefined, terminal: false },
+    { id: 'merge', pass: undefined, fail: undefined, terminal: true },
+  ]);
+  // Between code and merge only a review fits; after merge only the doc.
+  assert.deepEqual(insertableKinds(steps, 'code'), ['review']);
+  assert.deepEqual(insertableKinds(steps, 'merge'), ['doc']);
+  const review = insertStep(steps, 'code', 'review');
+  assert.equal(review.id, 'review');
+  steps = insertStep(review.steps, 'merge', 'doc').steps;
+  assert.deepEqual(line(steps), [
+    { id: 'code', pass: 'review', fail: undefined, terminal: false },
+    { id: 'review', pass: 'merge', fail: 'code', terminal: false },
+    { id: 'merge', pass: 'doc', fail: undefined, terminal: true },
+    { id: 'doc', pass: undefined, fail: undefined, terminal: false },
+  ]);
+  accepted(schema, steps);
+  // Every kind is there: no "+" anywhere.
+  for (const s of steps) assert.deepEqual(insertableKinds(steps, s.id), []);
+  // The new review and merge already carry what the daemon requires of them.
+  const r = steps.find((s) => s.id === 'review')!;
+  assert.deepEqual(r.proof, [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }]);
+  assert.deepEqual(steps.find((s) => s.id === 'merge')!.proof, [{ id: 'merged_sha', field: 'merged_sha' }]);
+  assert.equal(steps.find((s) => s.id === 'doc')!.role, 'doc');
+});
+
+test('removing a step closes the line over it; the first code step stays', async () => {
+  const schema = await daemonSchema();
+  let steps = newPipelineDraft('Mine').steps;
+  steps = insertStep(steps, 'code', 'review').steps;
+  steps = insertStep(steps, 'review', 'merge').steps;
+  assert.equal(canRemoveStep(steps, 'code'), false);
+  assert.deepEqual(removeStep(steps, 'code').map((s) => s.id), ['code', 'review', 'merge'], 'refused, unchanged');
+  const noReview = removeStep(steps, 'review');
+  assert.deepEqual(line(noReview), [
+    { id: 'code', pass: 'merge', fail: undefined, terminal: false },
+    { id: 'merge', pass: undefined, fail: undefined, terminal: true },
+  ]);
+  accepted(schema, noReview);
+  const noMerge = removeStep(steps, 'merge');
+  assert.deepEqual(line(noMerge).at(-1), { id: 'review', pass: undefined, fail: 'code', terminal: true });
+  accepted(schema, noMerge);
+});
+
+test('normalizing drops what the daemon would refuse: a forward fail, a fail off a review, a timeout that branches', () => {
+  const base = newPipelineDraft('Mine').steps;
+  const merge = { ...defaultStep('merge', base), on: { fail: 'code' } };
+  const review = { ...defaultStep('review', base), on: { fail: 'merge', timeout: 'code' } };
+  const steps = normalizeLine([{ ...base[0]!, on: { timeout: 'merge' } }, review, merge]);
+  assert.deepEqual(steps.map((s) => s.on), [
+    { pass: 'review', timeout: 'review' },
+    { pass: 'merge', timeout: 'merge' },
+    {},
+  ]);
+  assert.deepEqual(failTargets(steps, 'review').map((s) => s.id), ['code']);
+});
+
+test('a job step keeps no transition, and is not where a "+" inserts', () => {
+  const steps = normalizeLine([
+    { ...defaultStep('code', []), terminal: true },
+    { ...defaultStep('merge', []), id: 'group-merge', scope: 'job', createdBy: 'pilot', on: { pass: 'code' } },
+  ]);
+  assert.deepEqual(steps[1]!.on, {});
+  assert.equal(steps[0]!.terminal, true);
+  assert.deepEqual(insertableKinds(steps, 'group-merge'), []);
+  // The grouped merge is the pilot's: the line still lacks a merge of its own.
+  assert.deepEqual(insertableKinds(steps, 'code'), ['review', 'merge', 'doc']);
+});
+
+test('models: from the agent clears the pair; "never switches" carries no fallback model', () => {
+  const step = defaultStep('code', []);
+  const own = setStepModel(step, { backend: 'claude', model: 'opus' });
+  assert.equal(own.backend, 'claude');
+  assert.equal(own.model, 'opus');
+  assert.equal('backend' in setStepModel(own, null), false);
+  const fallback = setStepFallback(own, { backend: 'codex', model: 'gpt' });
+  assert.deepEqual([fallback.fallbackBackend, fallback.fallbackModel], ['codex', 'gpt']);
+  const never = setStepFallback(fallback, 'none');
+  assert.equal(never.fallbackBackend, 'none');
+  assert.equal('fallbackModel' in never, false);
+  assert.equal('fallbackBackend' in setStepFallback(never, null), false);
+});
+
+test('renaming a contract field keeps its place and the proof that reads it', () => {
+  const review = defaultStep('review', [defaultStep('code', [])]);
+  const renamed = setOutputField(review, 'outcome', review.output.verdict!, 'verdict');
+  assert.deepEqual(Object.keys(renamed.output), ['outcome', 'findings']);
+  assert.deepEqual(renamed.proof, [{ id: 'review_verdict', field: 'outcome', equals: 'pass' }]);
+  const gone = removeOutputField(renamed, 'outcome');
+  assert.deepEqual(Object.keys(gone.output), ['findings']);
+  assert.equal(newProof(gone, 'review_verdict'), null, 'no choice field left to read');
+  assert.deepEqual(newProof(defaultStep('merge', []), 'merged_sha'), { id: 'merged_sha', field: 'merged_sha' });
+});
+
+test('an API issue lands on its step (by id, else by the index sent) and its field', () => {
+  const steps = [{ id: 'code' }, { id: 'review' }, { id: 'merge' }];
+  const issues: PipelineIssue[] = [
+    { path: ['steps', 1, 'proof', 0, 'equals'], message: 'not a value', step: 'review' },
+    { path: ['steps', 2, 'model'], message: 'model not served' },
+    { path: ['steps'], message: 'exactly one part step must be terminal' },
+    { path: ['name'], message: 'too long' },
+  ];
+  assert.equal(issueStep(issues[0]!, steps), 'review');
+  assert.equal(issueStep(issues[1]!, steps), 'merge', 'by the index of the steps sent');
+  assert.equal(issueStep(issues[2]!, steps), null);
+  assert.equal(issueField(issues[0]!), 'proof.0.equals');
+  assert.deepEqual(stepIssues(issues, steps, 'merge', ['backend', 'model']).map((i) => i.message), ['model not served']);
+  assert.deepEqual(stepIssues(issues, steps, 'review', ['proof.0']).length, 1);
+  assert.deepEqual(stepIssues(issues, steps, 'review', ['proof.1']).length, 0);
+  assert.deepEqual(pipelineIssues(issues, steps).map((i) => i.message), ['exactly one part step must be terminal', 'too long']);
+});
+
+test('issues are read from a 400 body, anything else dropped', () => {
+  assert.deepEqual(readIssues({ issues: [
+    { path: ['steps', 0, 'role'], message: 'unknown role', step: 'code' },
+    { path: 'nope', message: 'x' },
+    null,
+    { path: [{}, 'name'], message: 'odd' },
+  ] }), [
+    { path: ['steps', 0, 'role'], message: 'unknown role', step: 'code' },
+    { path: ['name'], message: 'odd' },
+  ]);
+  assert.deepEqual(readIssues({ error: 'x' }), []);
+});
+
+test('changes are the name and the steps; a pipeline never saved always has some', () => {
+  const draft = newPipelineDraft('Mine');
+  assert.equal(hasChanges(null, draft), true);
+  assert.equal(hasChanges(draft, { ...draft, name: ' Mine ' }), false, 'the name is saved trimmed');
+  assert.equal(hasChanges(draft, { ...draft, steps: insertStep(draft.steps, 'code', 'doc').steps }), true);
+});

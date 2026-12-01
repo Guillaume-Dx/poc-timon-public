@@ -8,8 +8,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ComponentType } from 'react';
 import { waitUntil } from '../../lib/test-wait';
@@ -104,7 +105,16 @@ function forwardFailPipeline(): KanbanPipelineView {
   };
 }
 
-async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolean } = {}) {
+type Sent = { url: string; method: string; body: unknown };
+
+/** `can`: whether `/api/auth/me` grants `kanban-pipelines:manage` (no answer at all
+ *  when absent: the editor stays read-only). `respond`: an answer of the test's
+ *  own, tried before the defaults. */
+async function mount(plugins: unknown[] = [], options: {
+  renameBuiltins?: boolean;
+  can?: boolean;
+  respond?: (sent: Sent) => Response | undefined;
+} = {}) {
   const { builtins, behaviours } = await daemon();
   // The names the daemon sends are its English labels: the editor must show
   // its own translated label for a built-in, whatever the daemon sent.
@@ -117,7 +127,8 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   };
   for (const key of ['window', 'self', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Element', 'Node', 'SVGElement',
-    'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent', 'DocumentFragment'] as const) {
+    'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent', 'DocumentFragment',
+    'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLAnchorElement', 'InputEvent'] as const) {
     install(key, (dom.window as unknown as Record<string, unknown>)[key]);
   }
   install('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
@@ -126,9 +137,17 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
   install('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   install('IS_REACT_ACT_ENVIRONMENT', true);
   const requests: string[] = [];
-  install('fetch', async (input: string) => {
+  const sent: Sent[] = [];
+  install('fetch', async (input: string, init: RequestInit = {}) => {
     const url = String(input);
     requests.push(url);
+    const call: Sent = { url, method: init.method ?? 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined };
+    sent.push(call);
+    const own = options.respond?.(call);
+    if (own) return own;
+    if (url === '/api/ui/auth/me' && options.can !== undefined) {
+      return Response.json({ user: null, needsSetup: false, can: { 'kanban-pipelines:manage': options.can } });
+    }
     if (url === '/api/ui/plugins') return Response.json({ plugins });
     // The daemon's order: the built-ins, then the account's own.
     if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...served, forwardFailPipeline(), userPipeline(), noRepairPipeline()] });
@@ -156,6 +175,8 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
   const context = await import('./pipeline-editor-context');
   const { ProductPipelineEditor } = await import('./product-pipeline-editor');
   const { UI_KIT } = await import('@/lib/plugin-host/ui-kit');
+  // The account is cached for the page: each mount reads its own.
+  await (await import('@/hooks/use-me')).refreshMe();
 
   const root = createRoot(document.getElementById('root')!);
   const render = async () => {
@@ -183,7 +204,7 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
       else delete (globalThis as Record<string, unknown>)[k];
     }
   };
-  return { React, slots, loader, context, UI_KIT, render, until, click, occupants, registerProduct, unmount, requests, builtins, behaviours };
+  return { React, slots, loader, context, UI_KIT, render, until, click, occupants, registerProduct, unmount, requests, sent, builtins, behaviours };
 }
 
 const stackCards = () => Array.from(document.querySelectorAll('[data-part-stack] [data-step-card]')).map((el) => el.getAttribute('data-step-card'));
@@ -527,6 +548,298 @@ test('usePipelineEditor is the kit\'s hook', async () => {
   try {
     assert.equal(m.UI_KIT.usePipelineEditor, m.context.usePipelineEditor);
   } finally {
+    await m.unmount();
+  }
+});
+
+// ─── Part B: editing ─────────────────────────────────────────────────────
+
+/** Types into a field as a person does: React reads the native value setter. */
+async function type(m: Awaited<ReturnType<typeof mount>>, el: Element | null, value: string, commit = false): Promise<void> {
+  assert.ok(el, 'the field to type in');
+  const field = el as HTMLInputElement;
+  await m.React.act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value);
+    field.dispatchEvent(new window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    if (commit) field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }));
+  });
+}
+
+const json = (status: number, body: unknown) => Response.json(body, { status });
+const patches = (m: Awaited<ReturnType<typeof mount>>) => m.sent.filter((s) => s.method === 'PATCH');
+const editable = () => document.querySelectorAll('[data-pipeline-inspector] textarea, [data-pipeline-inspector] input, [data-pipeline-inspector] select').length;
+
+async function openUserPipeline(m: Awaited<ReturnType<typeof mount>>): Promise<void> {
+  await m.render();
+  await m.until(() => !!document.querySelector('[data-pipeline-item="review-twice"]'), 'the list');
+  await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+  await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the user pipeline');
+}
+
+test('without kanban-pipelines:manage the editor stays read-only and says why', async () => {
+  const m = await mount([], { can: false });
+  try {
+    await openUserPipeline(m);
+    assert.equal(editable(), 0, 'nothing to edit in the inspector');
+    assert.equal(document.querySelector('[data-pipeline-name]'), null);
+    for (const action of ['save', 'delete', 'duplicate', 'create']) {
+      assert.equal(document.querySelector(`[data-pipeline-${action}]`), null, `no ${action}`);
+    }
+    assert.equal(document.querySelector('[data-insert-after]'), null, 'no "+" on the arrows');
+    assert.ok(document.querySelector('[role="note"]')?.textContent?.includes('needs the right to manage Kanban pipelines'));
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a built-in opens read-only with "Duplicate to edit", which copies it and selects the copy', async () => {
+  let copied = false;
+  const copy = (): KanbanPipelineView => ({ ...userPipeline(), id: 'full-copy', name: 'Copy of full', version: 1 });
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/full/duplicate' && method === 'POST') { copied = true; return json(201, { pipeline: copy() }); }
+      if (url === '/api/ui/kanban/pipelines' && copied) return Response.json({ pipelines: [...m.builtins, userPipeline(), copy()] });
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full');
+    assert.equal(editable(), 0, 'a built-in is read-only');
+    assert.equal(document.querySelector('[data-pipeline-save]'), null);
+    const duplicate = document.querySelector('[data-pipeline-duplicate]');
+    assert.equal(duplicate?.textContent, 'Duplicate to edit');
+    await m.click(duplicate);
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full-copy"]'), 'the copy selected');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement | null)?.value, 'Copy of full', 'the copy is editable');
+    assert.ok(editable() > 0);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('editing a pipeline: instructions, a step inserted with the "+", kept across selections, saved with its version', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        return Response.json({ pipeline: { ...userPipeline(), ...sent, version: 3 } });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    assert.equal((document.querySelector('[data-pipeline-save]') as HTMLButtonElement).disabled, true, 'nothing to save yet');
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Run the unit tests first.');
+    assert.ok(document.querySelector('[data-pipeline-item="review-twice"] [data-unsaved-dot]'), 'the list marks the draft');
+
+    // The "+" after the last step offers what the line still lacks: the doc.
+    await m.click(document.querySelector('[data-insert-after="merge"]'));
+    await m.until(() => !!document.querySelector('[data-insert-kind]'), 'the kinds');
+    assert.deepEqual(Array.from(document.querySelectorAll('[data-insert-kind]')).map((b) => b.getAttribute('data-insert-kind')), ['doc']);
+    await m.click(document.querySelector('[data-insert-kind="doc"]'));
+    await m.until(() => !!card('doc'), 'the doc card');
+    assert.ok(document.querySelector('[data-pipeline-inspector="doc"]'), 'the new step is selected');
+    assert.equal(document.querySelector('[data-insert-after="code"]'), null, 'a full line has no "+" left');
+
+    // Another pipeline, then back: the draft is still there.
+    await m.click(document.querySelector('[data-pipeline-item="full"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full');
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!card('doc'), 'the draft kept');
+
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    const body = patches(m)[0]!.body as { version: number; name: string; steps: KanbanPipelineView['steps'] };
+    assert.equal(body.version, 2, 'saved from the version it was read at');
+    assert.deepEqual(body.steps.map((s) => [s.id, s.on.pass ?? null, s.terminal]), [
+      ['code', 'review', false], ['review', 'merge', false], ['merge', 'doc', true], ['doc', null, false],
+    ]);
+    assert.equal(body.steps[0]!.instructions, 'Run the unit tests first.');
+    await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'nothing left unsaved');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a pipeline changed elsewhere answers 409: the editor says so and reloads on demand', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH'
+      ? json(409, { error: 'pipeline "review-twice" is at version 3, not 2: reload it', code: 'kanban_pipeline_conflict', params: { detail: 'x' } })
+      : undefined),
+  });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Review twice, strictly');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+    assert.ok(document.querySelector('[data-pipeline-conflict]')!.textContent!.includes('changed elsewhere'));
+    assert.equal((document.querySelector('[data-pipeline-save]') as HTMLButtonElement).disabled, true);
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'reloaded');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).value, 'Review twice', 'the stored version');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a refused save puts each API issue on its step and field', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH'
+      ? json(400, {
+        error: 'invalid pipeline', code: 'kanban_pipeline_invalid', params: { detail: 'x' },
+        issues: [
+          { path: ['steps', 1, 'model'], message: 'model not served by this backend (see timon backends)', step: 'review' },
+          { path: ['steps'], message: 'exactly one part step must be terminal' },
+        ],
+      })
+      : undefined),
+  });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Changed.');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-refused]'), 'the refusal');
+    assert.equal(card('review')!.getAttribute('data-step-issues'), '1', 'on the faulty step');
+    assert.equal(card('code')!.hasAttribute('data-step-issues'), false);
+    assert.ok(document.querySelector('[data-pipeline-canvas]')!.parentElement!.textContent!.includes('exactly one part step must be terminal'),
+      'the pipeline-wide issue under the header');
+    await m.click(card('review'));
+    const inspector = document.querySelector('[data-pipeline-inspector="review"]')!;
+    const agent = inspector.querySelector('[data-edit-agent]')!;
+    assert.ok(agent.querySelector('[data-step-issues]')?.textContent?.includes('model not served by this backend'), 'beside the model');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a proof opens in a popover; the row keeps its shape until validated', async () => {
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('review'));
+    const row = () => document.querySelector('[data-pipeline-inspector="review"] [data-proof-open="review_verdict"]')!;
+    assert.equal(row().textContent?.startsWith('verdict is pass'), true);
+    await m.click(row());
+    await m.until(() => !!document.querySelector('[data-proof-popover="review_verdict"]'), 'the popover');
+    await type(m, document.querySelector('[data-proof-equals]'), 'changes_requested');
+    assert.equal(row().textContent?.startsWith('verdict is pass'), true, 'unchanged until validated');
+    await m.click(document.querySelector('[data-proof-validate]'));
+    await m.until(() => !document.querySelector('[data-proof-popover]'), 'closed');
+    assert.equal(row().textContent?.startsWith('verdict is changes_requested'), true);
+    // Removing it from the popover leaves the review without a proof.
+    await m.click(row());
+    await m.until(() => !!document.querySelector('[data-proof-remove]'), 'the popover again');
+    await m.click(document.querySelector('[data-proof-remove]'));
+    await m.until(() => !document.querySelector('[data-pipeline-inspector="review"] [data-proof-open]'), 'the proof removed');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('the contract, the role, the fail transition and its rounds are edited in the inspector', async () => {
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('review'));
+    const inspector = () => document.querySelector('[data-pipeline-inspector="review"]')!;
+    await type(m, inspector().querySelector('[data-edit-role]'), 'research');
+    await m.click(inspector().querySelector('[data-edit-field-add]'));
+    await m.until(() => !!inspector().querySelector('[data-output-field="field"]'), 'the new field');
+    await type(m, inspector().querySelector('[data-output-field="field"] [data-edit-field-type]'), 'enum');
+    await type(m, inspector().querySelector('[data-output-field="field"] [data-edit-field-values]'), 'low, high', true);
+    await type(m, inspector().querySelector('[data-edit-max-iterations]'), '7');
+    assert.equal(document.querySelector('g[data-arrow="loop"]')?.textContent, 'max 7');
+    await type(m, inspector().querySelector('[data-edit-fail]'), '');
+    assert.equal(document.querySelector('g[data-arrow="loop"]'), null, 'no loop drawn once the fail is gone');
+    assert.equal(card('review')!.textContent?.includes('role research'), true);
+    assert.deepEqual(Array.from(inspector().querySelectorAll('[data-output-field]')).map((el) => el.getAttribute('data-output-field')),
+      ['verdict', 'field']);
+    assert.equal(inspector().querySelector<HTMLSelectElement>('[data-output-field="field"] [data-edit-field-type]')!.value, 'enum');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a new pipeline is created through POST; deleting one asks first', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  let answer = false;
+  const asked: string[] = [];
+  answerConfirmsForTests((request) => { asked.push(request.title); return answer; });
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines' && method === 'POST') {
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        stored = { ...userPipeline(), id: 'quick', name: sent.name, version: 1, steps: sent.steps };
+        return json(201, { pipeline: stored });
+      }
+      if (url === '/api/ui/kanban/pipelines' && stored) return Response.json({ pipelines: [...m.builtins, userPipeline(), stored] });
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'DELETE') return Response.json({ ok: true, id: 'review-twice' });
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-create]'), 'the New button');
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="new-pipeline"]'), 'the draft');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Quick');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => m.sent.some((s) => s.method === 'POST' && s.url === '/api/ui/kanban/pipelines'), 'the POST');
+    const post = m.sent.find((s) => s.method === 'POST')!.body as { name: string; steps: unknown[]; version?: number };
+    assert.equal(post.name, 'Quick');
+    assert.equal(post.steps.length, 1);
+    assert.equal('version' in post, false);
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="quick"]'), 'the stored pipeline selected');
+
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the pipeline to delete');
+    await m.click(document.querySelector('[data-pipeline-delete]'));
+    await m.until(() => asked.length === 1, 'the question');
+    assert.equal(m.sent.some((s) => s.method === 'DELETE'), false, 'no answer, no delete');
+    answer = true;
+    await m.click(document.querySelector('[data-pipeline-delete]'));
+    await m.until(() => m.sent.some((s) => s.method === 'DELETE'), 'the DELETE');
+    assert.equal(asked[1], 'Delete the pipeline “Review twice”?');
+  } finally {
+    answerConfirmsForTests(null);
+    await m.unmount();
+  }
+});
+
+test('leaving the page by a link with unsaved changes asks first', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  const asked: string[] = [];
+  answerConfirmsForTests((request) => { asked.push(request.title); return false; });
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    const link = document.createElement('a');
+    link.href = '/kanban';
+    document.body.appendChild(link);
+    const follow = () => {
+      const event = new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      link.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    // Nothing unsaved: the link is not questioned (jsdom does not navigate).
+    link.addEventListener('click', (e) => e.preventDefault(), { once: true });
+    follow();
+    assert.equal(asked.length, 0);
+
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Unsaved.');
+    assert.equal(follow(), true, 'held');
+    await m.until(() => asked.length === 1, 'the question');
+    assert.equal(asked[0], 'Leave with unsaved changes?');
+  } finally {
+    answerConfirmsForTests(null);
     await m.unmount();
   }
 });
