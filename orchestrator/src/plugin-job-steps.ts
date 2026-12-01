@@ -17,9 +17,16 @@
  * - **Plugin gone**: a kind or proof no plugin provides now, or one another
  *   plugin than the frozen copy records provides, makes the step wait
  *   (`plugin_missing`), never a built-in fallback. Its pilot and owner are
- *   told, once; the step runs as soon as the plugin is back.
- * - **Secrets**: an error a plugin throws is never repeated (its message may
- *   quote a token): the log and the notice name its class and the step only.
+ *   told, once; the step runs as soon as the plugin is back. A proof gone
+ *   while the run was awaited waits the same way, with the run's output kept:
+ *   back, only the proofs are checked, the run (maybe a remote write) is not
+ *   repeated.
+ * - **Deadline**: an answer that comes after it is a `timeout`, discarded.
+ *   Blocking work a plugin does after an `await` holds the daemon's thread
+ *   and cannot be interrupted; the deadline bounds the outcome, not that work.
+ * - **Secrets**: nothing a plugin writes in an error is repeated, neither its
+ *   message nor its name: the log gives a fixed code, the plugin, the kind and
+ *   the step; the notice the step and a fixed reason.
  *
  * Sweeps: every `SWEEP_MS`, on every task done, and on every change of the
  * registry. One sweep at a time; a step already running is never started
@@ -86,14 +93,19 @@ function callWithin<T>(fn: () => T | Promise<T>, ms: number): T | Promise<T> {
 /**
  * `fn()`, or a `StepTimeout` once `ms` passed (and `controller` aborted).
  * The synchronous part of the call is interrupted at the deadline
- * (`callWithin`); what it awaits afterwards is raced against a timer, which
- * answers for the step once the deadline passes. A plugin runs in the
- * daemon's process: code it runs synchronously after an `await` is beyond
- * this reach.
+ * (`callWithin`); what it awaits afterwards is raced against a timer, and an
+ * answer that settles after the deadline, whichever won the race, is a
+ * timeout: the late result is discarded, never applied.
+ *
+ * The limit: a plugin runs in the daemon's process, so code it runs
+ * synchronously after an `await` holds the daemon's thread and cannot be
+ * interrupted (as for every host-side plugin hook). The deadline bounds the
+ * step's outcome, not that work: the step fails as soon as the thread is back.
  */
 async function bounded<T>(fn: () => T | Promise<T>, ms: number, controller?: AbortController): Promise<T> {
-  const startedAt = Date.now();
+  const deadline = Date.now() + ms;
   let timer: NodeJS.Timeout | undefined;
+  const timedOut = (): StepTimeout => { controller?.abort(); return new StepTimeout(); };
   try {
     let pending: T | Promise<T>;
     try {
@@ -102,19 +114,25 @@ async function bounded<T>(fn: () => T | Promise<T>, ms: number, controller?: Abo
       if (err instanceof StepTimeout) controller?.abort();
       throw err;
     }
-    const left = ms - (Date.now() - startedAt);
     const timeout = new Promise<never>((_, reject) => {
       // Not unref'd: a step still running keeps its own deadline alive.
-      timer = setTimeout(() => { controller?.abort(); reject(new StepTimeout()); }, Math.max(0, left));
+      timer = setTimeout(() => reject(timedOut()), Math.max(0, deadline - Date.now()));
     });
-    return await Promise.race([Promise.resolve(pending), timeout]);
+    let value: T;
+    try {
+      value = await Promise.race([Promise.resolve(pending), timeout]);
+    } catch (err) {
+      // A throw after the deadline is a timeout too: the plugin had no answer in time.
+      if (!(err instanceof StepTimeout) && Date.now() > deadline) throw timedOut();
+      throw err;
+    }
+    // Blocking work after an await can delay the timer past the deadline and
+    // let a late answer win the race: the clock, not the race, decides.
+    if (Date.now() > deadline) throw timedOut();
+    return value;
   } finally {
     if (timer) clearTimeout(timer);
   }
-}
-
-function errorKind(err: unknown): string {
-  return err instanceof Error ? err.name : typeof err;
 }
 
 /** A config value set no longer meets the kind's fields (the plugin changed them since). */
@@ -131,66 +149,96 @@ function configDefect(kind: RegisteredStepKind, config: Record<string, PluginCon
   return false;
 }
 
+/** The step kind `id` names, if the plugin the copy records provides it now. */
+function presentStepKind(def: PipelineDefinition, id: string): RegisteredStepKind | null {
+  const entry = registeredStepKind(id);
+  const recorded = def.plugins?.[id];
+  return entry && (!recorded || recorded.plugin === entry.pluginId) ? entry : null;
+}
+
+/** The proof `id` names, if the plugin the copy records provides it now. */
+function presentProof(def: PipelineDefinition, id: string): ReturnType<typeof registeredProof> | null {
+  const entry = registeredProof(id);
+  const recorded = def.plugins?.[id];
+  return entry && (!recorded || recorded.plugin === entry.pluginId) ? entry : null;
+}
+
 /** Is every extension `step` names provided now, by the plugin the copy records? */
 function extensionsPresent(def: PipelineDefinition, step: PipelineStep): boolean {
-  const ids = [step.kind, ...step.proof.filter(isPluginProof).map((p) => p.id)];
-  return ids.every((id) => {
-    const entry = registeredStepKind(id) ?? registeredProof(id);
-    if (!entry) return false;
-    const recorded = def.plugins?.[id];
-    return !recorded || recorded.plugin === entry.pluginId;
-  });
+  return presentStepKind(def, step.kind) !== null
+    && step.proof.filter(isPluginProof).every((p) => presentProof(def, p.id) !== null);
 }
 
 /**
  * Runs one plugin step of a job and says how it ended; never throws. Pure of
  * storage: the caller records the result (`runPluginJobStep` tests it alone).
+ *
+ * `ranOutput` is the output of a run that already passed, kept on a step that
+ * waits for a proof gone mid-run: the run is not repeated (it may have written
+ * remotely), only the proofs are checked.
  */
 export async function runPluginStep(
   def: PipelineDefinition, step: PipelineStep, job: PluginStepJob, ownerUserId: string | null = null,
+  ranOutput: Record<string, unknown> | null = null,
 ): Promise<PluginStepRun> {
   const fail = (reason: PluginStepReason, output: Record<string, unknown> | null = null): PluginStepRun => ({ status: 'failed', reason, output });
-  if (!isPluginStepKind(step.kind) || !extensionsPresent(def, step)) return { status: 'waiting', reason: 'plugin_missing', output: null };
-  const kind = registeredStepKind(step.kind)!;
-  // A remote write is a person's decision recorded on the definition, step
-  // by step: a step it does not cover (a plugin that started to write
-  // remotely since the pipeline was saved, a record taken before this step
-  // joined) does not write.
-  if (kind.writesRemote && !coveredRemoteSteps(def).includes(step.id)) return fail('remote_writes_unrecorded');
-  const config = step.config ?? {};
-  if (configDefect(kind, config)) return fail('config_invalid');
+  const missing = (output: Record<string, unknown> | null = null): PluginStepRun => ({ status: 'waiting', reason: 'plugin_missing', output });
+  if (!isPluginStepKind(step.kind) || !extensionsPresent(def, step)) return missing(ranOutput);
+  const kind = presentStepKind(def, step.kind)!;
+  // Plugin errors are logged as a fixed code with the plugin and the kind:
+  // never their name or message, which the plugin writes and may quote a secret.
+  const where = `step ${step.id} (${kind.kind}, plugin ${kind.pluginId}) of job ${job.id}`;
 
-  const controller = new AbortController();
-  let result: unknown;
-  try {
-    result = await bounded(
-      () => kind.run({ stepId: step.id, config: structuredClone(config), signal: controller.signal }, structuredClone(job), ownerUserId),
-      kind.timeoutMs, controller,
-    );
-  } catch (err) {
-    if (err instanceof StepTimeout) return fail('timeout');
-    console.error(`[plugin-steps] step ${step.id} (${kind.kind}) of job ${job.id} threw (${errorKind(err)})`);
-    return fail('crashed');
+  let output: Record<string, unknown>;
+  if (ranOutput) {
+    output = ranOutput;
+  } else {
+    // A remote write is a person's decision recorded on the definition, step
+    // by step: a step it does not cover (a plugin that started to write
+    // remotely since the pipeline was saved, a record taken before this step
+    // joined) does not write.
+    if (kind.writesRemote && !coveredRemoteSteps(def).includes(step.id)) return fail('remote_writes_unrecorded');
+    const config = step.config ?? {};
+    if (configDefect(kind, config)) return fail('config_invalid');
+
+    const controller = new AbortController();
+    let result: unknown;
+    try {
+      result = await bounded(
+        () => kind.run({ stepId: step.id, config: structuredClone(config), signal: controller.signal }, structuredClone(job), ownerUserId),
+        kind.timeoutMs, controller,
+      );
+    } catch (err) {
+      if (err instanceof StepTimeout) return fail('timeout');
+      console.error(`[plugin-steps] ${where} threw (code: crashed)`);
+      return fail('crashed');
+    }
+    if (!result || typeof result !== 'object') return fail('invalid_result');
+    const { outcome, output: raw } = result as { outcome?: unknown; output?: unknown };
+    if (outcome !== 'pass' && outcome !== 'fail') return fail('invalid_result');
+    const reading = readUserStepOutput({ output: outputContractOf(kind.outputFields), proof: [] }, { output: raw ?? {} });
+    if (!reading.ok) return fail('invalid_output');
+    if (outcome === 'fail') return fail('outcome_fail', reading.output);
+    output = reading.output;
   }
-  if (!result || typeof result !== 'object') return fail('invalid_result');
-  const { outcome, output } = result as { outcome?: unknown; output?: unknown };
-  if (outcome !== 'pass' && outcome !== 'fail') return fail('invalid_result');
-  const reading = readUserStepOutput({ output: outputContractOf(kind.outputFields), proof: [] }, { output: output ?? {} });
-  if (!reading.ok) return fail('invalid_output');
-  if (outcome === 'fail') return fail('outcome_fail', reading.output);
+
   for (const proof of step.proof) {
     if (!isPluginProof(proof)) continue;
-    const registered = registeredProof(proof.id)!;
+    // Looked up again before each check: the run and the earlier proofs were
+    // awaited, and the plugin may have gone meanwhile. The step then waits
+    // with what its run handed over, never a terminal failure.
+    const registered = presentProof(def, proof.id);
+    if (!registered) return missing(output);
     let held: unknown;
     try {
-      held = await bounded(() => registered.check(structuredClone(reading.output[proof.field]), structuredClone(proof.settings ?? {})), registered.timeoutMs);
+      held = await bounded(() => registered.check(structuredClone(output[proof.field]), structuredClone(proof.settings ?? {})), registered.timeoutMs);
     } catch (err) {
-      if (!(err instanceof StepTimeout)) console.error(`[plugin-steps] proof ${proof.id} of step ${step.id} threw (${errorKind(err)})`);
-      return fail('proof_failed', reading.output);
+      if (!(err instanceof StepTimeout)) console.error(`[plugin-steps] proof ${proof.id} (plugin ${registered.pluginId}) of ${where} threw (code: proof_failed)`);
+      return fail('proof_failed', output);
     }
-    if (held !== true) return fail('proof_failed', reading.output);
+    if (held !== true) return fail('proof_failed', output);
   }
-  return { status: 'passed', reason: null, output: reading.output };
+  return { status: 'passed', reason: null, output };
 }
 
 /** Is every part of the job complete, as a dependent of all its roots would see it? */
@@ -235,6 +283,16 @@ function notifyStep(job: PluginJob, step: PipelineStep, row: PluginJobStepRow): 
   }
 }
 
+function parsedOutput(row: PluginJobStepRow): Record<string, unknown> | null {
+  if (!row.output) return null;
+  try {
+    const value: unknown = JSON.parse(row.output);
+    return value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  } catch {
+    return null; // a row written by hand: the step runs anew
+  }
+}
+
 function jobView(job: PluginJob, def: PipelineDefinition, rows: Map<string, PluginJobStepRow>): PluginStepJob {
   const outputs: Record<string, Record<string, unknown>> = {};
   for (const [stepId, row] of rows) {
@@ -276,13 +334,18 @@ export async function advancePluginJob(job: PluginJob): Promise<'idle' | 'reopen
     try {
       const kind = registeredStepKind(step.kind);
       const startedAt = Date.now();
+      // Output kept on a step that is not finished is a run that already
+      // passed and waits for its proofs (a proof gone mid-run): it is kept
+      // through this attempt, so a stopped daemon resumes the proofs too.
+      const ranOutput = row && (row.status === 'waiting' || row.status === 'running') ? parsedOutput(row) : null;
       dbApi.putPluginJobStep({
-        job_id: job.id, step_id: step.id, kind: step.kind, status: 'running', reason: null, output: null,
+        job_id: job.id, step_id: step.id, kind: step.kind, status: 'running', reason: null,
+        output: ranOutput ? JSON.stringify(ranOutput) : null,
         plugin_id: kind?.pluginId ?? null, plugin_version: kind?.pluginVersion ?? null,
         notified: row?.notified ?? 0, started_at: startedAt, finished_at: null,
       });
       // The callback acts as the owner of the root whose frozen copy supplied these steps.
-      const result = await runPluginStep(plan.definition, step, jobView(job, plan.definition, rows), plan.root.owner_user_id ?? null);
+      const result = await runPluginStep(plan.definition, step, jobView(job, plan.definition, rows), plan.root.owner_user_id ?? null, ranOutput);
       // A waiting step stays notified while it keeps waiting; a new failure is told.
       const alreadyTold = result.status === 'waiting' && row?.status === 'waiting' && row.notified === 1;
       const stored: Omit<PluginJobStepRow, 'updated_at'> = {
@@ -323,8 +386,9 @@ export async function sweepPluginJobs(): Promise<void> {
         seen.add(job.id);
         try {
           await advancePluginJob(job);
-        } catch (err) {
-          console.error(`[plugin-steps] job ${job.id}: ${errorKind(err)}`);
+        } catch {
+          // A fixed text: an error from deeper down may carry a plugin's own words.
+          console.error(`[plugin-steps] job ${job.id}: the sweep failed (code: sweep_error)`);
         }
       }
     } while (again);

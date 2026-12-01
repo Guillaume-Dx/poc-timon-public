@@ -149,7 +149,7 @@ test('a run that outlives its time or throws is a fail, and its error text is ne
   assert.equal(aborted, true);
 
   reset();
-  register(() => { throw new Error('token ghp_leaked_value'); });
+  register(() => { const err = new Error('token ghp_leaked_value'); err.name = 'ghp_leaked_name'; throw err; });
   const logged: string[] = [];
   const original = console.error;
   console.error = (...args: unknown[]) => { logged.push(args.map(String).join(' ')); };
@@ -160,11 +160,94 @@ test('a run that outlives its time or throws is a fail, and its error text is ne
   } finally {
     console.error = original;
   }
-  assert.ok(logged.some((l) => /threw \(Error\)/.test(l)));
-  assert.ok(!logged.some((l) => l.includes('ghp_leaked_value')));
+  assert.ok(logged.some((l) => /plugin acme-notes\) of job .* threw \(code: crashed\)/.test(l)));
+  assert.ok(!logged.some((l) => l.includes('ghp_leaked_value') || l.includes('ghp_leaked_name')));
   const notes = db.prepare(`SELECT title, body FROM notifications`).all() as { title: string; body: string }[];
   assert.ok(notes.length > 0);
-  assert.ok(!notes.some((n) => n.body.includes('ghp_leaked_value')));
+  assert.ok(!notes.some((n) => n.body.includes('ghp_leaked_value') || n.body.includes('ghp_leaked_name')));
+
+  // The same for a proof that throws an error with a name of its own.
+  reset();
+  register(PASS, { check: () => { const err = new Error('ghp_proof_value'); err.name = 'ghp_proof_name'; throw err; } });
+  const proofLogged: string[] = [];
+  console.error = (...args: unknown[]) => { proofLogged.push(args.map(String).join(' ')); };
+  try {
+    const thrown = job();
+    assert.equal(await advancePluginJob(pluginJobOf(thrown.root)), 'failed');
+  } finally {
+    console.error = original;
+  }
+  assert.ok(proofLogged.some((l) => /proof acme-notes:is_true \(plugin acme-notes\) .* threw \(code: proof_failed\)/.test(l)));
+  assert.ok(!proofLogged.some((l) => l.includes('ghp_proof_value') || l.includes('ghp_proof_name')));
+});
+
+test('an answer that comes after the deadline is a timeout, and the late result is never applied', async () => {
+  // Resolves on its own, after the deadline: the timer answers, the result is dropped.
+  reset();
+  let resolved = false;
+  register(() => new Promise((r) => setTimeout(() => { resolved = true; r({ outcome: 'pass', output: { posted: true } }); }, 1300)), { timeoutMs: 1000 });
+  const late = job();
+  assert.equal(await advancePluginJob(pluginJobOf(late.root)), 'failed');
+  assert.equal(dbApi.listPluginJobSteps(late.root.id)[0]?.reason, 'timeout');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(resolved, true);
+  const [row] = dbApi.listPluginJobSteps(late.root.id);
+  assert.equal(row?.status, 'failed');
+  assert.equal(row?.reason, 'timeout');
+  assert.equal(row?.output, null);
+  assert.equal(await advancePluginJob(pluginJobOf(late.root)), 'failed');
+
+  // Blocks the thread after an await, past the deadline, then answers a pass:
+  // the timer could not fire, the clock still fails the step.
+  reset();
+  register(async () => {
+    await new Promise((r) => setTimeout(r, 10));
+    const until = Date.now() + 1300;
+    while (Date.now() < until) { /* blocks the thread past the deadline */ }
+    return { outcome: 'pass', output: { posted: true } };
+  }, { timeoutMs: 1000 });
+  const blocked = job();
+  assert.equal(await advancePluginJob(pluginJobOf(blocked.root)), 'failed');
+  assert.equal(dbApi.listPluginJobSteps(blocked.root.id)[0]?.reason, 'timeout');
+  // The daemon goes on once the thread is back: a timer still fires.
+  await new Promise((r) => setTimeout(r, 1));
+});
+
+test('a proof gone while the run was awaited makes the step wait, and back, only the proofs run', async () => {
+  reset();
+  let runs = 0;
+  let proof: { dispose: () => void } | null = null;
+  const addProof = () => registerPluginProof('acme-notes', '1.0.0', { id: 'is_true', label: 'Is true', fieldType: 'boolean' }, (v: unknown) => v === true);
+  const kind = registerPluginStepKind('acme-notes', '1.0.0', {
+    id: 'post_summary', label: 'Post a summary', scope: 'job',
+    configFields: { title: { type: 'text' } }, outputFields: { posted: { type: 'boolean' } },
+  }, async () => {
+    runs++;
+    // The plugin drops its proof while the step's run is in flight.
+    proof?.dispose();
+    await new Promise((r) => setTimeout(r, 1));
+    return { outcome: 'pass', output: { posted: true } };
+  });
+  proof = addProof();
+  const { root, dependent } = job();
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'waiting');
+  const [row] = dbApi.listPluginJobSteps(root.id);
+  assert.equal(row?.status, 'waiting');
+  assert.equal(row?.reason, 'plugin_missing');
+  assert.deepEqual(JSON.parse(row!.output!), { posted: true });
+  assert.equal(taskDepsGate(dependent).ok, false);
+  // Still gone: it keeps waiting, with its output, and the run is not repeated.
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'waiting');
+  assert.deepEqual(JSON.parse(dbApi.listPluginJobSteps(root.id)[0]!.output!), { posted: true });
+  assert.equal(runs, 1);
+  // Back: the proofs are checked on the kept output, the run is not repeated.
+  proof = null;
+  const back = addProof();
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'passed');
+  assert.equal(runs, 1);
+  assert.equal(taskDepsGate(dependent).ok, true);
+  back.dispose();
+  kind.dispose();
 });
 
 test('a run or a proof that holds the daemon\'s thread is interrupted at its deadline and fails', async () => {
