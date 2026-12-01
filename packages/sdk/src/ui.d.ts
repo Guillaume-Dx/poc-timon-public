@@ -2397,7 +2397,7 @@ declare module '@timon/ui' {
     role?: string;
     instructions: string;
     output: Record<string, { type: string; required: boolean; values?: string[] }>;
-    /** `approved_by_human` names no field: a person approves the step once its other proofs pass. `checks_green` (on `wait_checks`) and `pr_merged` (on `wait_remote_merge`) read the forge. */
+    /** `approved_by_human` names no field: a person approves the step once its other proofs pass (on `open_pr`, before anything of the job is pushed). `checks_green` (on `wait_checks`) and `pr_merged` (on `wait_remote_merge`) read the forge. */
     proof: Array<
       | { id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string } | { id: 'approved_by_human' }
       | { id: 'checks_green' } | { id: 'pr_merged' }
