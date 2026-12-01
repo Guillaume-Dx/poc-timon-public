@@ -44,8 +44,8 @@ import {
 } from '@/lib/series-plan-draft';
 import {
   answerPipelines, DEFAULT_PLAN_PIPELINE, groupPipelineChoices, isBuiltinPlanPipeline, groupPipelinesAllowed, planChain, planGroupRoles,
-  planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepDefault, unsureGroupFallbacks, whereOfMode,
-  type PlanPipelineOption, type PlanWhere, type StepDefault, type UnsureGroupFallback,
+  PLAN_GROUP_ROLES, planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepDefault, unsureGroupFallbacks, whereOfMode,
+  type PlanPipelineListState, type PlanPipelineOption, type PlanWhere, type StepDefault, type UnsureGroupFallback,
 } from '@/lib/series-plan-pipelines';
 import { listKanbanPipelines } from '@/plugins-client/kanban/pipeline-api';
 import type { KanbanPipelineView } from '@/plugins-client/kanban/pipeline-types';
@@ -1534,16 +1534,23 @@ export function SeriesPlanForm({
   const [pipelineId, setPipelineId] = useState<string>(initial.pipeline);
   /** The pipeline a group follows instead of the series one. */
   const [groupPipelineIds, setGroupPipelineIds] = useState<Record<string, string>>(initial.groups);
-  /** The account's pipelines, read once: the built-ins show before (and
-   *  without) them. */
-  const [listed, setListed] = useState<{ loaded: boolean; pipelines: KanbanPipelineView[] }>({ loaded: false, pipelines: [] });
+  /** The account's pipelines: the built-ins show before (and without) them.
+   *  A list that could not be read is not an empty one: a pipeline of the
+   *  person's own stays selected, unresolved, until a retry reads it. */
+  const [listed, setListed] = useState<{ state: PlanPipelineListState; pipelines: KanbanPipelineView[] }>({ state: 'loading', pipelines: [] });
+  const [listAttempt, setListAttempt] = useState(0);
   useEffect(() => {
     let live = true;
     void listKanbanPipelines().then((read) => {
-      if (live) setListed({ loaded: true, pipelines: read.ok ? read.value : [] });
+      if (!live) return;
+      setListed((prev) => (read.ok ? { state: 'loaded', pipelines: read.value } : { state: 'failed', pipelines: prev.pipelines }));
     });
     return () => { live = false; };
-  }, []);
+  }, [listAttempt]);
+  function retryList() {
+    setListed((prev) => ({ ...prev, state: 'loading' }));
+    setListAttempt((n) => n + 1);
+  }
   /** Raw selections, keyed `${role}:main` / `${role}:fallback`. Kept flat and
    *  NEVER purged on a mode change: going back to a mode already visited must
    *  find its settings again. Filtering by mode happens on send, where only
@@ -1617,20 +1624,25 @@ export function SeriesPlanForm({
   }, [where, pipelineId, groupPipelineIds, picks, groupPicks, groupCustom, note, topic, branchKind, picked, finish, resolvesIssues]);
 
   const options = useMemo(() => planPipelineOptions(listed.pipelines), [listed.pipelines]);
+  const fullOption = options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!;
   // A pipeline deleted since the draft (or the plan) named it: `full`, said.
-  const seriesResolved = resolvePlanPipeline(pipelineId, options, listed.loaded);
-  const series = seriesResolved.option ?? options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!;
+  const seriesResolved = resolvePlanPipeline(pipelineId, options, listed.state);
+  const series = seriesResolved.option ?? fullOption;
   const mode = planMode(where, series.id);
   const kanban = where === 'kanban';
   const roles = planRoles(where, series);
   const presetRoles: Record<PresetColumn, readonly SeriesPlanRole[]> = { main: roles.filter((role) => MAIN_EDITABLE[role]), fallback: roles };
   const groupsAllowed = groupPipelinesAllowed(where, series);
-  /** The pipeline a group follows when it is not the series one, and the
-   *  id a group named that the list no longer has. */
-  function groupPipelineOf(name: string): { option: PlanPipelineOption | null; missing: string | null } {
-    if (!groupsAllowed) return { option: null, missing: null };
-    const resolved = resolvePlanPipeline(groupPipelineIds[name], options, listed.loaded);
-    return resolved.option?.id === series.id || resolved.option?.id === 'code-group' ? { option: null, missing: null } : resolved;
+  /** The pipeline a group follows when it is not the series one, the id a
+   *  group named that the list no longer has, and whether its pipeline still
+   *  waits for the list. A deleted one falls back to `full`, whatever the
+   *  series follows: the same rule as for the series, a preset or a draft. */
+  function groupPipelineOf(name: string): { option: PlanPipelineOption | null; missing: string | null; unresolved: boolean } {
+    if (!groupsAllowed) return { option: null, missing: null, unresolved: false };
+    const resolved = resolvePlanPipeline(groupPipelineIds[name], options, listed.state);
+    const option = resolved.missing ? fullOption : resolved.option;
+    if (option?.id === series.id || option?.id === 'code-group') return { option: null, missing: resolved.missing, unresolved: false };
+    return { option, missing: resolved.missing, unresolved: resolved.unresolved };
   }
   const rolesOfGroup = (name: string) => planGroupRoles(where, series, groupPipelineOf(name).option);
   const tile = WHERE_TILES.find((w) => w.where === where)!;
@@ -1643,13 +1655,21 @@ export function SeriesPlanForm({
   /** A preset saved with a pipeline selects it again; one deleted since falls
    *  back to `full`, for the series and for a group alike, said under the
    *  bar. Only on the Kanban: elsewhere a preset sets models only. */
-  const presetPipelines = (fallback: PlanPipelineOption, rolesOf: (option: PlanPipelineOption) => readonly SeriesPlanRole[]): PresetPipelines | undefined => (
+  const presetPipelines = (
+    fallback: PlanPipelineOption,
+    rolesOf: (option: PlanPipelineOption) => readonly SeriesPlanRole[],
+    /** The rows a pipeline whose steps are not read yet may have: every one,
+     *  so a preset applied before the list keeps all its pairs; the rows the
+     *  pipeline really has decide, once read, what is shown and sent. */
+    unknownRoles: readonly SeriesPlanRole[],
+  ): PresetPipelines | undefined => (
     kanban
       ? {
-        known: listed.loaded ? options.map((o) => o.id) : null,
+        known: listed.state === 'loaded' ? options.map((o) => o.id) : null,
         fallback: fallback.id,
         rolesFor: (id) => {
-          const rows = rolesOf(options.find((o) => o.id === id) ?? fallback);
+          const option = options.find((o) => o.id === id);
+          const rows = option ? rolesOf(option) : listed.state === 'loaded' ? rolesOf(fallback) : unknownRoles;
           return { main: rows.filter((role) => MAIN_EDITABLE[role]), fallback: rows };
         },
         nameOf: (id) => {
@@ -1659,8 +1679,7 @@ export function SeriesPlanForm({
       }
       : undefined
   );
-  const fullOption = options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!;
-  const seriesPresetPipelines = presetPipelines(fullOption, (option) => planRoles(where, option));
+  const seriesPresetPipelines = presetPipelines(fullOption, (option) => planRoles(where, option), ['orchestrator', ...PLAN_GROUP_ROLES]);
   /** The series picks the answer carries: those of the roles on screen. */
   const activePicks = activeRolePicks(picks, roles);
   const savedPipeline = (option: PlanPipelineOption) => (kanban ? { id: option.id, name: pipelineName(option) } : undefined);
@@ -1671,6 +1690,15 @@ export function SeriesPlanForm({
       return id ? [t('taskForm.seriesPlan.pipeline.missingGroup', { id, group: name })] : [];
     }),
   ];
+  /** Pipelines of the person's own still selected while the list is not read
+   *  (or could not be): the launch waits for them, never sends a guess. */
+  const unresolved = kanban
+    ? [
+      ...(seriesResolved.unresolved ? [pipelineId] : []),
+      ...planGroupNames(form.volets).flatMap((name) => (groupPipelineOf(name).unresolved ? [groupPipelineIds[name]!] : [])),
+    ]
+    : [];
+  const waitsForList = unresolved.length > 0;
   // Every mode and every project: a sequential job lands the same way.
   const showsBranch = landing !== undefined;
   const branchRefused = showsBranch && branchCheck.state === 'refused';
@@ -1712,6 +1740,7 @@ export function SeriesPlanForm({
   }
 
   async function submit() {
+    if (waitsForList) return;
     const out = collectRoles(picks, roles);
     const pipelines = answerPipelines(where, series, Object.fromEntries(groupNames.map((name) => [name, groupPipelineOf(name).option])));
     const groups: Record<string, SeriesPlanGroupConfig> = {};
@@ -1861,8 +1890,30 @@ export function SeriesPlanForm({
               {line}
             </div>
           ))}
+          {listed.state === 'failed' && (
+            <div role="alert" className="flex items-start gap-2 rounded-md bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-foreground/80" data-testid="plan-pipelines-failed">
+              <span className="min-w-0 flex-1">
+                {t('taskForm.seriesPlan.pipeline.listFailed')}
+                {waitsForList && ` ${t('taskForm.seriesPlan.pipeline.listFailedKept', { ids: unresolved.map((id) => `“${id}”`).join(', ') })}`}
+              </span>
+              <button
+                type="button"
+                onClick={retryList}
+                className={cn('shrink-0 rounded px-2 py-0.5 text-[11px] font-medium transition-colors', VEIL, VEIL_HOVER, FOCUS_RING)}
+                data-testid="plan-pipelines-retry"
+              >
+                {t('taskForm.seriesPlan.pipeline.retry')}
+              </button>
+            </div>
+          )}
+          {listed.state === 'loading' && waitsForList && (
+            <div role="status" className="text-[11px] text-muted-foreground" data-testid="plan-pipelines-loading">
+              {t('taskForm.seriesPlan.pipeline.listLoading')}
+            </div>
+          )}
           <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={t('taskForm.seriesPlan.sections.pipeline')}>
-            {options.map((option) => (
+            {/* A selection the list has not given yet stays on screen, picked. */}
+            {[...options, ...(seriesResolved.unresolved ? [series] : [])].map((option) => (
               <PipelineRow
                 key={option.id}
                 option={option}
@@ -1905,7 +1956,8 @@ export function SeriesPlanForm({
         {groupNames.length > 0 && (
           <div className="flex flex-col gap-2" data-testid="plan-groups">
             {groupNames.map((name) => {
-              const own = groupPipelineOf(name).option;
+              const ownResolved = groupPipelineOf(name);
+              const own = ownResolved.option;
               const groupStep = stepCellOf(own ?? series);
               return (
                 <GroupSection
@@ -1929,7 +1981,7 @@ export function SeriesPlanForm({
                     setGroupPicks((prev) => ({ ...prev, [name]: withPairs(prev[name] ?? {}, column, pairs) }));
                     setGroupCustom((prev) => ({ ...prev, [name]: true }));
                   }}
-                  presetPipelines={groupsAllowed ? presetPipelines(fullOption, (option) => planGroupRoles(where, series, option)) : undefined}
+                  presetPipelines={groupsAllowed ? presetPipelines(fullOption, (option) => planGroupRoles(where, series, option), PLAN_GROUP_ROLES) : undefined}
                   savePipeline={groupsAllowed ? savedPipeline(own ?? series) : undefined}
                   unsure={own
                     ? unsureGroupFallbacks(
@@ -1943,7 +1995,7 @@ export function SeriesPlanForm({
                       group={name}
                       series={series}
                       value={own?.id ?? ''}
-                      options={groupPipelineChoices(options)}
+                      options={[...groupPipelineChoices(options), ...(ownResolved.unresolved && own ? [own] : [])]}
                       onChange={(id) => setGroupPipeline(name, id)}
                       roles={rolesOfGroup(name)}
                       disabled={disabled}
@@ -2014,7 +2066,7 @@ export function SeriesPlanForm({
 
       {pending ? (
         <div className="flex items-center gap-2">
-          <Button size="sm" disabled={busy || branchRefused} onClick={() => void submit()} className="h-7 gap-1.5">
+          <Button size="sm" disabled={busy || branchRefused || waitsForList} onClick={() => void submit()} className="h-7 gap-1.5">
             {t('taskForm.seriesPlan.launch')}
           </Button>
           <Button

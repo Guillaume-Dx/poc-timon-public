@@ -33,9 +33,9 @@ const CATALOG = {
 /** What the daemon's branch check answers, and what it was asked. */
 let branchRoute: (branch: string, kind?: string) => Response = () => new Response(null, { status: 404 });
 const branchChecks: Array<{ url: string; branch: string; kind?: string }> = [];
-/** What the daemon's list of Kanban pipelines answers; none by default, so
+/** What the daemon's list of Kanban pipelines answers; an empty list by default, so
  *  the card lists the built-ins it always knows. */
-let pipelinesRoute: () => Response = () => new Response(null, { status: 404 });
+let pipelinesRoute: () => Response | Promise<Response> = () => Response.json({ pipelines: [] });
 
 // Catalog bodies read so far. The store caches the catalog for the whole
 // process: only the first mount fetches it, later ones paint it at once.
@@ -520,7 +520,7 @@ const segment = (group: 'plan-branch-kind' | 'plan-finish', value: string) =>
   branchSection()!.querySelector<HTMLButtonElement>(`[data-testid="${group}"] button[data-value="${value}"]`)!;
 const listed = () => Array.from(branchSection()!.querySelectorAll<HTMLButtonElement>('[data-testid="plan-branch-list"] [role="option"]'));
 const summary = () => `${branchSection()!.querySelector('[data-testid="plan-branch-summary"]')!.textContent} ${branchSection()!.querySelector('[data-testid="plan-finish-summary"]')!.textContent}`;
-const launchButton = () => Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Launch')!;
+const launchButton = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Launch')!;
 
 async function typeTopic(r: Awaited<ReturnType<typeof mount>>, value: string, input: HTMLInputElement = branchInput()) {
   const React = await import('react');
@@ -845,7 +845,7 @@ const LISTED = [
 
 async function withPipelines<T>(run: () => Promise<T>, listed: readonly unknown[] = LISTED): Promise<T> {
   pipelinesRoute = () => Response.json({ pipelines: listed });
-  try { return await run(); } finally { pipelinesRoute = () => new Response(null, { status: 404 }); }
+  try { return await run(); } finally { pipelinesRoute = () => Response.json({ pipelines: [] }); }
 }
 
 const pipelineRow = (id: string) => document.querySelector<HTMLElement>(`[data-pipeline="${id}"]`);
@@ -1021,6 +1021,100 @@ test('a proposed pipeline the list does not have falls back to full, and says so
       assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
       await r.launch();
       assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+/** The list fails its first read, then answers `listed`. */
+async function withFailingList<T>(run: () => Promise<T>, listed: readonly unknown[]): Promise<T> {
+  let reads = 0;
+  pipelinesRoute = () => {
+    reads += 1;
+    return reads === 1 ? Response.json({ error: 'internal' }, { status: 500 }) : Response.json({ pipelines: listed });
+  };
+  try { return await run(); } finally { pipelinesRoute = () => Response.json({ pipelines: [] }); }
+}
+
+const failedNotice = () => document.querySelector<HTMLElement>('[data-testid="plan-pipelines-failed"]');
+
+test('a list that could not be read keeps the proposed pipeline, says so, holds the launch, and a retry settles it', async () => {
+  await withFailingList(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }], pipeline: 'ui-flow' });
+    try {
+      await r.until(() => failedNotice() !== null, 'the failed list to be said');
+      assert.match(failedNotice()!.textContent!, /The list of pipelines could not be read\. “ui-flow” stays selected: Launch waits/);
+      // Not an empty catalogue: no "no longer available", no fall back to full.
+      assert.equal(document.querySelector('[data-testid="plan-pipeline-missing"]'), null);
+      assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'false');
+      assert.equal(launchButton().disabled, true);
+
+      await r.click(document.querySelector<HTMLButtonElement>('[data-testid="plan-pipelines-retry"]')!);
+      await r.until(() => failedNotice() === null && pipelineRow('ui-flow')!.textContent!.includes('Review ≤2'), 'the list to be read again');
+      assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
+      assert.equal(launchButton().disabled, false);
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, pipeline: 'ui-flow', note: undefined });
+    } finally { await r.unmount(); }
+  }, LISTED);
+});
+
+test('a drafted series and group pipeline outlive a failed list: picking another or a retry releases the launch', async () => {
+  await withFailingList(async () => {
+    const storage = tabStorage();
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m11', grouped), JSON.stringify({
+      mode: 'kanban-full', picks: {}, groupPicks: {}, groupCustom: {}, note: '', pipeline: 'ui-flow', groupPipelines: { complex: 'on-merge' },
+    }));
+    const r = await mount(grouped, { missionId: 'm11', storage });
+    try {
+      await r.until(() => failedNotice() !== null, 'the failed list to be said');
+      assert.match(failedNotice()!.textContent!, /“ui-flow”, “on-merge” stays selected/);
+      assert.equal(document.querySelector('[data-testid="plan-pipeline-missing"]'), null);
+      assert.equal(launchButton().disabled, true);
+      // The group's select still names its pipeline.
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+      assert.equal(r.panel(header)!.querySelector<HTMLSelectElement>('select')!.value, 'on-merge');
+
+      // Another series pipeline: the group still waits.
+      await r.click(pipelineButton('full'));
+      assert.equal(launchButton().disabled, true);
+      // The group back on the series pipeline: nothing waits any more.
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, '');
+      assert.equal(launchButton().disabled, false);
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'code-self');
+
+      await r.click(document.querySelector<HTMLButtonElement>('[data-testid="plan-pipelines-retry"]')!);
+      await r.until(() => failedNotice() === null && pipelineRow('on-merge') !== null, 'the list to be read again');
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'on-merge');
+      await r.launch();
+      assert.equal(r.answers[0]!.mode, 'kanban-full');
+      assert.equal('pipeline' in r.answers[0]!, false);
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'on-merge' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
+});
+
+test('a group pipeline deleted since the draft falls back to full, said, even with the series on code-self', async () => {
+  await withPipelines(async () => {
+    const storage = tabStorage();
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m12', grouped), JSON.stringify({
+      mode: 'kanban-code-self', picks: {}, groupPicks: {}, groupCustom: {}, note: '', groupPipelines: { complex: 'gone-flow' },
+    }));
+    const r = await mount(grouped, { missionId: 'm12', storage });
+    try {
+      await r.until(() => document.querySelector('[data-testid="plan-pipeline-missing"]') !== null, 'the missing group pipeline to be said');
+      assert.match(
+        document.querySelector('[data-testid="plan-pipeline-missing"]')!.textContent!,
+        /The pipeline “gone-flow” of the group complex is no longer available: the group follows “full” instead\./,
+      );
+      assert.equal(pipelineButton('code-self').getAttribute('aria-pressed'), 'true');
+      assert.match(r.headers()[1]!.textContent!, /follows Code, review, merge, doc/);
+      await r.launch();
+      assert.equal(r.answers[0]!.mode, 'kanban-code-self');
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'full' } });
     } finally { await r.unmount(); }
   });
 });

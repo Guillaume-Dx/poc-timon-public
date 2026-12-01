@@ -303,17 +303,27 @@ export function stepDefault(
   return { type: 'mixed', steps: cells };
 }
 
-/** A pipeline named by a draft (or a plan) that the list no longer has:
- *  the series falls back to `full`, a group to the series pipeline, and the
- *  card says so. Nothing is judged before the list is read. */
+/** Where the card stands with the daemon's list of pipelines. */
+export type PlanPipelineListState = 'loading' | 'loaded' | 'failed';
+
+/** Every role a step may run on, for a pipeline whose steps are not known yet. */
+export const PLAN_GROUP_ROLES: readonly SeriesPlanGroupRole[] = GROUP_ROLES;
+
+/**
+ * A pipeline named by a draft, a plan or a preset. One the list read no
+ * longer has is `missing`: the series and a group alike fall back to `full`,
+ * and the card says so. Nothing is judged before the list is read, nor when
+ * it could not be read: the id stays selected, `unresolved`, with no steps
+ * known, and the card holds the launch until it is.
+ */
 export function resolvePlanPipeline(
-  id: string | undefined, options: readonly PlanPipelineOption[], loaded: boolean,
-): { option: PlanPipelineOption | null; missing: string | null } {
-  if (id === undefined) return { option: null, missing: null };
+  id: string | undefined, options: readonly PlanPipelineOption[], list: PlanPipelineListState,
+): { option: PlanPipelineOption | null; missing: string | null; unresolved: boolean } {
+  if (id === undefined) return { option: null, missing: null, unresolved: false };
   const found = options.find((o) => o.id === id);
-  if (found) return { option: found, missing: null };
-  if (!loaded) return { option: { id, name: id, builtin: false, steps: [] }, missing: null };
-  return { option: null, missing: id };
+  if (found) return { option: found, missing: null, unresolved: false };
+  if (list !== 'loaded') return { option: { id, name: id, builtin: false, steps: [] }, missing: null, unresolved: true };
+  return { option: null, missing: id, unresolved: false };
 }
 
 /** The pipeline fields of the answer: none for a built-in series pipeline (its

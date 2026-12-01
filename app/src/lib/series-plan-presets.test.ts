@@ -24,6 +24,9 @@ const CATALOG = {
 };
 
 let served = 0;
+/** What the daemon's list of Kanban pipelines answers: an empty list (the
+ *  built-ins only) unless a test says otherwise. */
+let pipelinesRoute: () => Response | Promise<Response> = () => Response.json({ pipelines: [] });
 
 type StoredPreset = Omit<PlanPreset, 'updatedAt'> & { updatedAt?: number };
 
@@ -56,6 +59,7 @@ async function mount(form: SeriesPlanFormPayload, initial: StoredPreset[] = []) 
       }
       return Response.json({ presets: stored });
     }
+    if (url === '/api/ui/kanban/pipelines') return pipelinesRoute();
     if (url !== '/api/ui/backends/catalog') return new Response(null, { status: 404 });
     const response = Response.json(CATALOG);
     const read = response.json.bind(response);
@@ -392,4 +396,44 @@ test('in a group, a preset selects its pipeline for the group, and a deleted one
     assert.equal(answer.mode, 'kanban-code-self');
     assert.deepEqual(answer.groups, { simple: { pipeline: 'full', code: { backend: 'claude', model: 'opus' } } });
   } finally { await r.unmount(); }
+});
+
+test('a preset applied before the pipelines are read keeps its pairs for roles full does not show', async () => {
+  // `probe` runs its code step on the research role, absent from `full`.
+  const step = (s: Record<string, unknown>) => ({
+    instructions: '', output: {}, proof: [], on: {}, maxIterations: 3, terminal: false, scope: 'part', createdBy: 'daemon', ...s,
+  });
+  const probe = {
+    id: 'probe', name: 'Probe', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+      step({ id: 'code', kind: 'code', role: 'research', on: { pass: 'review' } }),
+      step({ id: 'review', kind: 'review', role: 'review', on: { fail: 'code' }, terminal: true }),
+    ],
+  };
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  pipelinesRoute = async () => { await gate; return Response.json({ pipelines: [probe] }); };
+  const preset: StoredPreset = {
+    id: 'p-probe', name: 'Probe', pipeline: 'probe',
+    roles: { research: { backend: 'claude', model: 'opus' }, review: { backend: 'codex', model: 'gpt-5.5' } },
+  };
+  const r = await mount(plain, [preset]);
+  try {
+    await r.applyTo(r.generalBar(), 'Probe', 'main');
+    assert.equal(document.querySelector('[data-pipeline="probe"] button')!.getAttribute('aria-pressed'), 'true');
+    const launchButton = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Launch')!;
+    assert.equal(launchButton().disabled, true, 'the launch waits for the list');
+
+    release();
+    await r.until(() => document.querySelector('[data-pipeline="probe"]')!.textContent!.includes('Review'), 'the list to be read');
+    assert.equal(launchButton().disabled, false);
+    assert.deepEqual(await r.launch(), {
+      mode: 'kanban-full',
+      roles: { research: { backend: 'claude', model: 'opus' }, review: { backend: 'codex', model: 'gpt-5.5' } },
+      pipeline: 'probe',
+      note: undefined,
+    });
+  } finally {
+    await r.unmount();
+    pipelinesRoute = () => Response.json({ pipelines: [] });
+  }
 });

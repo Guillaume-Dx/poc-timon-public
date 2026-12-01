@@ -147,7 +147,11 @@
         "sameAsSeries": "Same as the series ({name})",
         "groupRoles": "Its roles follow this pipeline: {roles}. The orchestrator stays global.",
         "missing": "The pipeline “{id}” is no longer available: the parts follow “full” instead.",
-        "missingGroup": "The pipeline “{id}” of the group {group} is no longer available: the group follows the series pipeline."
+        "missingGroup": "The pipeline “{id}” of the group {group} is no longer available: the group follows “full” instead.",
+        "listFailed": "The list of pipelines could not be read.",
+        "listFailedKept": "{ids} stays selected: Launch waits until the list is read, or until you pick another pipeline.",
+        "listLoading": "Reading the list of pipelines: Launch waits for it.",
+        "retry": "Retry"
       },
       "summary": {
         "title": "What will happen",

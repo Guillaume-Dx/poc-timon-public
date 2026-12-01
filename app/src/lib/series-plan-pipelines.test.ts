@@ -133,8 +133,16 @@ test('the answer names a pipeline only when it is not a built-in, and a group on
 });
 
 test('a pipeline the list no longer has is said missing once the list is read, never before', () => {
-  assert.deepEqual(resolvePlanPipeline('gone', options, true), { option: null, missing: 'gone' });
-  assert.equal(resolvePlanPipeline('gone', options, false).missing, null);
-  assert.equal(resolvePlanPipeline('ui-flow', options, true).option?.name, 'UI change');
-  assert.deepEqual(resolvePlanPipeline(undefined, options, true), { option: null, missing: null });
+  assert.deepEqual(resolvePlanPipeline('gone', options, 'loaded'), { option: null, missing: 'gone', unresolved: false });
+  assert.equal(resolvePlanPipeline('ui-flow', options, 'loaded').option?.name, 'UI change');
+  assert.deepEqual(resolvePlanPipeline(undefined, options, 'loaded'), { option: null, missing: null, unresolved: false });
+  // Before the list is read, or when it could not be: kept, never judged missing.
+  for (const list of ['loading', 'failed'] as const) {
+    const kept = resolvePlanPipeline('gone', options, list);
+    assert.equal(kept.missing, null);
+    assert.equal(kept.unresolved, true);
+    assert.equal(kept.option?.id, 'gone');
+  }
+  // A built-in is always known.
+  assert.equal(resolvePlanPipeline('code-self', planPipelineOptions([]), 'failed').unresolved, false);
 });
