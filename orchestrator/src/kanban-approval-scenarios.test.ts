@@ -47,6 +47,7 @@ import { depApprovalOf } from './chain-approval.js';
 import { recordApprovalDecision } from './chain-approval-flow.js';
 import { formatInboxDigest, isUrgentReturn } from './wake-digest.js';
 import { stepClosingRules } from './dispatcher.js';
+import { evaluateGroupCompleteForTask } from './wake.js';
 import { userPipelineStepOf } from './user-pipeline-step.js';
 import { registerRoutes } from './plugins-bundled/kanban/routes.js';
 import { registerApprovalRoutes } from './plugins-bundled/kanban/approval-routes.js';
@@ -504,6 +505,45 @@ test('a rejection replayed after its repair exists reads the round it judged, no
   assert.equal(dbApi.getTask(merge.id)?.chain_ran, CHAIN_DONE);
   assert.equal(only(childrenOf(merge.id, 'code'), 'still one iteration 2').id, repair.id);
   assert.equal(dbApi.getTask(root.id)?.status, 'DONE', 'the cap is not reached: round 1 was judged, not round 2');
+});
+
+test('the end-of-batch recap waits for a step a person has not settled, whichever path asks', async () => {
+  const gid = randomUUID();
+  const root = mkCode('Add the receipts', MERGE_BACK);
+  const sibling = mkDependent('Write the receipts copy', [], 'chore');
+  db.prepare(`UPDATE tasks SET group_id = ? WHERE id IN (?, ?)`).run(gid, root.id, sibling);
+  db.prepare(`UPDATE tasks SET status = 'DONE' WHERE id = ?`).run(sibling);
+  commitWork(root.wt, 'receipts');
+  await close(root.id, { comment: 'receipts done' });
+  const merge = only(childrenOf(root.id, 'merge'), 'merge');
+  assert.equal(merge.group_id, gid, 'the merge belongs to the batch');
+  await close(merge.id, { comment: 'merged', merged_sha: landOnMain(root.branch) });
+  const row = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal(row.status, 'pending');
+
+  // The reap of a mission and a sibling's closing both evaluate the batch.
+  for (const id of [merge.id, sibling, root.id]) evaluateGroupCompleteForTask(id);
+  assert.equal(dbApi.isGroupNotified(gid), false, 'no recap while the merge waits for a person');
+
+  // Closed, its chain not run yet (a daemon stopped in between): nobody was
+  // asked so far, and the recap still waits.
+  db.prepare(`DELETE FROM chain_approvals WHERE task_id = ?`).run(merge.id);
+  dbApi.setTaskChainState(merge.id, CHAIN_NEVER);
+  evaluateGroupCompleteForTask(sibling);
+  assert.equal(dbApi.isGroupNotified(gid), false, 'no recap before the person is asked');
+  await runTaskChain(merge.id);
+  const asked = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal(asked.status, 'pending');
+
+  // Decided, its chain not run yet: the decision is not carried out so far.
+  assert.equal(recordApprovalDecision(asked, 'approved', owner.id, null), true);
+  evaluateGroupCompleteForTask(sibling);
+  assert.equal(dbApi.isGroupNotified(gid), false, 'no recap before the approved chain runs');
+
+  // The approved chain runs: the batch is complete, and its recap leaves.
+  await reconcileUnchainedTasks();
+  assert.equal(dbApi.getTask(merge.id)?.chain_ran, CHAIN_DONE);
+  assert.equal(dbApi.isGroupNotified(gid), true, 'the recap leaves once approved');
 });
 
 test('a waiting step holds its direct dependents and the shortcuts of its root, whatever their type', async () => {

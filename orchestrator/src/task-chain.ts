@@ -167,7 +167,7 @@ export async function runTaskChain(taskId: string): Promise<void> {
     // Last task of the batch? The consolidated recap leaves now, not at the reap of
     // the last mission. Evaluated AFTER the chaining: the group is only "finished"
     // if the chain created nothing new.
-    evaluateGroupCompleteForTask(taskId);
+    evaluateGroupCompleteForTask(taskId, { chainRan: true });
     // Its own catch: a failure here must not send the chain back to
     // CHAIN_NEVER and replay a review or a merge already created above.
     try {

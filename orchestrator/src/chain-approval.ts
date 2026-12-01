@@ -10,7 +10,7 @@
  * closing and its field proofs passed (`stepOutcome`): a review whose verdict
  * sends the work back takes its `fail` transition without asking anyone.
  */
-import { dbApi, type ChainApprovalRow, type TaskRow } from './db.js';
+import { CHAIN_DONE, CHAIN_FAILED, dbApi, type ChainApprovalRow, type TaskRow } from './db.js';
 import { requiresApproval, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { stepOutcome, terminalStepOf, type ApprovalState } from './pipeline-evaluator.js';
 import { userPipelineStepOf } from './user-pipeline-step.js';
@@ -52,6 +52,22 @@ export function approvalStateOf(task: Pick<TaskRow, 'id'>): ApprovalState | null
 export function awaitsApproval(task: TaskRow): boolean {
   const gate = approvalGateOf(task);
   return !!gate && gate.approval?.status !== 'approved';
+}
+
+/**
+ * Is a person's approval of this closed task still unsettled for its batch?
+ * True while its chain has not asked yet, while the request is pending, and
+ * once decided until the chain that carries the decision out has run (it may
+ * still create the next step). `chainRan`: the caller is that very chain,
+ * which has just carried it out. A decision whose chain ran is settled: what
+ * it created is a task of the batch in its own right, or the pilot was told.
+ */
+export function approvalUnsettled(task: TaskRow, chainRan = false): boolean {
+  const gate = approvalGateOf(task);
+  if (!gate) return false;
+  const approval = gate.approval;
+  if (!approval || approval.status === 'pending') return true;
+  return !chainRan && task.chain_ran !== CHAIN_DONE && task.chain_ran !== CHAIN_FAILED;
 }
 
 /**

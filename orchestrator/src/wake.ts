@@ -108,7 +108,7 @@ import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { integrationOfTask } from './chain-landing.js';
-import { awaitsApproval } from './chain-approval.js';
+import { approvalUnsettled, awaitsApproval } from './chain-approval.js';
 import { integrationTargetLabel, usesIntegrationBranch } from './git-integration.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
@@ -1644,8 +1644,11 @@ function handleGroupMaybeComplete(missionId: string): void {
  * mission's `mission_complete`: up to 10 min after the batch's real end
  * (`TIMON_REAP_IDLE_MS`). The `mission_complete` path remains as a safety net;
  * `isGroupNotified` makes it harmless (no-op once the recap has gone out).
+ *
+ * `opts.chainRan`: the caller is the chain run of `taskId`, which has just
+ * carried out whatever a person decided on it.
  */
-export function evaluateGroupCompleteForTask(taskId: string): void {
+export function evaluateGroupCompleteForTask(taskId: string, opts: { chainRan?: boolean } = {}): void {
   const task = dbApi.getTask(taskId);
   if (!task?.group_id) return;
   const gid = task.group_id;
@@ -1655,9 +1658,14 @@ export function evaluateGroupCompleteForTask(taskId: string): void {
   // and the synchronous check below + markGroupNotified avoids a double-notify
   // on near-simultaneous completions in the same tick).
   if (dbApi.isGroupNotified(gid)) return;
+  const tasks = dbApi.listTasksByGroup(gid);
+  // A step waiting for a person, or whose decision has not been carried out
+  // yet, still has work ahead of it: whichever path got here (this chain, a
+  // sibling's, the reap of a mission), the recap waits for that chain, which
+  // evaluates the group again once it has run.
+  if (tasks.some((t) => approvalUnsettled(t, opts.chainRan === true && t.id === taskId))) return;
   dbApi.markGroupNotified(gid);
 
-  const tasks = dbApi.listTasksByGroup(gid);
   const done = tasks.filter((t) => t.status === 'DONE');
   const blocked = tasks.filter((t) => t.status === 'BLOCKED');
   const { agent, toMission, standIn } = recipientForTask(task);
