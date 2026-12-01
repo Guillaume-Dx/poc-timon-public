@@ -697,11 +697,15 @@ export type SeriesPlanLanding = {
    *  `timon job branch`, as no pull request is ever opened there. Absent:
    *  `pr`, the earlier commands to the byte. */
   projectMode?: 'pr' | 'local';
+  /** The job lands through a pull request its pipeline opens, although its
+   *  project merges locally: it gets `timon pr branch`, as its landing does. */
+  forced?: boolean;
 };
 
-/** The command that gives a sequential job its branch and a worktree on it. */
-export function jobBranchCommand(landing: Pick<SeriesPlanLanding, 'projectMode'>): string {
-  return landing.projectMode === 'local' ? 'timon job branch' : 'timon pr branch';
+/** The command that gives a sequential job its branch and a worktree on it:
+ *  named after the job's own landing, not the project's setting alone. */
+export function jobBranchCommand(landing: Pick<SeriesPlanLanding, 'projectMode' | 'forced'>): string {
+  return landing.projectMode === 'local' && !landing.forced ? 'timon job branch' : 'timon pr branch';
 }
 
 /** The task that ends the job, or null when the work stays on its branch. */

@@ -8,6 +8,7 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,7 @@ const { createKanbanPipeline } = await import('./kanban-pipelines.js');
 const { plannedLanding, projectLanding } = await import('./dispatcher.js');
 const { pullRequestSetting } = await import('./pr-open.js');
 const { planLandingForm } = await import('./plan-landing.js');
+const { prepareSeriesBranch } = await import('./series-integration.js');
 
 const repo = mkdtempSync(join(tmpdir(), 'timon-plan-github-'));
 
@@ -259,4 +261,52 @@ test('a plan that goes on with a job under way with other GitHub steps is refuse
     /The job on feat\/guarded-job was planned to end with open_pr, wait_remote_merge, and the pipeline chosen now ends it with open_pr\b/);
   assert.deepEqual(dbApi.getSeriesPlanLanding('gh-13'), landingBefore);
   assert.deepEqual(dbApi.getJobPullRequestPlan('gh-ready', repo, 'feat/guarded-job'), frozenBefore);
+});
+
+test('a job of a project that merges locally, replanned as sequential, gets its pull request branch through the generated command', async () => {
+  assert.equal((await answer('gh-14', 'gh-ready.main', { pipeline: 'to-forge' }, 'Sequential replan')).behavior, 'allow');
+  underWay('gh-14', 'feat/sequential-replan');
+  const decision = await answer('gh-14', 'gh-ready.main', { mode: 'sequential-here' }, 'Sequential replan');
+  assert.equal(decision.behavior, 'allow');
+  const out = (decision.behavior === 'allow' ? decision.updatedInput : {}) as Allowed;
+  assert.equal(out.integration?.mode, 'pr');
+  // The command named after the job's landing, the one its note names too.
+  const branchCommand = out.commands.find((c) => /^timon (pr|job) branch /.test(c));
+  assert.equal(branchCommand, 'timon pr branch feat/sequential-replan');
+  assert.match(out.integration!.note, /`timon pr branch`/);
+  assert.match(out.commands.at(-1)!, /^timon task create --type merge --landing pr --base feat\/sequential-replan /);
+
+  // Run what the command runs (`pr-routes.ts`), the remote faked: the branch
+  // is cut from the remote base the planner froze and recorded as `pr`.
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', ...args], {
+    encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+  git('init', '-q', '-b', 'main');
+  writeFileSync(join(repo, 'README.md'), 'hello\n');
+  git('add', 'README.md');
+  git('commit', '-q', '-m', 'init');
+  const sha = git('rev-parse', 'HEAD');
+  const asked: Array<{ branch: string; baseRef: string }> = [];
+  const result = await prepareSeriesBranch('gh-14', branchCommand!.slice('timon pr branch '.length), {
+    ensureBranch: async (at, opts) => {
+      asked.push({ branch: opts.branch, baseRef: opts.baseRef });
+      git('branch', opts.branch, sha);
+      return { ok: true, created: true, sha, remote: 'origin', target: 'main' };
+    },
+  });
+  assert.ok(result.ok, JSON.stringify(result));
+  assert.deepEqual(asked, [{ branch: 'feat/sequential-replan', baseRef: 'origin/main' }]);
+  assert.equal(result.base_ref, 'origin/main');
+  const row = dbApi.getIntegration(repo, 'feat/sequential-replan');
+  assert.deepEqual(row && { mode: row.mode, remote: row.remote, target: row.target }, { mode: 'pr', remote: 'origin', target: 'main' });
+
+  // Without the frozen pull request, the same record in that project gets no branch.
+  dbApi.createMission('gh-15', 'gh-ready.main', 'job');
+  dbApi.setSeriesPlanLanding('gh-15', {
+    project: 'gh-ready', repo, branch: 'feat/never-frozen', branch_kind: null, mode: 'pr', base_ref: 'origin/main', finish: 'merge',
+  });
+  const refused = await prepareSeriesBranch('gh-15', 'feat/never-frozen', {
+    ensureBranch: async () => { throw new Error('never asked'); },
+  });
+  assert.equal(!refused.ok && refused.code, 'series_branch_not_pr');
 });

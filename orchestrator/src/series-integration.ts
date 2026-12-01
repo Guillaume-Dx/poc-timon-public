@@ -165,10 +165,19 @@ export async function prepareSeriesBranch(
   const found = target ? landingSetting(target.slug, target.cwd) : null;
   // What the planner chose for this job, when it chose this very branch.
   const recorded = plannedLanding(seriesId);
-  const local = found?.setting.mode !== 'pr';
   const planned = recorded && found && (recorded.project === target?.slug || recorded.repo === found.repo)
     && (recorded.branch === proposed.trim() || recorded.branch === planBranchName(proposed, found.setting.branch_prefix))
     ? recorded : undefined;
+  // A job whose pipeline opens a pull request, in a project that merges
+  // locally: the planner recorded it as `pr` and froze its pull request for
+  // this very branch. It lands like a job of a project that lands through
+  // pull requests, cut from the remote base the planner froze; a replan that
+  // carries such a job forward as sequential gets its branch here.
+  const forcedPlan = found && found.setting.mode !== 'pr' && planned?.mode === 'pr'
+    ? dbApi.getJobPullRequestPlan(target?.slug ?? null, found.repo, planned.branch)
+    : undefined;
+  const forced = forcedPlan?.forced === 1;
+  const local = found?.setting.mode !== 'pr' && !forced;
   if (!target || !found || !found.repo || (local && planned?.mode !== 'branch')) {
     return refused(409, 'series_branch_not_pr',
       'the job\'s project does not land through pull requests and its plan gave it no branch: code as usual, ' +
@@ -177,7 +186,7 @@ export async function prepareSeriesBranch(
   const { setting, repo } = found;
   const slug = target.slug;
   const kind = planned?.branch_kind === 'existing' ? 'existing' : 'new';
-  const baseRef = planned?.base_ref ?? integrationBaseRef(setting);
+  const baseRef = (forced ? forcedPlan?.base_ref : undefined) ?? planned?.base_ref ?? integrationBaseRef(setting);
   const wanted = kind === 'existing' ? proposed.trim() : planBranchName(proposed, setting.branch_prefix);
   const rows = dbApi.listIntegrationsBySeries(seriesId).filter((r) => r.project === slug || r.repo === repo);
   const held = rows.find((r) => r.branch === wanted);
@@ -212,7 +221,8 @@ export async function prepareSeriesBranch(
     remote: out.remote,
     target: out.target,
     // Same rule as the dispatcher (`projectLanding`): an embargoed branch, or
-    // a project that merges locally, lands by hand or by its last task.
+    // a project that merges locally, lands by hand or by its last task. A
+    // forced pull request never lifts the embargo.
     mode: local || branch.startsWith('sec/') ? 'branch' : 'pr',
     project: slug,
     seriesId,
