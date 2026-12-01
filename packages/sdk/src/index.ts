@@ -138,6 +138,25 @@ export type {
 } from '../../../orchestrator/src/plugins/contract/automation.js';
 
 /**
+ * Kanban pipelines and approvals, API 21. `ctx.kanban.pipelines` reads the
+ * built-ins and the pipelines the plugin owns, and writes only those
+ * (`kanban-pipelines:read` / `kanban-pipelines:write`); `registerStepKind` and
+ * `registerProof` contribute a daemon-run job step and a proof, named
+ * `<plugin-id>:<id>` (`kanban-pipelines:extend`). `ctx.approvals.list` gives
+ * the approvals waiting on the caller's chains (`approvals:read`); deciding
+ * stays a person's gesture. The events `kanban_pipeline_*` and `approval_*`
+ * carry their `origin`.
+ */
+export type {
+  PluginApproval, PluginApprovalEvent, PluginApprovalEventKind, PluginApprovals, PluginKanbanPipeline,
+  PluginKanbanPipelineErrorCode, PluginKanbanPipelineEvent, PluginKanbanPipelineEventKind, PluginKanbanPipelineEventMap,
+  PluginKanbanPipelineInput, PluginKanbanPipelineIssue, PluginKanbanPipelinePatch, PluginKanbanPipelines,
+  PluginPipelineConfigValue, PluginPipelineFieldType, PluginPipelineOutputField, PluginPipelineProof,
+  PluginPipelineStepDefinition, PluginProofDefinition, PluginStepField, PluginStepJob, PluginStepKindDefinition,
+  PluginStepResult, PluginStepRunContext,
+} from '../../../orchestrator/src/plugins/contract/kanban-pipelines.js';
+
+/**
  * Timon agents, API 7 (`ctx.agents`, permissions `agents:read` /
  * `agents:manage`): identity on read, create without overwrite, update of the
  * agents this plugin created. Input errors carry a `PluginAgentErrorCode`.
