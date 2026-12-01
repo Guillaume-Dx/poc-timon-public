@@ -526,8 +526,14 @@ still lacks; removing **Pull request** removes the wait steps with it. The
 daemon runs the wait steps itself, so they have no agent, no model, no
 instructions and hand nothing over; a definition that gives them one is
 refused. Their proofs are `checks_green` (on `wait_checks`) and `pr_merged`
-(on `wait_remote_merge`), which name no field. A GitHub step cannot wait for
-your approval yet.
+(on `wait_remote_merge`), which name no field.
+
+**Pull request** can also wait for your approval (**Approved by you before
+pushing**, the `approved_by_human` proof): the job's pull request task then
+waits on the board until you approve it, and nothing of the job is pushed or
+opened before, whoever asks (the task's own `timon pr open`, or the board's
+landing gesture). Requesting changes instead blocks the task with your
+comment; retrying it asks you again. The wait steps never wait for a person.
 
 Choosing a pipeline with **Pull request** in the Kanban planner, for the
 series or for any group, lands the whole job through a pull request, even in a
@@ -536,9 +542,19 @@ target, `--base` on every task and the final pull request task, exactly as in
 a project set to `pr` ([Land a job through a pull request](pull-requests.md)).
 The project still needs what a pull request needs: its integration setting must
 name the GitHub `account` and the `remote_url` (`timon project
-set-integration <slug>`). Without them, the planner card says which one is
-missing and holds the launch, and the plan is refused. A pipeline without
-**Pull request**, and every built-in, keeps the project's own setting.
+set-integration <slug>`), and the `remote_url` must be the repository's GitHub
+URL (a local path or another host is refused). Without them, the planner card
+says which one is missing and holds the launch, and the plan is refused. A
+pipeline without **Pull request**, and every built-in, keeps the project's own
+setting.
+
+A job has one pull request, so one set of GitHub steps. When the series and
+its groups run different pipelines, every one of them that has GitHub steps
+must have the same ones (the same steps, **On failure** settings and approval);
+otherwise the planner refuses the plan and names the two that differ. A
+pipeline without GitHub steps has no say. Once planned, the job keeps that set:
+planning it again with other GitHub steps is refused, and planning another job
+of the same series on another branch changes nothing for it.
 
 A pipeline that pushes and opens pull requests is a decision you take: the
 first time you save one (a new one, a duplicate, or one that gains **Pull
