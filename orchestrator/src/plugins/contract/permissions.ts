@@ -7,7 +7,7 @@
 /**
  * @deprecated The permissions of the legacy `ctx.pipelines`
  * (`pipelines:read`, `pipelines:write`, `pipelines:run`). Kanban pipelines
- * replace it: use `ctx.kanban.pipelines` and the `kanban:*` permissions. Still
+ * replace it: use `ctx.kanban.pipelines` and the `kanban-pipelines:*` permissions. Still
  * accepted, so a plugin that declares them installs and runs as before.
  */
 export type PluginLegacyPipelinePermission = 'pipelines:read' | 'pipelines:write' | 'pipelines:run';
@@ -114,4 +114,8 @@ export type PluginPermission =
   | 'dictation:engine'
   | 'forge:read'
   | 'forge:propose'
-  | 'http:public-images';
+  | 'http:public-images'
+  | 'kanban-pipelines:read'
+  | 'kanban-pipelines:write'
+  | 'kanban-pipelines:extend'
+  | 'approvals:read';
