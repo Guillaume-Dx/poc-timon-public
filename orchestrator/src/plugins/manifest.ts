@@ -152,7 +152,9 @@ import { reservedRouteSegment } from './reserved-routes.js';
  * agent import, with no new member of the host's `PluginContext`. API 20
  * shipped in 0.1.12, so a new kind opens a new wave: a manifest declaring
  * `team` must declare 21, so a host 20 refuses it instead of installing a
- * plugin that does nothing.
+ * plugin that does nothing. The same wave opens the `kanban.pipeline.editor`
+ * slot, the editor of the Kanban pipelines (`usePipelineEditor`): a manifest
+ * naming it must declare 21.
  */
 export const PLUGIN_API_VERSION = 21;
 
@@ -208,6 +210,7 @@ export const SLOT_API_VERSIONS: Readonly<Record<string, number>> = Object.freeze
   'chat.fence': 19,
   'agent.folders': 20,
   'kanban.pull.dialog': 20,
+  'kanban.pipeline.editor': 21,
 });
 
 /** A public path relative to the plugin prefix: lowercase segments or `:name` parameters, never a wildcard. */
