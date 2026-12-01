@@ -1253,3 +1253,52 @@ test('a group on another pipeline shows the fallback the plan gives it, or says 
     } finally { await r.unmount(); }
   }, [...LISTED, ON_MERGE]);
 });
+
+/* ── A pipeline that opens a pull request (`open_pr`) ── */
+
+const FORGE_LISTED = [
+  ...LISTED,
+  { id: 'to-forge', name: 'To the forge', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', terminal: true }),
+    step({ id: 'pr', kind: 'open_pr', role: 'merge', scope: 'job', createdBy: 'pilot' }),
+  ] },
+];
+
+test('a pipeline that opens a pull request shows the landing of a project that merges locally as a pull request', async () => {
+  await withPipelines(async () => {
+    const r = await mount(landed({ ...LOCAL_LANDING, pull_request: { base_ref: 'origin/main' } }));
+    try {
+      await r.until(() => pipelineRow('to-forge') !== null, 'the account\'s pipelines to be listed');
+      assert.equal(summary(), 'feat/branch-job · merged into main', 'the project\'s own landing first');
+      assert.ok(!document.querySelector('[data-testid="plan-pipeline-pr"]'));
+      await r.click(pipelineButton('to-forge'));
+      assert.equal(summary(), 'feat/branch-job · PR to main');
+      assert.match(document.querySelector('[data-testid="plan-pipeline-pr"]')!.textContent!, /The chosen pipeline lands this job through a pull request into main/);
+      await r.click(branchHeader());
+      assert.ok(branchSection()!.querySelector('[data-testid="plan-resolves-issues"]'), 'a pull request may close its issues');
+      assert.equal(launchButton().disabled, false);
+      await r.launch();
+      assert.equal(r.answers[0]!.pipeline, 'to-forge');
+      assert.deepEqual(r.answers[0]!.branch, { kind: 'new', name: 'feat/branch-job' });
+    } finally { await r.unmount(); }
+  }, FORGE_LISTED);
+});
+
+test('a project that cannot open the pull request its pipeline asks for says why and holds the launch', async () => {
+  await withPipelines(async () => {
+    const refusal = 'project acme names no GitHub account to open pull requests as: fill its integration setting `account` with `timon project set-integration acme`';
+    const r = await mount(landed({ ...LOCAL_LANDING, pull_request: { base_ref: 'origin/main', refusal } }));
+    try {
+      await r.until(() => pipelineRow('to-forge') !== null, 'the account\'s pipelines to be listed');
+      await r.click(pipelineButton('to-forge'));
+      const note = document.querySelector('[data-testid="plan-pipeline-pr"] [role="alert"]');
+      assert.ok(note, 'the refusal is said');
+      assert.match(note.textContent!, /This project cannot open it yet: project acme names no GitHub account/);
+      assert.equal(launchButton().disabled, true);
+      // Another pipeline lands as the project says: the launch is free again.
+      await r.click(pipelineButton('full'));
+      assert.ok(!document.querySelector('[data-testid="plan-pipeline-pr"]'));
+      assert.equal(launchButton().disabled, false);
+    } finally { await r.unmount(); }
+  }, FORGE_LISTED);
+});

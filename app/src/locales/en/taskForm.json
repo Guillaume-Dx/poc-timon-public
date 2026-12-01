@@ -106,6 +106,8 @@
         "summaryMerge": "merged into {target}",
         "summaryPr": "PR to {target}",
         "summaryKeep": "kept on the branch",
+        "pipelinePr": "The chosen pipeline lands this job through a pull request into {target}, whatever the project’s own setting.",
+        "pipelinePrRefused": "This project cannot open it yet: {detail}.",
         "resolvesIssues": "Resolves its issues entirely",
         "resolvesIssuesSummary": "resolves its issues",
         "resolvesIssuesHint": "Its pull request closes the GitHub issues of its ideas, even when other jobs work on them too"
