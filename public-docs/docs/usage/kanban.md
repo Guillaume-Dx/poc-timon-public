@@ -143,7 +143,7 @@ The model a task runs on is read, in this order: the task's own backend and mode
 
 From the board, the task's own model is one picker: in the task form, under **Execution**, and on the model chip of a card. On a card, clicking the chip of a Pending or Blocked task opens the picker and saves your choice at once; the chip of a running or finished task only shows its model and settings. Pick a model to set both the backend and the model, or choose **Project role** to clear the task's own choice and let the levels above decide.
 
-You do not have to create tasks one by one. Ask the agent you are talking to to plan a job on the Kanban: it opens the planner form in the chat, where you choose how the work runs (in the current mission, in a fresh one, or as Kanban tasks with the pipeline you want) and which model and fallback each role uses. When the agent sorts the parts into groups (simple, complex…), each group gets its own fold-out, labelled **General models** while it follows the general settings and **Own models** once it has its own. Press **Override models** to pick a different model and fallback for that group, or **Use general models** to go back; the menus show the model's logo and name. The pipeline choice is at the top of the form, and opening a group folds the others. Until you launch the plan, the form keeps what you chose and typed in this browser tab: a page reload, or the same plan asked again after its card expired, starts from there. The agent then creates the tasks from your answer. See [Tools Timon gives agents](agent-tools.md#kanban_plan).
+You do not have to create tasks one by one. Ask the agent you are talking to to plan a job on the Kanban: it opens the planner form in the chat, where you choose where the work runs (in the current mission, in a fresh one, or on the Kanban), which [pipeline](#custom-pipelines) the parts follow, and which model and fallback each role uses. When the agent sorts the parts into groups (simple, complex…), each group gets its own fold-out, labelled **General models** while it follows the general settings and **Own models** once it has its own. Press **Override models** to pick a different model and fallback for that group, or **Use general models** to go back; the menus show the model's logo and name. The form reads from top to bottom: where it runs, the pipeline, the parts, the models (general, then per group), the branch, and a **What will happen** summary in plain words. Opening a group folds the others. Until you launch the plan, the form keeps what you chose and typed in this browser tab: a page reload, or the same plan asked again after its card expired, starts from there. The agent then creates the tasks from your answer. See [Tools Timon gives agents](agent-tools.md#kanban_plan).
 
 ### Reuse a set of models: presets
 
@@ -317,6 +317,13 @@ three, and a merge, with no doc step. These are not the workflow templates of
 The built-ins are listed and readable, but read-only: to start from one,
 duplicate it, then change the copy.
 
+**Kanban → Pipelines** (`/kanban/pipelines`) draws each pipeline: the chain of
+one part as a stack (the steps a job runs once, such as the grouped merge of
+`code-group`, outside it), who runs each step, its instructions, what it hands
+over and what it must prove to leave, and the arrows between steps (a dashed
+red one for a review's loop back, with its maximum). Selecting a step shows it
+in full in the inspector.
+
 ```bash
 timon task pipeline list                         # the built-ins first, then yours
 timon task pipeline duplicate full --id careful --name "Careful"
@@ -374,10 +381,29 @@ timon task create --type code --agent shop.coder --pipeline careful \
 ```
 
 `kanban_add` takes the same `pipeline`, and so does the promotion of an idea.
-A pipeline you cannot see is refused like one that does not exist. In the
-Kanban planner's commands, an answer may name your pipeline for a
-`kanban-full` job: each part's `timon task create` then carries it instead of
-`full` (the choice on the planner's card comes later).
+In the board's **New task** form, a code task offers your pipelines after the
+three built-ins, `full` by default. A pipeline you cannot see is refused like
+one that does not exist.
+
+#### Pick a pipeline in the Kanban planner
+
+On the planner's card, **On the Kanban** lists the built-ins, then your own
+pipelines, each with its chain (`Code → Review ≤2`) and a **View cycle** link
+that opens it in the editor. The pipeline you pick applies to every part; a
+group of parts can follow another one from its fold-out (any but `code-group`,
+whose single merge gathers the whole job, and none when the whole job runs
+`code-group`). Each part's `timon task create` then carries its pipeline.
+
+The model rows follow the pipeline: they are its agent steps (a pipeline with
+a code and a review step shows the orchestrator, the coder and the reviewer),
+per group when a group follows its own. A step that sets its own model shows
+it in its row, marked "from the pipeline": leave it as it is and the step's
+model runs, or pick another model to override it for this series. Only models
+are set on the card: instructions, what a step hands over and what it proves
+live in the pipeline.
+
+A pipeline picked in an earlier draft of the card and deleted since is
+replaced by `full`, and the card says so above the list.
 
 The task then runs through your steps: Timon creates the next step when one
 ends, loops back on a review's `fail` up to the step's `maxIterations` (past
