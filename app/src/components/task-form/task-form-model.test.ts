@@ -5,7 +5,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { buildBody, buildInitial, formProblems, matchesFilter, tabCounts, tabOfProblem, type TaskFormSource } from './task-form-model';
+import {
+  buildBody, buildInitial, formProblems, matchesFilter, tabCounts, tabOfProblem, taskPipelineChoices, type TaskFormSource,
+} from './task-form-model';
 
 const TASK: TaskFormSource = {
   id: 't1', title: 'Ship it', agent_name: 'coder', priority: 4, deps: '["a","b"]', type: 'code',
@@ -104,4 +106,19 @@ test('a filter ignores case and accents', () => {
   assert.equal(matchesFilter('ECHEANCE', 'Échéance du lot'), true); // french-ok: an accented label, the folding under test
   assert.equal(matchesFilter('', 'anything'), true);
   assert.equal(matchesFilter('zz', 'abc', null), false);
+});
+
+test('the pipeline menu lists the built-ins, then the person\'s own by name, and keeps a stored id it does not know', () => {
+  const listed = [
+    { id: 'full', name: 'Code, review, merge, doc', builtin: true },
+    { id: 'zeta', name: 'Zeta', builtin: false },
+    { id: 'ui-flow', name: 'UI change', builtin: false },
+  ];
+  assert.deepEqual(taskPipelineChoices(listed).map((c) => c.value), ['full', 'code-self', 'code-group', 'ui-flow', 'zeta']);
+  assert.deepEqual(taskPipelineChoices([]).map((c) => c.value), ['full', 'code-self', 'code-group']);
+  assert.deepEqual(taskPipelineChoices([], 'gone-flow').at(-1), { value: 'gone-flow', label: 'gone-flow' });
+  // A task created with a pipeline of the person's own opens with it, and sends it.
+  const form = buildInitial({ ...TASK, pipeline: 'ui-flow' }, null, []);
+  assert.equal(form.pipeline, 'ui-flow');
+  assert.equal(buildBody(form, 'create').pipeline, 'ui-flow');
 });

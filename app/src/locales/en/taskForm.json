@@ -75,7 +75,7 @@
     "create": "Create task",
     "toast": { "updated": "Task updated", "created": "Task created", "saveFailed": "Could not save task: {error}" },
     "seriesPlan": {
-      "presets": {"saveError": "The model preset could not be saved.", "label": "Presets", "columnIn": {"main": "primary", "fallback": "fallback"}, "columnMain": "Primary", "columnFallback": "Fallback", "empty": "No preset yet", "applyTitle": "Apply “{name}” — {roles}", "applyTo": "Apply “{name}” to", "menu": "Preset “{name}”", "saveTitle": "Save the {column} column as a preset", "saveNothing": "Pick a model in the {column} column first", "namePlaceholder": "Preset name", "confirmSave": "Save", "confirmRename": "Rename", "cancel": "Cancel", "overwriteConfirm": "“{name}” already exists. Replace it?", "replace": "Replace", "saveRefused": "Not saved: the presets are not loaded yet, or the list is full.", "renameTaken": "Another preset already has this name.", "rename": "Rename", "delete": "Delete", "deleteConfirm": "Delete “{name}”?", "notice": {"applied": "“{name}” applied to the {column} column.", "none": "“{name}” sets none of the roles shown here.", "saved": "Saved as “{name}”."}, "skipped": "Skipped, no longer available: {roles}", "orphan": {"account": "account no longer connected", "model": "model no longer offered by this account"}},
+      "presets": {"saveError": "The model preset could not be saved.", "label": "Presets", "columnIn": {"main": "primary", "fallback": "fallback"}, "columnMain": "Primary", "columnFallback": "Fallback", "empty": "No preset yet", "applyTitle": "Apply “{name}” — {roles}", "applyTitlePipeline": "Apply “{name}” — pipeline {pipeline}; {roles}", "forPipeline": "Pipeline: {name}", "applyTo": "Apply “{name}” to", "menu": "Preset “{name}”", "saveTitle": "Save the {column} column as a preset", "saveNothing": "Pick a model in the {column} column first", "namePlaceholder": "Preset name", "confirmSave": "Save", "confirmRename": "Rename", "cancel": "Cancel", "overwriteConfirm": "“{name}” already exists. Replace it?", "replace": "Replace", "saveRefused": "Not saved: the presets are not loaded yet, or the list is full.", "renameTaken": "Another preset already has this name.", "rename": "Rename", "delete": "Delete", "deleteConfirm": "Delete “{name}”?", "notice": {"applied": "“{name}” applied to the {column} column.", "none": "“{name}” sets none of the roles shown here.", "saved": "Saved as “{name}”.", "pipelineMissing": "Its pipeline “{id}” no longer exists: {fallback} is used instead."}, "skipped": "Skipped, no longer available: {roles}", "orphan": {"account": "account no longer connected", "model": "model no longer offered by this account"}},
       "heading": "Series plan — how should this work be executed?",
       "role": "role", "model": "model", "fallback": "fallback",
       "current": "{value} (current)", "inheritRole": "inherit project role", "runningMission": "running mission",
@@ -110,6 +110,63 @@
         "resolvesIssuesHint": "Its pull request closes the GitHub issues of its ideas, even when other jobs work on them too"
       },
       "launch": "Launch", "answered": "answered",
+      "fromPipeline": "{value} (from the pipeline)",
+      "fromPipelineBackend": "{backend}, its default model (from the pipeline)",
+      "fromPipelineNoFallback": "no fallback (set by the pipeline)",
+      "fromPipelineMixed": "per step (from the pipeline): {steps}",
+      "stepBackend": "{backend}, default model",
+      "stepUnset": "role default",
+      "modelsOnly": "Only models are set here. Instructions, contract and proofs live in the pipeline.",
+      "where": {
+        "here": { "head": "In this mission", "sub": "one after the other, here" },
+        "new": { "head": "In a new mission", "sub": "one after the other, fresh context" },
+        "kanban": {
+          "head": "On the Kanban",
+          "sub": "parts in parallel, one agent per task",
+          "title": "Kanban — parts in parallel",
+          "detail": "One task per part, each in its own worktree, following the pipeline picked below. Ideal for several parts, or work left overnight."
+        }
+      },
+      "sections": {
+        "where": "Where does it run?",
+        "pipeline": "Pipeline",
+        "pipelineHint": "how each part goes through the Kanban",
+        "parts": "Parts",
+        "partsHint": "proposed by the pilot",
+        "models": "Models",
+        "modelsFromPipeline": "roles come from the steps of “{name}”",
+        "modelsWho": "who runs the work"
+      },
+      "pipeline": {
+        "label": "Pipeline",
+        "groupLabel": "Pipeline of the group {group}",
+        "loop": "{kind} ≤{max}",
+        "withJob": "{part}, then {job} once per job",
+        "view": "View cycle",
+        "groupHint": "A group can use another pipeline: open it under Models.",
+        "sameAsSeries": "Same as the series ({name})",
+        "groupRoles": "Its roles follow this pipeline: {roles}. The orchestrator stays global.",
+        "missing": "The pipeline “{id}” is no longer available: the parts follow “full” instead.",
+        "missingGroup": "The pipeline “{id}” of the group {group} is no longer available: the group follows “full” instead.",
+        "listFailed": "The list of pipelines could not be read.",
+        "listFailedKept": "{ids} stays selected: Launch waits until the list is read, or until you pick another pipeline.",
+        "listLoading": "Reading the list of pipelines: Launch waits for it.",
+        "retry": "Retry"
+      },
+      "summary": {
+        "title": "What will happen",
+        "tasks": "The pilot creates {count, plural, one {# task} other {# tasks}}, one per part, and they run in parallel.",
+        "follows": "Each part follows {name}: {chain}.",
+        "groupFollows": "{group} ({count, plural, one {# part} other {# parts}}) follows {name}: {chain}.",
+        "othersFollow": "The other {count, plural, one {part follows} other {# parts follow}} {name}: {chain}.",
+        "wrapUp": "The pilot wraps up when every part has ended.",
+        "wrapUpPr": "The pilot wraps up when every part has ended, and lands the job through one pull request to {target}.",
+        "wrapUpMerge": "The pilot wraps up when every part has ended, and merges the job into {target}.",
+        "wrapUpKeep": "The pilot wraps up when every part has ended, and leaves the work on {branch}.",
+        "here": "The agent of this chat does the {count, plural, one {part} other {# parts}} one after the other, here. You follow and correct live.",
+        "newMission": "A new mission does the {count, plural, one {part} other {# parts}} one after the other, from a written brief, then reports back here.",
+        "noKanban": "No Kanban task, no automatic review."
+      },
       "groups": {
         "general": "General settings — apply to every group that sets nothing",
         "other": "Other workstreams",
@@ -123,9 +180,11 @@
         "override": "Override models",
         "statusSync": "General models",
         "statusCustom": "Own models",
-        "customEmpty": "own models — pick below, otherwise the general ones apply"
+        "customEmpty": "own models — pick below, otherwise the general ones apply",
+        "follows": "follows {name}",
+        "fallbackUnsure": "No fallback is chosen for the {role} here, but at run time it takes the general {other} fallback. Pick a fallback for the {role} in this group to be sure."
       },
-      "roles": { "orchestrator": "Orchestrator", "mission": "New mission", "code": "Coder", "review": "Reviewer", "merge": "Merger", "doc": "Docs" },
+      "roles": { "orchestrator": "Orchestrator", "mission": "New mission", "code": "Coder", "review": "Reviewer", "merge": "Merger", "doc": "Docs", "research": "Researcher", "chore": "Chores" },
       "modes": {
         "sequential": { "head": "Sequential" },
         "sequentialHere": { "sub": "in this mission", "title": "Sequential — in this mission", "detail": "The agent handles the workstreams here in this conversation. No Kanban task or worktree is created." },

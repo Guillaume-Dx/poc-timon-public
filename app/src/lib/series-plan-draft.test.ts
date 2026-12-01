@@ -123,3 +123,20 @@ test('a full or blocked storage costs the draft, never the form', () => {
   assert.doesNotThrow(() => clearSeriesPlanDraft(throwing, 'm1', form));
   assert.equal(loadSeriesPlanDraft(throwing, 'm1', form), null);
 });
+
+test('the draft keeps the series pipeline and each group\'s, and drops a group the card no longer has or a garbled id', async () => {
+  const { loadSeriesPlanDraft: load, saveSeriesPlanDraft: save } = await import('./series-plan-draft');
+  const map = new Map<string, string>();
+  const storage = { getItem: (k: string) => map.get(k) ?? null, setItem: (k: string, v: string) => { map.set(k, v); }, removeItem: (k: string) => { map.delete(k); } };
+  const form = { kind: 'series_plan' as const, chantier: 'Job', volets: [{ title: 'A', group: 'simple' }, { title: 'B', group: 'complex' }] };
+  save(storage, 'm1', form, {
+    mode: 'kanban-full', picks: {}, groupPicks: {}, groupCustom: {}, note: '',
+    pipeline: 'ui-flow', groupPipelines: { simple: 'code-self', complex: 'NOT AN ID', gone: 'full' },
+  });
+  const draft = load(storage, 'm1', form);
+  assert.equal(draft?.pipeline, 'ui-flow');
+  assert.deepEqual(draft?.groupPipelines, { simple: 'code-self' });
+  // A pipeline alone is a choice worth restoring.
+  save(storage, 'm2', form, { mode: 'kanban-full', picks: {}, groupPicks: {}, groupCustom: {}, note: '', groupPipelines: { complex: 'ui-flow' } });
+  assert.deepEqual(load(storage, 'm2', form)?.groupPipelines, { complex: 'ui-flow' });
+});

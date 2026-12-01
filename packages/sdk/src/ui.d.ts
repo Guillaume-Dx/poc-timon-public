@@ -1229,8 +1229,10 @@ declare module '@timon/ui' {
     extra_skills: string[];
     extra_mcp_servers: string[];
     extra_allowed_tools: string[];
-    /** Creation only (ignored on an edited task). */
-    pipeline?: 'full' | 'code-self' | 'code-group' | null;
+    /** Creation only (ignored on an edited task): a built-in (`full`,
+     *  `code-self`, `code-group`) or the id of a Kanban pipeline the account
+     *  sees, which the daemon checks again. */
+    pipeline?: string | null;
     todo_id: number | null;
   };
   /** A file attached to a task; `task_id` is the task that owns it (an iteration inherits its root's). Client API 14. */

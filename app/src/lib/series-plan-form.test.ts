@@ -33,6 +33,9 @@ const CATALOG = {
 /** What the daemon's branch check answers, and what it was asked. */
 let branchRoute: (branch: string, kind?: string) => Response = () => new Response(null, { status: 404 });
 const branchChecks: Array<{ url: string; branch: string; kind?: string }> = [];
+/** What the daemon's list of Kanban pipelines answers; an empty list by default, so
+ *  the card lists the built-ins it always knows. */
+let pipelinesRoute: () => Response | Promise<Response> = () => Response.json({ pipelines: [] });
 
 // Catalog bodies read so far. The store caches the catalog for the whole
 // process: only the first mount fetches it, later ones paint it at once.
@@ -71,6 +74,7 @@ async function mount(form: SeriesPlanFormPayload, opts: MountOptions = {}) {
   install('IS_REACT_ACT_ENVIRONMENT', true);
   install('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/ui/prefs/model-favorites') return Response.json({ favorites: [] });
+    if (url === '/api/ui/kanban/pipelines') return pipelinesRoute();
     if (url.endsWith('/integration/branch')) {
       const { branch, kind } = JSON.parse(String(init?.body ?? '{}')) as { branch: string; kind?: string };
       branchChecks.push({ url, branch, kind });
@@ -153,7 +157,7 @@ async function mount(form: SeriesPlanFormPayload, opts: MountOptions = {}) {
     });
   };
   const unmount = async () => { await React.act(async () => { root.unmount(); }); dom.window.close(); };
-  return { answers, click, key, type, options, optionLabel, rail, openMenu, closeMenu, choose, headers, panel, pickersIn, modeButton, launch, unmount, window: dom.window };
+  return { answers, until, click, key, type, options, optionLabel, rail, openMenu, closeMenu, choose, headers, panel, pickersIn, modeButton, launch, unmount, window: dom.window };
 }
 
 const grouped: SeriesPlanFormPayload = {
@@ -316,15 +320,19 @@ test('opening a group closes the other one; the open group drops its fill for a 
   } finally { await r.unmount(); }
 });
 
-test('the pipeline choice comes first, above the groups and the general settings', async () => {
+test('the card follows the mockup: where it runs, the pipeline, the parts, then the general models and the groups', async () => {
   const r = await mount(grouped);
   try {
     const tile = document.querySelector('button[aria-pressed][title]')!;
+    const pipelines = document.querySelector('[data-testid="plan-pipelines"]')!;
+    const parts = document.querySelector('[data-testid="plan-parts"]')!;
     const groups = document.querySelector('[data-testid="plan-groups"]')!;
     const general = Array.from(document.querySelectorAll('div')).find((d) => d.textContent?.startsWith('General settings'))!;
     const before = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & 4); // b follows a
-    assert.ok(before(tile, groups));
-    assert.ok(before(groups, general));
+    assert.ok(before(tile, pipelines));
+    assert.ok(before(pipelines, parts));
+    assert.ok(before(parts, general));
+    assert.ok(before(general, groups));
   } finally { await r.unmount(); }
 });
 
@@ -512,7 +520,7 @@ const segment = (group: 'plan-branch-kind' | 'plan-finish', value: string) =>
   branchSection()!.querySelector<HTMLButtonElement>(`[data-testid="${group}"] button[data-value="${value}"]`)!;
 const listed = () => Array.from(branchSection()!.querySelectorAll<HTMLButtonElement>('[data-testid="plan-branch-list"] [role="option"]'));
 const summary = () => `${branchSection()!.querySelector('[data-testid="plan-branch-summary"]')!.textContent} ${branchSection()!.querySelector('[data-testid="plan-finish-summary"]')!.textContent}`;
-const launchButton = () => Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Launch')!;
+const launchButton = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Launch')!;
 
 async function typeTopic(r: Awaited<ReturnType<typeof mount>>, value: string, input: HTMLInputElement = branchInput()) {
   const React = await import('react');
@@ -813,4 +821,435 @@ test('the session draft keeps the kind of branch, the pick and the destination',
     assert.deepEqual(r.answers[0]!.branch, { kind: 'existing', name: 'feat/kanban-pr-landing' });
     assert.equal(r.answers[0]!.finish, 'keep');
   } finally { await r.unmount(); }
+});
+
+/* ── Pipelines: the series pipeline, a group's own, and what the card says ── */
+
+const step = (s: Record<string, unknown>) => ({
+  instructions: '', output: {}, proof: [], on: {}, maxIterations: 3, terminal: false, scope: 'part', createdBy: 'daemon', ...s,
+});
+/** Built-ins as the daemon lists them, then a pipeline of the person's own:
+ *  code then review, the review on its own model. */
+const LISTED = [
+  { id: 'full', name: 'Code, review, merge, doc', version: 1, builtin: true, owner_user_id: null, created_at: null, updated_at: null, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } }),
+    step({ id: 'review', kind: 'review', role: 'review', on: { pass: 'merge', fail: 'code' } }),
+    step({ id: 'merge', kind: 'merge', role: 'merge', on: { pass: 'doc' }, terminal: true }),
+    step({ id: 'doc', kind: 'doc', role: 'doc' }),
+  ] },
+  { id: 'ui-flow', name: 'UI change', version: 2, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } }),
+    step({ id: 'review', kind: 'review', role: 'review', on: { fail: 'code' }, maxIterations: 2, terminal: true, backend: 'claude', model: 'opus' }),
+  ] },
+];
+
+async function withPipelines<T>(run: () => Promise<T>, listed: readonly unknown[] = LISTED): Promise<T> {
+  pipelinesRoute = () => Response.json({ pipelines: listed });
+  try { return await run(); } finally { pipelinesRoute = () => Response.json({ pipelines: [] }); }
+}
+
+const pipelineRow = (id: string) => document.querySelector<HTMLElement>(`[data-pipeline="${id}"]`);
+const pipelineButton = (id: string) => pipelineRow(id)!.querySelector<HTMLButtonElement>('button')!;
+const whatHappens = () => Array.from(document.querySelectorAll('[data-testid="plan-summary"] li')).map((li) => li.textContent);
+
+async function selectValue(r: Awaited<ReturnType<typeof mount>>, select: HTMLSelectElement, value: string) {
+  const React = await import('react');
+  await React.act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(r.window.HTMLSelectElement.prototype, 'value')!.set!;
+    setter.call(select, value);
+    select.dispatchEvent(new r.window.Event('change', { bubbles: true }));
+  });
+}
+
+test('the pipeline list shows the built-ins then the person\'s own; picking one sends it, and its roles replace the mode\'s', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }, { title: 'B' }] });
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      const ids = Array.from(document.querySelectorAll('[data-pipeline]')).map((el) => el.getAttribute('data-pipeline'));
+      assert.deepEqual(ids, ['full', 'code-self', 'code-group', 'ui-flow']);
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
+      assert.equal(pipelineRow('full')!.querySelector('[data-testid="pipeline-chain"]')!.textContent, 'Code → Review ≤3 → Merge → Doc');
+      assert.equal(pipelineRow('ui-flow')!.querySelector('[data-testid="pipeline-chain"]')!.textContent, 'Code → Review ≤2');
+      // Rows: Orchestrator, Coder, Reviewer, Merger, Docs for `full`.
+      assert.equal(r.pickersIn(document.querySelector('[data-testid="plan-models"]')!).length, 9);
+
+      await r.click(pipelineButton('ui-flow'));
+      assert.match(document.querySelector('[data-testid="plan-models"]')!.textContent!, /roles come from the steps of “UI change”/);
+      // Orchestrator (fallback only), Coder, Reviewer: no Merger, no Docs.
+      assert.equal(r.pickersIn(document.querySelector('[data-testid="plan-models"]')!).length, 5);
+      assert.ok(whatHappens().includes('Each part follows UI change: Code → Review ≤2.'));
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, pipeline: 'ui-flow', note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+test('a step that sets its model pre-fills its row, and the answer stays untouched until the person picks', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }], defaults: { review: { model: 'codex / gpt-5.5' } } });
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      const reviewMain = () => r.pickersIn(document.querySelector('[data-testid="plan-models"]')!).filter((p) => p.title === 'Primary model')[1]!;
+      assert.equal(reviewMain().textContent, 'GPT-5.5');
+      await r.click(pipelineButton('ui-flow'));
+      assert.equal(reviewMain().textContent, 'Opus');
+      await r.openMenu(reviewMain());
+      assert.equal(r.options()[0]!.textContent, 'claude / opus (from the pipeline)');
+      await r.closeMenu();
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.roles, {});
+    } finally { await r.unmount(); }
+  });
+});
+
+test('built-ins send the answer they always sent: a mode, no pipeline field', async () => {
+  const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }] });
+  try {
+    for (const [id, mode] of [['code-self', 'kanban-code-self'], ['code-group', 'kanban-code-group'], ['full', 'kanban-full']] as const) {
+      await r.click(pipelineButton(id));
+      await r.launch();
+      assert.deepEqual(r.answers.at(-1), { mode, roles: {}, note: undefined });
+    }
+    // Outside the Kanban, no pipeline list at all.
+    await r.click(Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-where]')).find((b) => b.dataset.where === 'new')!);
+    assert.ok(!document.querySelector('[data-testid="plan-pipelines"]'));
+    assert.ok(whatHappens().some((line) => line?.startsWith('A new mission does the part')));
+  } finally { await r.unmount(); }
+});
+
+test('a group may follow another pipeline: its rows follow it, it reads as its own settings, and only that group carries it', async () => {
+  await withPipelines(async () => {
+    const r = await mount(grouped);
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+      const select = r.panel(header)!.querySelector<HTMLSelectElement>('select')!;
+      assert.deepEqual(Array.from(select.options).map((o) => o.value), ['', 'code-self', 'ui-flow']);
+      await selectValue(r, select, 'ui-flow');
+      assert.equal(header.closest('section')!.getAttribute('data-group-state'), 'custom');
+      assert.match(header.textContent!, /follows UI change/);
+      await r.click(r.modeButton(header, 'override'));
+      assert.equal(r.pickersIn(r.panel(header)!).length, 4); // code, review
+      assert.deepEqual(whatHappens().slice(1, 3), [
+        'complex (1 part) follows UI change: Code → Review ≤2.',
+        'The other 3 parts follow Code, review, merge, doc: Code → Review ≤3 → Merge → Doc.',
+      ]);
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'ui-flow' } });
+      assert.equal('pipeline' in r.answers[0]!, false);
+
+      // Back to the general settings: the group drops its pipeline.
+      await r.click(r.modeButton(header, 'sync'));
+      await r.launch();
+      assert.equal('groups' in r.answers[1]!, false);
+
+      // Under code-group, a group cannot follow another pipeline.
+      await r.click(pipelineButton('code-group'));
+      assert.ok(!r.panel(r.headers()[1]!)!.querySelector('select'));
+    } finally { await r.unmount(); }
+  });
+});
+
+test('a draft naming a pipeline deleted since falls back to full, and says so', async () => {
+  await withPipelines(async () => {
+    const storage = tabStorage();
+    const form = { kind: 'series_plan' as const, chantier: 'Job', volets: [{ title: 'A' }] };
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m9', form), JSON.stringify({
+      mode: 'kanban-full', picks: {}, groupPicks: {}, groupCustom: {}, note: '', pipeline: 'gone-flow',
+    }));
+    const r = await mount(form, { missionId: 'm9', storage });
+    try {
+      await r.until(() => document.querySelector('[data-testid="plan-pipeline-missing"]') !== null, 'the missing pipeline to be said');
+      assert.match(document.querySelector('[data-testid="plan-pipeline-missing"]')!.textContent!, /“gone-flow” is no longer available: the parts follow “full” instead/);
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+test('"View cycle" opens the editor on the pipeline, in the project of the job', async () => {
+  const r = await mount({
+    kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }],
+    landing: { project: 'acme', mode: 'local', prefix: 'feat/', branch: 'feat/job', base_ref: 'main' },
+  });
+  try {
+    const link = pipelineRow('code-group')!.querySelector<HTMLAnchorElement>('[data-testid="pipeline-view"]')!;
+    assert.equal(link.getAttribute('href'), '/kanban/pipelines?pipeline=code-group&project=acme');
+    assert.equal(link.getAttribute('target'), '_blank');
+    assert.ok(whatHappens().includes('The pilot wraps up when every part has ended, and merges the job into main.'));
+  } finally { await r.unmount(); }
+});
+
+/* ── The plan's own proposal, and what a pipeline says of a cell ── */
+
+test('the card opens on the pipelines the plan proposed, its groups included; a draft wins over them', async () => {
+  await withPipelines(async () => {
+    const form: SeriesPlanFormPayload = { ...grouped, pipeline: 'ui-flow', group_pipelines: { simple: 'code-self' } };
+    const r = await mount(form);
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
+      assert.match(r.headers()[0]!.textContent!, /follows Code and self-merge/);
+      await r.launch();
+      assert.equal(r.answers[0]!.pipeline, 'ui-flow');
+      assert.equal(r.answers[0]!.mode, 'kanban-full');
+      assert.deepEqual(r.answers[0]!.groups, { simple: { pipeline: 'code-self' } });
+    } finally { await r.unmount(); }
+
+    // The person's own choice, kept for the session, is what reopens.
+    const storage = tabStorage();
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m10', form), JSON.stringify({
+      mode: 'kanban-code-group', picks: {}, groupPicks: {}, groupCustom: {}, note: '',
+    }));
+    const again = await mount(form, { missionId: 'm10', storage });
+    try {
+      assert.equal(pipelineButton('code-group').getAttribute('aria-pressed'), 'true');
+    } finally { await again.unmount(); }
+  });
+});
+
+test('a proposed pipeline the list does not have falls back to full, and says so', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }], pipeline: 'gone-flow' });
+    try {
+      await r.until(() => document.querySelector('[data-testid="plan-pipeline-missing"]') !== null, 'the missing pipeline to be said');
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+/** The list fails its first read, then answers `listed`. */
+async function withFailingList<T>(run: () => Promise<T>, listed: readonly unknown[]): Promise<T> {
+  let reads = 0;
+  pipelinesRoute = () => {
+    reads += 1;
+    return reads === 1 ? Response.json({ error: 'internal' }, { status: 500 }) : Response.json({ pipelines: listed });
+  };
+  try { return await run(); } finally { pipelinesRoute = () => Response.json({ pipelines: [] }); }
+}
+
+const failedNotice = () => document.querySelector<HTMLElement>('[data-testid="plan-pipelines-failed"]');
+
+test('a list that could not be read keeps the proposed pipeline, says so, holds the launch, and a retry settles it', async () => {
+  await withFailingList(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }], pipeline: 'ui-flow' });
+    try {
+      await r.until(() => failedNotice() !== null, 'the failed list to be said');
+      assert.match(failedNotice()!.textContent!, /The list of pipelines could not be read\. “ui-flow” stays selected: Launch waits/);
+      // Not an empty catalogue: no "no longer available", no fall back to full.
+      assert.equal(document.querySelector('[data-testid="plan-pipeline-missing"]'), null);
+      assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'false');
+      assert.equal(launchButton().disabled, true);
+
+      await r.click(document.querySelector<HTMLButtonElement>('[data-testid="plan-pipelines-retry"]')!);
+      await r.until(() => failedNotice() === null && pipelineRow('ui-flow')!.textContent!.includes('Review ≤2'), 'the list to be read again');
+      assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
+      assert.equal(launchButton().disabled, false);
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, pipeline: 'ui-flow', note: undefined });
+    } finally { await r.unmount(); }
+  }, LISTED);
+});
+
+test('a drafted series and group pipeline outlive a failed list: picking another or a retry releases the launch', async () => {
+  await withFailingList(async () => {
+    const storage = tabStorage();
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m11', grouped), JSON.stringify({
+      mode: 'kanban-full', picks: {}, groupPicks: {}, groupCustom: {}, note: '', pipeline: 'ui-flow', groupPipelines: { complex: 'on-merge' },
+    }));
+    const r = await mount(grouped, { missionId: 'm11', storage });
+    try {
+      await r.until(() => failedNotice() !== null, 'the failed list to be said');
+      assert.match(failedNotice()!.textContent!, /“ui-flow”, “on-merge” stays selected/);
+      assert.equal(document.querySelector('[data-testid="plan-pipeline-missing"]'), null);
+      assert.equal(launchButton().disabled, true);
+      // The group's select still names its pipeline.
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+      assert.equal(r.panel(header)!.querySelector<HTMLSelectElement>('select')!.value, 'on-merge');
+
+      // Another series pipeline: the group still waits.
+      await r.click(pipelineButton('full'));
+      assert.equal(launchButton().disabled, true);
+      // The group back on the series pipeline: nothing waits any more.
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, '');
+      assert.equal(launchButton().disabled, false);
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'code-self');
+
+      await r.click(document.querySelector<HTMLButtonElement>('[data-testid="plan-pipelines-retry"]')!);
+      await r.until(() => failedNotice() === null && pipelineRow('on-merge') !== null, 'the list to be read again');
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'on-merge');
+      await r.launch();
+      assert.equal(r.answers[0]!.mode, 'kanban-full');
+      assert.equal('pipeline' in r.answers[0]!, false);
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'on-merge' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
+});
+
+test('a group pipeline deleted since the draft falls back to full, said, even with the series on code-self', async () => {
+  await withPipelines(async () => {
+    const storage = tabStorage();
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m12', grouped), JSON.stringify({
+      mode: 'kanban-code-self', picks: {}, groupPicks: {}, groupCustom: {}, note: '', groupPipelines: { complex: 'gone-flow' },
+    }));
+    const r = await mount(grouped, { missionId: 'm12', storage });
+    try {
+      await r.until(() => document.querySelector('[data-testid="plan-pipeline-missing"]') !== null, 'the missing group pipeline to be said');
+      assert.match(
+        document.querySelector('[data-testid="plan-pipeline-missing"]')!.textContent!,
+        /The pipeline “gone-flow” of the group complex is no longer available: the group follows “full” instead\./,
+      );
+      assert.equal(pipelineButton('code-self').getAttribute('aria-pressed'), 'true');
+      assert.match(r.headers()[1]!.textContent!, /follows Code, review, merge, doc/);
+      await r.launch();
+      assert.equal(r.answers[0]!.mode, 'kanban-code-self');
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'full' } });
+    } finally { await r.unmount(); }
+  });
+});
+
+/** A pipeline whose code step turns its fallback off, and whose review step
+ *  names a fallback backend without a model. */
+const QUIET = {
+  id: 'quiet', name: 'Quiet', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' }, fallbackBackend: 'none' }),
+    step({ id: 'review', kind: 'review', role: 'review', on: { fail: 'code' }, terminal: true, fallbackBackend: 'codex' }),
+  ],
+};
+
+test('a fallback the pipeline turns off, or names by its backend alone, reads as such in the general and the group rows', async () => {
+  await withPipelines(async () => {
+    const r = await mount({
+      ...grouped,
+      defaults: { code: { model: 'claude / sonnet', fallback: 'codex / gpt-5.5' }, review: { model: 'claude / opus', fallback: 'claude / sonnet' } },
+    });
+    try {
+      await r.until(() => pipelineRow('quiet') !== null, 'the account\'s pipelines to be listed');
+      await r.click(pipelineButton('quiet'));
+      const general = document.querySelector('[data-testid="plan-models"]')!;
+      const fallbacks = r.pickersIn(general).filter((p) => p.title === 'Fallback if the primary model runs out of quota');
+      // Orchestrator, coder, reviewer: the project's defaults are not what applies.
+      assert.equal(fallbacks[1]!.textContent, 'no fallback (set by the pipeline)');
+      assert.equal(fallbacks[2]!.textContent, 'Codex, its default model (from the pipeline)');
+      assert.doesNotMatch(fallbacks[1]!.textContent!, /GPT-5\.5/);
+
+      // A group that follows the general settings reads the same values.
+      const header = r.headers()[0]!;
+      await r.click(header);
+      const text = r.panel(header)!.textContent!;
+      assert.match(text, /no fallback \(set by the pipeline\)/);
+      assert.match(text, /Codex, its default model \(from the pipeline\)/);
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.roles, {});
+    } finally { await r.unmount(); }
+  }, [...LISTED, QUIET]);
+});
+
+/** Its review step runs on the `merge` project role, as does its merge step,
+ *  each on its own model. */
+const ON_MERGE = {
+  id: 'on-merge', name: 'On merge', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } }),
+    step({ id: 'review', kind: 'review', role: 'merge', on: { pass: 'merge', fail: 'code' }, backend: 'claude', model: 'opus' }),
+    step({ id: 'merge', kind: 'merge', role: 'merge', terminal: true, backend: 'claude', model: 'sonnet' }),
+  ],
+};
+
+test('the rows follow the project role each step runs on; steps sharing it are each said', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }] });
+    try {
+      await r.until(() => pipelineRow('on-merge') !== null, 'the account\'s pipelines to be listed');
+      await r.click(pipelineButton('on-merge'));
+      const general = document.querySelector('[data-testid="plan-models"]')!;
+      assert.match(general.textContent!, /Merger/);
+      assert.doesNotMatch(general.textContent!, /Reviewer/);
+      const mains = r.pickersIn(general).filter((p) => p.title === 'Primary model');
+      assert.equal(mains.length, 2); // coder, merger
+      assert.equal(mains[1]!.textContent, 'per step (from the pipeline): Review: Opus, Merge: Sonnet');
+      await r.choose(mains[1]!, 'Opus');
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.roles, { merge: { backend: 'claude', model: 'opus' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
+});
+
+test('a group inherits only the general picks the answer carries: none of a role the series pipeline hides', async () => {
+  await withPipelines(async () => {
+    const r = await mount(grouped);
+    try {
+      await r.until(() => pipelineRow('on-merge') !== null, 'the account\'s pipelines to be listed');
+      // Under full, a general Reviewer model.
+      const generalMains = () => r.pickersIn(document.querySelector('[data-testid="plan-models"]')!)
+        .filter((p) => p.title === 'Primary model' && !p.closest('[data-testid="plan-groups"]'));
+      await r.choose(generalMains()[1]!, 'GPT-5.5');
+      // A series pipeline with no review role, and a group back on full.
+      await r.click(pipelineButton('on-merge'));
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'full');
+      await r.click(r.modeButton(header, 'override'));
+      const reviewMain = r.pickersIn(r.panel(header)!).filter((p) => p.title === 'Primary model')[1]!;
+      assert.notEqual(reviewMain.textContent, 'GPT-5.5');
+      await r.openMenu(reviewMain);
+      assert.doesNotMatch(r.options()[0]!.textContent!, /general setting/);
+      await r.closeMenu();
+      await r.launch();
+      // What the card showed is what is sent: no review model anywhere.
+      assert.deepEqual(r.answers[0]!.roles, {});
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'full' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
+});
+
+test('a group on another pipeline shows the fallback the plan gives it, or says when none can run as shown', async () => {
+  await withPipelines(async () => {
+    const r = await mount(grouped);
+    try {
+      await r.until(() => pipelineRow('on-merge') !== null, 'the account\'s pipelines to be listed');
+      const FB = 'Fallback if the primary model runs out of quota';
+      const generalFallbacks = () => r.pickersIn(document.querySelector('[data-testid="plan-models"]')!)
+        .filter((p) => p.title === FB && !p.closest('[data-testid="plan-groups"]'));
+      const unsure = (header: HTMLButtonElement) =>
+        Array.from(r.panel(header)!.querySelectorAll('[data-testid="group-fallback-unsure"]')).map((el) => el.textContent);
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+
+      // Series full with a Merger fallback; the group's on-merge runs its review
+      // on the Merger: its Merger row inherits that fallback, which the plan
+      // writes on the group's review kind (daemon test: same scenario). Rows of
+      // `full`: orchestrator, coder, reviewer, merger, docs.
+      await r.choose(generalFallbacks()[3]!, 'Opus');
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'on-merge');
+      await r.click(r.modeButton(header, 'override'));
+      const mergerFb = r.pickersIn(r.panel(header)!).filter((p) => p.title === FB)[1]!;
+      assert.equal(mergerFb.textContent, 'Opus');
+      assert.deepEqual(unsure(header), []);
+
+      // The other way round: series on-merge with a Merger fallback, the group
+      // back on full shows no Reviewer fallback, which cannot run as shown.
+      await r.click(pipelineButton('on-merge'));
+      await selectValue(r, r.panel(header)!.querySelector<HTMLSelectElement>('select')!, 'full');
+      assert.deepEqual(unsure(header), [
+        'No fallback is chosen for the Reviewer here, but at run time it takes the general Merger fallback. Pick a fallback for the Reviewer in this group to be sure.',
+      ]);
+      // A Reviewer fallback of the group's own settles it.
+      const reviewFb = r.pickersIn(r.panel(header)!).filter((p) => p.title === FB)[1]!;
+      await r.choose(reviewFb, 'GPT-5.5');
+      assert.deepEqual(unsure(header), []);
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'full', review: { fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' } } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
 });

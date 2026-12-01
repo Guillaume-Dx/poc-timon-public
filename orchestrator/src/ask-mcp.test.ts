@@ -39,6 +39,12 @@ type RpcReply = {
   result?: { tools?: ListedTool[]; isError?: boolean; content?: { text: string }[] };
 };
 
+/** What the planner hands back when the plan picked a pipeline (`permissions.ts`). */
+const PIPELINES_SUMMARY = {
+  series: { id: 'ui-flow', roles: [{ role: 'code', steps: [{ kind: 'code' }] }, { role: 'merge', steps: [{ kind: 'review', model: 'opus' }] }] },
+  groups: { simple: { id: 'code-self', roles: [{ role: 'code', steps: [{ kind: 'code' }] }] } },
+};
+
 /** Witness daemon: records every card request, answers as the route does once
  *  the human submitted the form. */
 function startWitness(): Promise<{ url: string; seen: Posted[]; close: () => Promise<void> }> {
@@ -49,8 +55,15 @@ function startWitness(): Promise<{ url: string; seen: Posted[]; close: () => Pro
     req.on('end', () => {
       const body = JSON.parse(raw || '{}') as Posted;
       seen.push(body);
-      const updatedInput = body.input.form
-        ? { plan: { mode: 'kanban-full', roles: {} }, commands: ['timon task create …'] }
+      const form = body.input.form as { pipeline?: string } | undefined;
+      // A form that proposes a pipeline is answered as the planner answers a
+      // plan that picked one: with the roles and step models of each.
+      const updatedInput = form
+        ? {
+          plan: { mode: 'kanban-full', roles: {}, ...(form.pipeline ? { pipeline: form.pipeline } : {}) },
+          commands: ['timon task create …'],
+          ...(form.pipeline ? { pipelines: PIPELINES_SUMMARY } : {}),
+        }
         : { answers: { 'Which?': 'a' } };
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ behavior: 'allow', updatedInput }));
@@ -230,6 +243,37 @@ test('a volet declares its optional `group`, and the planner says when to propos
   assert.match(plan.description, /differ in difficulty/);
   assert.match(plan.description, /`group`/);
   assert.match(plan.description, /groups\?:/);
+});
+
+test('the planner forwards the proposed pipelines, and hands back the roles and step models of the ones picked', async () => {
+  const witness = await startWitness();
+  try {
+    const args = { ...CHANTIER, pipeline: 'ui-flow', group_pipelines: { simple: 'code-self' } };
+    const reply = await rpc('tools/call', { name: ASK_TOOL_KANBAN_PLAN, arguments: args }, { TIMON_ORCH_URL: witness.url });
+    assert.deepEqual(witness.seen[0]!.input, {
+      form: { kind: 'series_plan', ...CHANTIER, pipeline: 'ui-flow', group_pipelines: { simple: 'code-self' } },
+    });
+    assert.notEqual(reply.result?.isError, true);
+    const payload = JSON.parse(reply.result!.content![0]!.text) as Record<string, unknown>;
+    assert.deepEqual(payload.pipelines, PIPELINES_SUMMARY, 'the agent reads the roles and models, not only ids in commands');
+    assert.deepEqual(payload.plan, { mode: 'kanban-full', roles: {}, pipeline: 'ui-flow' });
+
+    // A plan without a pipeline reads as it always did: no `pipelines` key.
+    const plain = await rpc('tools/call', { name: ASK_TOOL_KANBAN_PLAN, arguments: CHANTIER }, { TIMON_ORCH_URL: witness.url });
+    assert.equal('pipelines' in (JSON.parse(plain.result!.content![0]!.text) as object), false);
+  } finally {
+    await witness.close();
+  }
+  const tools = await listTools() as Array<ListedTool & { inputSchema: { properties: Record<string, { type: string; pattern?: string; description?: string }>; required: string[] } }>;
+  const plan = tools.find((t) => t.name === ASK_TOOL_KANBAN_PLAN)!;
+  assert.equal(plan.inputSchema.properties.pipeline?.type, 'string');
+  // Its ids come from the Kanban pipelines tool, not the legacy workflow `pipeline_list`.
+  const pipelineHelp = plan.inputSchema.properties.pipeline!.description!;
+  assert.match(pipelineHelp, /\(`kanban_pipeline_list`\)/);
+  assert.doesNotMatch(pipelineHelp, /`pipeline_list`/);
+  assert.equal(plan.inputSchema.properties.group_pipelines?.type, 'object');
+  assert.deepEqual(plan.inputSchema.required, ['chantier', 'volets'], 'both stay optional');
+  assert.match(plan.description, /pipelines\?:/);
 });
 
 test('a name that was never a tool is refused', async () => {

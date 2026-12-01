@@ -24,6 +24,9 @@ const CATALOG = {
 };
 
 let served = 0;
+/** What the daemon's list of Kanban pipelines answers: an empty list (the
+ *  built-ins only) unless a test says otherwise. */
+let pipelinesRoute: () => Response | Promise<Response> = () => Response.json({ pipelines: [] });
 
 type StoredPreset = Omit<PlanPreset, 'updatedAt'> & { updatedAt?: number };
 
@@ -56,6 +59,7 @@ async function mount(form: SeriesPlanFormPayload, initial: StoredPreset[] = []) 
       }
       return Response.json({ presets: stored });
     }
+    if (url === '/api/ui/kanban/pipelines') return pipelinesRoute();
     if (url !== '/api/ui/backends/catalog') return new Response(null, { status: 404 });
     const response = Response.json(CATALOG);
     const read = response.json.bind(response);
@@ -323,4 +327,113 @@ test('a column showing the resolved defaults can be saved as it is shown', async
     await r.settled();
     assert.deepEqual(r.puts[0]!.presets[0]!.roles, { code: { backend: 'codex', model: 'gpt-5.5' } });
   } finally { await r.unmount(); }
+});
+
+/* ── Pipelines: a preset keeps the one it was saved for ── */
+
+test('a preset stores the pipeline it was saved for, and applying it selects that pipeline again', async () => {
+  const self: StoredPreset = { id: 'p-self', name: 'Self', roles: { code: { backend: 'claude', model: 'sonnet' } }, pipeline: 'code-self' };
+  const r = await mount(plain, [night, self]);
+  try {
+    await r.choose(r.pickers(document.body, 'Primary model')[0]!, 'Opus'); // coder, on `full`
+    await r.saveAs('main', 'Day');
+    await r.settled();
+    const sent = r.puts[0]!.presets;
+    assert.equal(sent.find((p) => p.name === 'Day')!.pipeline, 'full');
+    assert.equal(sent.find((p) => p.name === 'Self')!.pipeline, 'code-self');
+    assert.equal('pipeline' in sent.find((p) => p.name === 'Night')!, false, 'an older preset goes back as it came');
+
+    await r.applyTo(r.generalBar(), 'Self', 'main');
+    assert.equal(document.querySelector('[data-pipeline="code-self"] button')!.getAttribute('aria-pressed'), 'true');
+    assert.ok(!document.querySelector('[data-testid="preset-pipeline-missing"]'));
+    assert.deepEqual(await r.launch(), { mode: 'kanban-code-self', roles: { code: { backend: 'claude', model: 'sonnet' } }, note: undefined });
+  } finally { await r.unmount(); }
+});
+
+test('a preset whose pipeline was deleted falls back to full, says so, and still sets its models', async () => {
+  const gone: StoredPreset = {
+    id: 'p-gone', name: 'Gone', pipeline: 'gone-flow',
+    roles: { code: { backend: 'claude', model: 'opus' }, review: { backend: 'claude', model: 'sonnet' } },
+  };
+  const r = await mount(plain, [gone]);
+  try {
+    await r.mode('merge as you go'); // code-self: no reviewer row
+    await r.applyTo(r.generalBar(), 'Gone', 'main');
+    const said = document.querySelector<HTMLElement>('[data-testid="preset-pipeline-missing"]')!;
+    assert.match(said.textContent!, /Its pipeline “gone-flow” no longer exists: .+ is used instead\./);
+    assert.equal(document.querySelector('[data-pipeline="full"] button')!.getAttribute('aria-pressed'), 'true');
+    // The pairs go to the roles of `full`: the reviewer is set too.
+    assert.deepEqual(await r.launch(), {
+      mode: 'kanban-full',
+      roles: { code: { backend: 'claude', model: 'opus' }, review: { backend: 'claude', model: 'sonnet' } },
+      note: undefined,
+    });
+  } finally { await r.unmount(); }
+});
+
+test('in a group, a preset selects its pipeline for the group, and a deleted one falls back to full', async () => {
+  const self: StoredPreset = { id: 'p-self', name: 'Self', roles: { code: { backend: 'claude', model: 'sonnet' } }, pipeline: 'code-self' };
+  const gone: StoredPreset = { id: 'p-gone', name: 'Gone', roles: { code: { backend: 'claude', model: 'opus' } }, pipeline: 'gone-flow' };
+  const r = await mount(grouped, [self, gone]);
+  try {
+    const header = r.headers()[0]!;
+    await r.click(header);
+    const bar = () => r.panel(header).querySelector<HTMLElement>('[data-testid="preset-bar"]')!;
+    await r.applyTo(bar(), 'Self', 'main');
+    assert.deepEqual((await r.launch()).groups, { simple: { pipeline: 'code-self', code: { backend: 'claude', model: 'sonnet' } } });
+
+    await r.applyTo(bar(), 'Gone', 'main');
+    assert.match(bar().querySelector('[data-testid="preset-pipeline-missing"]')!.textContent!, /“gone-flow” no longer exists/);
+    // Full is the series pipeline here: the group follows the series.
+    assert.deepEqual((await r.launch()).groups, { simple: { code: { backend: 'claude', model: 'opus' } } });
+
+    // With the series on another pipeline, the group still falls back to
+    // full, never to the series pipeline, and says so.
+    await r.click(document.querySelector<HTMLButtonElement>('[data-pipeline="code-self"] button')!);
+    await r.applyTo(bar(), 'Gone', 'main');
+    assert.match(bar().querySelector('[data-testid="preset-pipeline-missing"]')!.textContent!, /“gone-flow” no longer exists: Code, review, merge, doc is used instead/);
+    const answer = await r.launch();
+    assert.equal(answer.mode, 'kanban-code-self');
+    assert.deepEqual(answer.groups, { simple: { pipeline: 'full', code: { backend: 'claude', model: 'opus' } } });
+  } finally { await r.unmount(); }
+});
+
+test('a preset applied before the pipelines are read keeps its pairs for roles full does not show', async () => {
+  // `probe` runs its code step on the research role, absent from `full`.
+  const step = (s: Record<string, unknown>) => ({
+    instructions: '', output: {}, proof: [], on: {}, maxIterations: 3, terminal: false, scope: 'part', createdBy: 'daemon', ...s,
+  });
+  const probe = {
+    id: 'probe', name: 'Probe', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+      step({ id: 'code', kind: 'code', role: 'research', on: { pass: 'review' } }),
+      step({ id: 'review', kind: 'review', role: 'review', on: { fail: 'code' }, terminal: true }),
+    ],
+  };
+  let release: () => void = () => {};
+  const gate = new Promise<void>((resolve) => { release = resolve; });
+  pipelinesRoute = async () => { await gate; return Response.json({ pipelines: [probe] }); };
+  const preset: StoredPreset = {
+    id: 'p-probe', name: 'Probe', pipeline: 'probe',
+    roles: { research: { backend: 'claude', model: 'opus' }, review: { backend: 'codex', model: 'gpt-5.5' } },
+  };
+  const r = await mount(plain, [preset]);
+  try {
+    await r.applyTo(r.generalBar(), 'Probe', 'main');
+    assert.equal(document.querySelector('[data-pipeline="probe"] button')!.getAttribute('aria-pressed'), 'true');
+    const launchButton = () => Array.from(document.querySelectorAll<HTMLButtonElement>('button')).find((b) => b.textContent === 'Launch')!;
+    assert.equal(launchButton().disabled, true, 'the launch waits for the list');
+
+    release();
+    await r.until(() => document.querySelector('[data-pipeline="probe"]')!.textContent!.includes('Review'), 'the list to be read');
+    assert.equal(launchButton().disabled, false);
+    assert.deepEqual(await r.launch(), {
+      mode: 'kanban-full',
+      roles: { research: { backend: 'claude', model: 'opus' }, review: { backend: 'codex', model: 'gpt-5.5' } },
+      pipeline: 'probe',
+      note: undefined,
+    });
+  } finally {
+    await r.unmount();
+    pipelinesRoute = () => Response.json({ pipelines: [] });
+  }
 });

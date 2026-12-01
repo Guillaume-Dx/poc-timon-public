@@ -31,6 +31,12 @@ export type SeriesPlanDraft = {
   finish?: SeriesPlanFinish;
   /** "Resolves its issues entirely" was ticked; absent when not. */
   resolvesIssues?: true;
+  /** A Kanban pipeline of the person's own picked for the series (a built-in
+   *  is said by `mode`); absent when none. Checked against the list when the
+   *  card opens: a pipeline deleted since falls back to `full`, visibly. */
+  pipeline?: string;
+  /** The pipeline a group follows instead of the series one; absent when none. */
+  groupPipelines?: Record<string, string>;
 };
 type DraftStorage = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 
@@ -46,8 +52,15 @@ const MODES: Record<SeriesPlanMode, true> = {
   'kanban-code-self': true,
   'kanban-code-group': true,
 };
-const ROLES: Record<SeriesPlanRole, true> = { orchestrator: true, mission: true, code: true, review: true, merge: true, doc: true };
-const GROUP_ROLES: Record<SeriesPlanGroupRole, true> = { code: true, review: true, merge: true, doc: true };
+const ROLES: Record<SeriesPlanRole, true> = {
+  orchestrator: true, mission: true, code: true, review: true, merge: true, doc: true, research: true, chore: true,
+};
+const GROUP_ROLES: Record<SeriesPlanGroupRole, true> = { code: true, review: true, merge: true, doc: true, research: true, chore: true };
+/** A Kanban pipeline id as the daemon writes one. */
+const PIPELINE_ID = /^[a-z][a-z0-9_-]{0,39}$/;
+function isPipelineId(value: unknown): value is string {
+  return typeof value === 'string' && PIPELINE_ID.test(value);
+}
 
 /** Same mission, same job, same workstreams in the same order: the same draft. */
 export function seriesPlanDraftKey(missionId: string, form: SeriesPlanFormPayload): string {
@@ -70,7 +83,9 @@ function hasContent(draft: SeriesPlanDraft): boolean {
     || draft.branchKind !== undefined
     || draft.existing !== undefined
     || draft.finish !== undefined
-    || draft.resolvesIssues === true;
+    || draft.resolvesIssues === true
+    || draft.pipeline !== undefined
+    || Object.keys(draft.groupPipelines ?? {}).length > 0;
 }
 
 /** Keeps the cells that still name a role of `roles` and hold a well-formed pair. */
@@ -121,6 +136,7 @@ export function loadSeriesPlanDraft(
     ...(typeof stored.existing === 'string' && stored.existing !== '' ? { existing: stored.existing } : {}),
     ...(stored.finish === 'merge' || stored.finish === 'keep' ? { finish: stored.finish } : {}),
     ...(stored.resolvesIssues === true ? { resolvesIssues: true as const } : {}),
+    ...(isPipelineId(stored.pipeline) ? { pipeline: stored.pipeline } : {}),
   };
   if (stored.groupPicks && typeof stored.groupPicks === 'object') {
     for (const [name, picks] of Object.entries(stored.groupPicks as Record<string, unknown>)) {
@@ -133,6 +149,13 @@ export function loadSeriesPlanDraft(
     for (const [name, custom] of Object.entries(stored.groupCustom as Record<string, unknown>)) {
       if (groups.has(name) && custom === true) draft.groupCustom[name] = true;
     }
+  }
+  if (stored.groupPipelines && typeof stored.groupPipelines === 'object') {
+    const kept: Record<string, string> = {};
+    for (const [name, id] of Object.entries(stored.groupPipelines as Record<string, unknown>)) {
+      if (groups.has(name) && isPipelineId(id)) kept[name] = id;
+    }
+    if (Object.keys(kept).length > 0) draft.groupPipelines = kept;
   }
   return hasContent(draft) ? draft : null;
 }

@@ -379,7 +379,7 @@ For an open question — the name of a new agent, a phrase — the agent sends n
 
 ### `kanban_plan`
 
-The agent sends only a title and the parts it proposes. You choose how the work runs:
+The agent sends only a title and the parts it proposes. You choose where the work runs (in this mission, in a new mission, or on the Kanban) and, on the Kanban, which pipeline each part follows. Your answer reaches the agent as one of these modes:
 
 | Mode | What happens |
 | --- | --- |
@@ -388,6 +388,7 @@ The agent sends only a title and the parts it proposes. You choose how the work 
 | Kanban, full pipeline | One coding task per part, each followed by review and merge. |
 | Kanban, `code-self` | One coding task per part; each coder integrates its own branch. |
 | Kanban, `code-group` | One coding task per part, then a single merge task for the group. |
+| Kanban, your own pipeline | One coding task per part, each followed by the steps of a [pipeline you wrote](kanban.md#custom-pipelines). |
 
 The model and fallback menus are built from the backends available on your installation, so the agent never proposes a model you do not have. The planner covers the sequential modes too: ask for it whenever you want to decide how a job runs, not only when you want tasks.
 
@@ -402,7 +403,9 @@ When the parts differ in difficulty, the agent can sort them into named groups (
 - **Parts without a group** are listed under **Other workstreams** and take the general settings.
 - **Quota fallback** works the same way: a group's fallback is tried before the series' one; a group that sets none follows the general fallback.
 
-The commands the agent gets back carry it all: `timon series role set --group <name>` and `timon series fallback set --group <name>` for the group's choices, `timon task create --plan-group <name>` on the group's tasks. See [Which agent and model run a task](kanban.md#which-agent-and-model-run-a-task) for the order in which these choices are read.
+On the Kanban, a group may also follow another pipeline than the rest of the job (any but `code-group`, and not when the whole job runs `code-group`): its rows then show the roles of that pipeline.
+
+The commands the agent gets back carry it all: `timon series role set --group <name>` and `timon series fallback set --group <name>` for the group's choices, `timon task create --plan-group <name>` on the group's tasks, and `--pipeline <id>` on every coding task, the group's pipeline when it has one. When you picked a pipeline, the agent also gets, per pipeline, the project roles its steps run on and the models each step sets. The agent may propose a pipeline you asked for (`pipeline`, and `group_pipelines` per group): the card opens on it, a pipeline your account cannot use is ignored, and the choice stays yours, on the card. See [Which agent and model run a task](kanban.md#which-agent-and-model-run-a-task) for the order in which these choices are read.
 
 ### Getting the right form
 

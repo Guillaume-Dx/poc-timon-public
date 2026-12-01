@@ -62,8 +62,11 @@ type _SeriesPlanModesMatchContract = Assert<Equals<SeriesPlanMode, ContractMode>
  * `orchestrator` scope — it drives its own job. The main model of the
  * roles that ARE task types is set for the series (`timon series role
  * set`), never in `roles.json`.
+ *
+ * `research` and `chore` are never a row of a built-in: they only show when a
+ * step of a pipeline of the person's own runs on that project role.
  */
-export const SERIES_PLAN_ROLES = ['orchestrator', 'mission', 'code', 'review', 'merge', 'doc'] as const;
+export const SERIES_PLAN_ROLES = ['orchestrator', 'mission', 'code', 'review', 'merge', 'doc', 'research', 'chore'] as const;
 export type SeriesPlanRole = (typeof SERIES_PLAN_ROLES)[number];
 type _SeriesPlanRolesMatchContract = Assert<Equals<SeriesPlanRole, ContractRole>>;
 
@@ -89,12 +92,193 @@ export const PIPELINE_BY_MODE: Readonly<Record<SeriesPlanMode, string | null>> =
   'kanban-code-group': 'code-group',
 });
 
-/** Roles a GROUP of slices can set: those that are task types.
- *  `orchestrator` and `mission` drive the whole series — a model per group makes
- *  no sense for them, they stay global. */
-export const SERIES_PLAN_GROUP_ROLES = ['code', 'review', 'merge', 'doc'] as const;
+/** Roles a GROUP of slices can set: those that are task types, the project
+ *  roles a step may run on (`stepRoleOf`). `orchestrator` and `mission` drive
+ *  the whole series — a model per group makes no sense for them, they stay
+ *  global. */
+export const SERIES_PLAN_GROUP_ROLES = ['code', 'review', 'merge', 'doc', 'research', 'chore'] as const;
 export type SeriesPlanGroupRole = (typeof SERIES_PLAN_GROUP_ROLES)[number];
 type _SeriesPlanGroupRolesMatchContract = Assert<Equals<SeriesPlanGroupRole, ContractGroupRole>>;
+/** Every task type is a group role: the dispatcher reads a series choice by
+ *  the role a task runs on, so a role the plan could not set would be a step
+ *  whose model the person cannot choose. */
+type _GroupRolesAreTaskTypes = Assert<Equals<SeriesPlanGroupRole, TaskType>>;
+
+/** What the plan needs of a pipeline's steps (`pipeline-definition.ts`): its
+ *  kind, the project role it declares, whether the daemon chains it, and the
+ *  models it sets. `scope` and `createdBy` take the schema's defaults when
+ *  absent. */
+export type PlanPipelineStep = {
+  kind: string;
+  role?: string;
+  scope?: string;
+  createdBy?: string;
+  backend?: string;
+  model?: string;
+  fallbackBackend?: string;
+  fallbackModel?: string;
+};
+
+/** The steps of a pipeline the asking account sees, or null when it sees none
+ *  by that id. The planner passes one that reads the database; without it, a
+ *  pipeline of a person's own is taken to run the whole `full` chain, as
+ *  before the roles followed its steps. */
+export type PlanPipelineLookup = (id: string) => { steps: readonly PlanPipelineStep[] } | null;
+
+/** The models one step sets, as the planner hands them back. */
+export type PlanStepModels = Pick<PlanPipelineStep, 'backend' | 'model' | 'fallbackBackend' | 'fallbackModel'>;
+
+/** One step kind that runs on a role, with the models its step sets. */
+export type PlanPipelineRoleStep = { kind: SeriesPlanGroupRole } & PlanStepModels;
+
+/** One project role a pipeline runs on, and the steps (by kind) that run on
+ *  it: several steps may share a role, each with its own models. */
+export type PlanPipelineRole = { role: SeriesPlanGroupRole; steps: PlanPipelineRoleStep[] };
+
+/**
+ * The project roles a pipeline's steps run on, as the dispatcher resolves them
+ * (`stepRoleOf`, `taskRoleOf`): the role a step the daemon chains declares
+ * when it is a task type, else its kind. The daemon chains the first part step
+ * of each kind (`partStepOf`); a task of any other step (once per job, or
+ * created by the pilot) runs on the role of its kind and reads no step models.
+ * In the form's order, each role with the kinds that run on it.
+ */
+export function pipelineRoleBindings(steps: readonly PlanPipelineStep[]): PlanPipelineRole[] {
+  const byRole = new Map<SeriesPlanGroupRole, PlanPipelineRoleStep[]>();
+  for (const step of steps) {
+    const kind = step.kind;
+    if (!isTaskType(kind)) continue;
+    const chained = steps.find((s) => s.kind === kind
+      && (s.scope ?? 'part') === 'part' && (s.createdBy ?? 'daemon') === 'daemon') === step;
+    const role: SeriesPlanGroupRole = chained && isTaskType(step.role) ? step.role : kind;
+    const list = byRole.get(role) ?? [];
+    if (list.some((s) => s.kind === kind)) continue;
+    const entry: PlanPipelineRoleStep = { kind };
+    if (chained) {
+      for (const key of ['backend', 'model', 'fallbackBackend', 'fallbackModel'] as const) {
+        if (step[key] !== undefined) entry[key] = step[key];
+      }
+    }
+    list.push(entry);
+    byRole.set(role, list);
+  }
+  return SERIES_PLAN_GROUP_ROLES.flatMap((role) => {
+    const list = byRole.get(role);
+    return list ? [{ role, steps: list }] : [];
+  });
+}
+
+/** The group roles a pipeline's steps run on, in the form's order. */
+export function pipelineGroupRoles(steps: readonly PlanPipelineStep[]): SeriesPlanGroupRole[] {
+  return pipelineRoleBindings(steps).map((binding) => binding.role);
+}
+
+/** The steps of a pipeline of the person's own, or null for a built-in, an
+ *  absent id, or one the lookup does not know: those keep the mode's table. */
+function userPipelineSteps(pipeline: string | undefined, lookup?: PlanPipelineLookup): readonly PlanPipelineStep[] | null {
+  if (pipeline === undefined || isBuiltinPipelineId(pipeline)) return null;
+  return lookup?.(pipeline)?.steps ?? null;
+}
+
+/**
+ * The roles a plan shows and sets for its general settings: the mode's table
+ * for a built-in (to the byte: the built-ins' commands never move), the
+ * pilot then the roles its steps run on for a pipeline of a person's own.
+ */
+export function planRoles(mode: SeriesPlanMode, pipeline: string | undefined, lookup?: PlanPipelineLookup): readonly SeriesPlanRole[] {
+  if (!PIPELINE_BY_MODE[mode]) return ROLES_BY_MODE[mode];
+  const steps = userPipelineSteps(pipeline, lookup);
+  return steps ? ['orchestrator', ...pipelineGroupRoles(steps)] : ROLES_BY_MODE[mode];
+}
+
+/** The roles a group sets: those of its own pipeline, else the series ones. */
+export function planGroupRoles(
+  mode: SeriesPlanMode,
+  seriesPipeline: string | undefined,
+  groupPipeline: string | undefined,
+  lookup?: PlanPipelineLookup,
+): SeriesPlanGroupRole[] {
+  if (groupPipeline === undefined) return planRoles(mode, seriesPipeline, lookup).filter(isGroupRole);
+  if (groupPipeline === 'code-self') return ROLES_BY_MODE['kanban-code-self'].filter(isGroupRole);
+  return planRoles('kanban-full', isBuiltinPipelineId(groupPipeline) ? undefined : groupPipeline, lookup).filter(isGroupRole);
+}
+
+/**
+ * The `series_fallbacks` scopes a role's fallback is set on. A fallback rule
+ * is read by task type (`dispatcher.ts`), a model choice by role: for a
+ * pipeline of the person's own, a role's fallback goes on the kinds of the
+ * steps that run on it (a review step on the `merge` role takes it from scope
+ * `review`). A built-in keeps one scope per role, to the byte.
+ */
+function roleFallbackScopes(role: SeriesPlanRole, steps: readonly PlanPipelineStep[] | null): FallbackScope[] {
+  const binding = steps ? pipelineRoleBindings(steps).find((b) => b.role === role) : undefined;
+  return binding ? binding.steps.map((s) => s.kind) : [fallbackScopeForRole(role)];
+}
+
+/** Each fallback scope a plan writes, and the role whose row writes it: the
+ *  last one wins, as the rule written last does. */
+function scopeRoles(roles: readonly SeriesPlanRole[], steps: readonly PlanPipelineStep[] | null): Map<FallbackScope, SeriesPlanRole> {
+  const map = new Map<FallbackScope, SeriesPlanRole>();
+  for (const role of roles) for (const scope of roleFallbackScopes(role, steps)) map.set(scope, role);
+  return map;
+}
+
+type PlanFallback = Pick<SeriesPlanRoleConfig, 'fallbackBackend' | 'fallbackModel'>;
+
+function fallbackOf(cfg: PlanFallback | undefined): PlanFallback | undefined {
+  return cfg?.fallbackBackend ? { fallbackBackend: cfg.fallbackBackend, fallbackModel: cfg.fallbackModel } : undefined;
+}
+
+function sameFallback(a: PlanFallback | undefined, b: PlanFallback | undefined): boolean {
+  return a?.fallbackBackend === b?.fallbackBackend && (a?.fallbackModel ?? '') === (b?.fallbackModel ?? '');
+}
+
+/**
+ * The fallbacks a group must set for itself so that what runs is what its
+ * card shows. A fallback rule is read by task kind, the card shows a group's
+ * rows by role: when the group's pipeline runs a kind on another role than
+ * the series pipeline does, the series rule of that kind was written for the
+ * wrong role. For each such kind with no fallback of the group's own, the
+ * group gets the one its card shows (the series pick of its role, else its
+ * step's fallback) as a rule of its own. `unsure`: kinds where the card shows
+ * nothing chosen but a series rule of another role would apply, which no rule
+ * can undo. A group whose kinds map as the series' gets nothing: it inherits
+ * as before, and a built-in plan's commands do not move.
+ */
+export function groupKindFallbacks(
+  seriesRoles: readonly SeriesPlanRole[],
+  seriesSteps: readonly PlanPipelineStep[] | null,
+  seriesPicks: Partial<Record<SeriesPlanRole, PlanFallback>>,
+  groupRoles: readonly SeriesPlanRole[],
+  groupSteps: readonly PlanPipelineStep[] | null,
+  groupPicks: Partial<Record<SeriesPlanRole, PlanFallback>>,
+): { set: { scope: FallbackScope; cfg: PlanFallback }[]; unsure: FallbackScope[] } {
+  const seriesKinds = scopeRoles(seriesRoles, seriesSteps);
+  const stepFallbacks = new Map<FallbackScope, PlanFallback>();
+  for (const binding of groupSteps ? pipelineRoleBindings(groupSteps) : []) {
+    for (const step of binding.steps) {
+      const fb = fallbackOf(step);
+      if (fb) stepFallbacks.set(step.kind, fb);
+    }
+  }
+  const set: { scope: FallbackScope; cfg: PlanFallback }[] = [];
+  const unsure: FallbackScope[] = [];
+  for (const [scope, role] of scopeRoles(groupRoles, groupSteps)) {
+    const seriesRole = seriesKinds.get(scope);
+    if (seriesRole === role || fallbackOf(groupPicks[role])) continue;
+    const applied = seriesRole ? fallbackOf(seriesPicks[seriesRole]) : undefined;
+    const shown = (seriesRoles.includes(role) ? fallbackOf(seriesPicks[role]) : undefined) ?? stepFallbacks.get(scope);
+    if (sameFallback(shown, applied)) continue;
+    if (shown) set.push({ scope, cfg: shown });
+    else unsure.push(scope);
+  }
+  return { set, unsure };
+}
+
+/** Series modes whose parts may follow another pipeline per group: each part
+ *  is a chain of its own there. The grouped merge of `code-group` gathers
+ *  every part of the job, so its groups keep the series pipeline. */
+const GROUP_PIPELINE_MODES: readonly SeriesPlanMode[] = ['kanban-full', 'kanban-code-self'];
 
 /** What the agent sends: the job's context, nothing more. */
 export type SeriesPlanVolet = {
@@ -116,6 +300,14 @@ export type SeriesPlanForm = {
    *  `topic`), for a project that lands through pull requests. Ignored by any
    *  other project; the person answering may change it. */
   branch?: string;
+  /** The Kanban pipeline the agent proposes for the parts (a built-in or the
+   *  id of one the person wrote): the card opens on it. The daemon keeps it
+   *  only when the account sees it and may use it; the person may pick
+   *  another. Absent: the card opens on `full`, as before the field. */
+  pipeline?: string;
+  /** The pipeline proposed per group, under the same rule; never
+   *  `code-group`, whose grouped merge gathers the whole job. */
+  group_pipelines?: Record<string, string>;
 };
 
 /** A proposed branch name is a ref, not a paragraph (`plan-landing.ts`). */
@@ -222,7 +414,46 @@ export function validateSeriesPlanForm(form: unknown): string | null {
   }
   const groups = planGroupNames(volets as SeriesPlanVolet[]);
   if (groups.length > MAX_GROUPS) return `${groups.length} part groups (maximum ${MAX_GROUPS})`;
-  return branchFieldDefect(form.branch);
+  return branchFieldDefect(form.branch) ?? formPipelineDefect(form.pipeline, form.group_pipelines, groups);
+}
+
+/**
+ * The shape of the pipelines a form proposes: ids, and groups the form has.
+ * Whether the account may use them is judged when the card opens
+ * (`permissions.ts`), where one it may not is dropped without a word: the
+ * card must not say which pipelines exist. The value is never repeated.
+ */
+function formPipelineDefect(pipeline: unknown, groupPipelines: unknown, groups: readonly string[]): string | null {
+  if (pipeline !== undefined && (typeof pipeline !== 'string' || !PIPELINE_ID.test(pipeline))) {
+    return 'field `pipeline` is not a pipeline id';
+  }
+  if (groupPipelines === undefined) return null;
+  if (!isRecord(groupPipelines)) return 'field `group_pipelines` is not an object';
+  for (const [group, id] of Object.entries(groupPipelines)) {
+    if (!groups.includes(group)) return `field \`group_pipelines\` names a group no part has`;
+    if (typeof id !== 'string' || !PIPELINE_ID.test(id)) return `field \`group_pipelines\`, group \`${group}\`: not a pipeline id`;
+    if (id === 'code-group') return `field \`group_pipelines\`, group \`${group}\`: a group cannot follow \`code-group\``;
+  }
+  return null;
+}
+
+/**
+ * The pipelines a form proposes that the card may open on: the series one
+ * when `usable` says so, and each group's when it is usable and the series
+ * one lets its parts follow another (not `code-group`). What is dropped is
+ * dropped silently, as an unknown id would be.
+ */
+export function usableFormPipelines(
+  form: Pick<SeriesPlanForm, 'pipeline' | 'group_pipelines'>,
+  usable: (id: string) => boolean,
+): Pick<SeriesPlanForm, 'pipeline' | 'group_pipelines'> {
+  const out: Pick<SeriesPlanForm, 'pipeline' | 'group_pipelines'> = {};
+  if (form.pipeline !== undefined && usable(form.pipeline)) out.pipeline = form.pipeline;
+  if (out.pipeline === 'code-group' || !form.group_pipelines) return out;
+  const groups = Object.fromEntries(Object.entries(form.group_pipelines)
+    .filter(([, id]) => id !== 'code-group' && id !== (out.pipeline ?? 'full') && usable(id)));
+  if (Object.keys(groups).length > 0) out.group_pipelines = groups;
+  return out;
 }
 
 /** Distinct group names, in the order of first appearance of the slices.
@@ -261,17 +492,25 @@ function roleConfigDefect(label: string, cfg: unknown): string | null {
  * nothing the user saw on screen — exactly the class of bug this
  * form is meant to remove. Refuse rather than let it through.
  */
-export function validateSeriesPlanAnswer(answer: unknown, knownGroups: Iterable<string> = []): string | null {
+export function validateSeriesPlanAnswer(
+  answer: unknown,
+  knownGroups: Iterable<string> = [],
+  lookup?: PlanPipelineLookup,
+): string | null {
   if (!isRecord(answer)) return 'the answer is not an object';
   if (!isSeriesPlanMode(answer.mode)) return `unknown mode: ${String(answer.mode)}`;
-  const allowed = ROLES_BY_MODE[answer.mode];
+  const pipelineDefect = answerPipelineDefect(answer.mode, answer.pipeline);
+  if (pipelineDefect) return pipelineDefect;
+  const seriesPipeline = answer.pipeline as string | undefined;
+  const allowed = planRoles(answer.mode, seriesPipeline, lookup);
+  const outside = (role: string) => (seriesPipeline !== undefined && !isBuiltinPipelineId(seriesPipeline)
+    ? `role \`${role}\` is not a step of the chosen pipeline`
+    : `role \`${role}\` is outside mode \`${answer.mode}\``);
   const roles = answer.roles ?? {};
   if (!isRecord(roles)) return 'field `roles` is not an object';
   for (const [role, cfg] of Object.entries(roles)) {
     if (!(SERIES_PLAN_ROLES as readonly string[]).includes(role)) return `unknown role: ${role}`;
-    if (!allowed.includes(role as SeriesPlanRole)) {
-      return `role \`${role}\` is outside mode \`${answer.mode}\``;
-    }
+    if (!allowed.includes(role as SeriesPlanRole)) return outside(role);
     const defect = roleConfigDefect(`role \`${role}\``, cfg);
     if (defect) return defect;
   }
@@ -283,14 +522,22 @@ export function validateSeriesPlanAnswer(answer: unknown, knownGroups: Iterable<
     for (const [group, cfgs] of Object.entries(answer.groups)) {
       if (!known.has(group)) return `unknown group: ${group}`;
       if (!isRecord(cfgs)) return `group \`${group}\`: the configuration is not an object`;
+      const groupPipelineDefect = groupPipelineFieldDefect(answer.mode, cfgs.pipeline);
+      if (groupPipelineDefect) return `group \`${group}\`: ${groupPipelineDefect}`;
+      const groupAllowed: readonly string[] = planGroupRoles(
+        answer.mode, seriesPipeline, cfgs.pipeline as string | undefined, lookup,
+      );
       for (const [role, cfg] of Object.entries(cfgs)) {
+        if (role === 'pipeline') continue;
         if (!(SERIES_PLAN_GROUP_ROLES as readonly string[]).includes(role)) {
           return (SERIES_PLAN_ROLES as readonly string[]).includes(role)
             ? `group \`${group}\`: role \`${role}\` is not set per group`
             : `group \`${group}\`: unknown role: ${role}`;
         }
-        if (!allowed.includes(role as SeriesPlanRole)) {
-          return `group \`${group}\`: role \`${role}\` is outside mode \`${answer.mode}\``;
+        if (!groupAllowed.includes(role)) {
+          return cfgs.pipeline !== undefined
+            ? `group \`${group}\`: role \`${role}\` is not a step of the group's pipeline`
+            : `group \`${group}\`: ${outside(role)}`;
         }
         const defect = roleConfigDefect(`group \`${group}\`, role \`${role}\``, cfg);
         if (defect) return defect;
@@ -306,8 +553,6 @@ export function validateSeriesPlanAnswer(answer: unknown, knownGroups: Iterable<
   if (answer.finish !== undefined && !(SERIES_PLAN_FINISHES as readonly unknown[]).includes(answer.finish)) {
     return `field \`finish\` must be one of ${SERIES_PLAN_FINISHES.join(', ')}`;
   }
-  const pipelineDefect = answerPipelineDefect(answer.mode, answer.pipeline);
-  if (pipelineDefect) return pipelineDefect;
   return answerBranchDefect(answer.branch);
 }
 
@@ -329,6 +574,41 @@ function answerPipelineDefect(mode: SeriesPlanMode, pipeline: unknown): string |
     return pipeline === PIPELINE_BY_MODE[mode] ? null : `field \`pipeline\` does not match mode \`${mode}\``;
   }
   return mode === 'kanban-full' ? null : `a Kanban pipeline of your own needs mode \`kanban-full\`, not \`${mode}\``;
+}
+
+/**
+ * The pipeline a group names instead of the series one. Each part of a
+ * `kanban-full` or `kanban-code-self` job is a chain of its own, so a group may
+ * follow `full`, `code-self` or a pipeline of the person's own; `code-group`
+ * needs the one grouped merge of the whole job, and a sequential job creates
+ * no task. Same shape rule, and the same silence on the value, as the series
+ * field.
+ */
+function groupPipelineFieldDefect(mode: SeriesPlanMode, pipeline: unknown): string | null {
+  if (pipeline === undefined) return null;
+  if (typeof pipeline !== 'string' || !PIPELINE_ID.test(pipeline)) return 'field `pipeline` is not a pipeline id';
+  if (!GROUP_PIPELINE_MODES.includes(mode)) return `a pipeline per group needs mode \`kanban-full\` or \`kanban-code-self\`, not \`${mode}\``;
+  return pipeline === 'code-group' ? 'a group cannot follow `code-group`: its grouped merge gathers the whole job' : null;
+}
+
+/** Every pipeline id an answer names, series first, then the groups in the
+ *  order of their parts: what the planner checks the account may use. */
+export function planPipelineIds(answer: Pick<SeriesPlanAnswer, 'pipeline' | 'groups'>, volets: readonly SeriesPlanVolet[] = []): string[] {
+  const ids: string[] = [];
+  if (answer.pipeline !== undefined) ids.push(answer.pipeline);
+  for (const name of planGroupNames(volets)) {
+    const id = answer.groups?.[name]?.pipeline;
+    if (id !== undefined && !ids.includes(id)) ids.push(id);
+  }
+  return ids;
+}
+
+/** The pipeline a part runs through: its group's, else the series one, else
+ *  the mode's built-in; null for a sequential mode. */
+export function partPipeline(answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' | 'groups'>, group: string | undefined): string | null {
+  const builtin = PIPELINE_BY_MODE[answer.mode];
+  if (!builtin) return null;
+  return (group !== undefined ? answer.groups?.[group]?.pipeline : undefined) ?? answer.pipeline ?? builtin;
 }
 
 /** Roles of the form whose main model is set for the series: those that
@@ -451,15 +731,20 @@ export function seriesPlanCommands(
   answer: SeriesPlanAnswer,
   volets: SeriesPlanVolet[] = [],
   landing: SeriesPlanLanding | null = null,
+  lookup?: PlanPipelineLookup,
 ): string[] {
   const cmds: string[] = [];
-  for (const role of ROLES_BY_MODE[answer.mode]) {
+  const seriesRoles = planRoles(answer.mode, answer.pipeline, lookup);
+  // A fallback rule is read by task type, a model choice by role: see
+  // `roleFallbackScopes`. A built-in gives the one scope it always gave.
+  const seriesSteps = PIPELINE_BY_MODE[answer.mode] ? userPipelineSteps(answer.pipeline, lookup) : null;
+  for (const role of seriesRoles) {
     const cfg = answer.roles[role];
     if (!cfg?.fallbackBackend) continue;
-    cmds.push(fallbackSetCommand(fallbackScopeForRole(role), cfg));
+    for (const scope of roleFallbackScopes(role, seriesSteps)) cmds.push(fallbackSetCommand(scope, cfg));
   }
 
-  for (const role of ROLES_BY_MODE[answer.mode]) {
+  for (const role of seriesRoles) {
     const cfg = answer.roles[role];
     const scope = seriesRoleScope(role);
     if (!scope || (!cfg?.backend && !cfg?.model)) continue;
@@ -467,14 +752,26 @@ export function seriesPlanCommands(
   }
 
   // In the order of the slices, not that of the answer's keys: it is the order
-  // the agent wrote and the UI displayed.
-  const groupRoles = ROLES_BY_MODE[answer.mode].filter(isGroupRole);
+  // the agent wrote and the UI displayed. A group's own pipeline decides which
+  // of its roles are read.
   for (const name of planGroupNames(volets)) {
     const cfgs = answer.groups?.[name];
     if (!cfgs) continue;
+    const groupRoles = planGroupRoles(answer.mode, answer.pipeline, cfgs.pipeline, lookup);
+    const groupSteps = cfgs.pipeline !== undefined ? userPipelineSteps(cfgs.pipeline, lookup) : seriesSteps;
     for (const role of groupRoles) {
       const cfg = cfgs[role];
-      if (cfg?.fallbackBackend) cmds.push(fallbackSetCommand(fallbackScopeForRole(role), cfg, name));
+      if (!cfg?.fallbackBackend) continue;
+      for (const scope of roleFallbackScopes(role, groupSteps)) cmds.push(fallbackSetCommand(scope, cfg, name));
+    }
+    // A group on another pipeline: the kinds it runs on another role than
+    // the series get the fallback its card shows (see `groupKindFallbacks`).
+    if (cfgs.pipeline !== undefined) {
+      const own = groupKindFallbacks(
+        seriesRoles, seriesSteps, answer.roles,
+        groupRoles, groupSteps, Object.fromEntries(groupRoles.map((role) => [role, cfgs[role]])),
+      );
+      for (const { scope, cfg } of own.set) cmds.push(fallbackSetCommand(scope, cfg, name));
     }
     for (const role of groupRoles) {
       const cfg = cfgs[role];
@@ -483,10 +780,9 @@ export function seriesPlanCommands(
   }
 
   // The answer's own pipeline replaces the mode's built-in on the code tasks
-  // (`answerPipelineDefect` keeps it to `kanban-full`); a sequential mode
-  // creates no task and keeps none.
-  const builtin = PIPELINE_BY_MODE[answer.mode];
-  const pipeline = builtin && (answer.pipeline ?? builtin);
+  // (`answerPipelineDefect` keeps it to `kanban-full`), a group's own replaces
+  // it on that group's parts; a sequential mode creates no task and keeps none.
+  const pipeline = partPipeline(answer, undefined);
   if (!pipeline && landing) {
     const project = landing.taskProject ? ` --project ${shellQuote(landing.taskProject)}` : '';
     cmds.push(`${jobBranchCommand(landing)} ${shellQuote(landing.branch)}`);
@@ -501,8 +797,9 @@ export function seriesPlanCommands(
     for (let i = 0; i < count; i++) {
       const title = volets[i]?.title ?? '<part title>';
       const planGroup = volets[i]?.group ? ` --plan-group ${shellQuote(volets[i]!.group!)}` : '';
+      const own = partPipeline(answer, volets[i]?.group) ?? pipeline;
       cmds.push(
-        `timon task create --type code --pipeline ${pipeline}${group}${planGroup}${base} `
+        `timon task create --type code --pipeline ${own}${group}${planGroup}${base} `
         + `--title ${shellQuote(title)} --description '<part brief>'`,
       );
     }

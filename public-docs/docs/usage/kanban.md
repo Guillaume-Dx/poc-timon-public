@@ -143,7 +143,7 @@ The model a task runs on is read, in this order: the task's own backend and mode
 
 From the board, the task's own model is one picker: in the task form, under **Execution**, and on the model chip of a card. On a card, clicking the chip of a Pending or Blocked task opens the picker and saves your choice at once; the chip of a running or finished task only shows its model and settings. Pick a model to set both the backend and the model, or choose **Project role** to clear the task's own choice and let the levels above decide.
 
-You do not have to create tasks one by one. Ask the agent you are talking to to plan a job on the Kanban: it opens the planner form in the chat, where you choose how the work runs (in the current mission, in a fresh one, or as Kanban tasks with the pipeline you want) and which model and fallback each role uses. When the agent sorts the parts into groups (simple, complex…), each group gets its own fold-out, labelled **General models** while it follows the general settings and **Own models** once it has its own. Press **Override models** to pick a different model and fallback for that group, or **Use general models** to go back; the menus show the model's logo and name. The pipeline choice is at the top of the form, and opening a group folds the others. Until you launch the plan, the form keeps what you chose and typed in this browser tab: a page reload, or the same plan asked again after its card expired, starts from there. The agent then creates the tasks from your answer. See [Tools Timon gives agents](agent-tools.md#kanban_plan).
+You do not have to create tasks one by one. Ask the agent you are talking to to plan a job on the Kanban: it opens the planner form in the chat, where you choose where the work runs (in the current mission, in a fresh one, or on the Kanban), which [pipeline](#custom-pipelines) the parts follow, and which model and fallback each role uses. When the agent sorts the parts into groups (simple, complex…), each group gets its own fold-out, labelled **General models** while it follows the general settings and **Own models** once it has its own. Press **Override models** to pick a different model and fallback for that group, or **Use general models** to go back; the menus show the model's logo and name. The form reads from top to bottom: where it runs, the pipeline, the parts, the models (general, then per group), the branch, and a **What will happen** summary in plain words. Opening a group folds the others. Until you launch the plan, the form keeps what you chose and typed in this browser tab: a page reload, or the same plan asked again after its card expired, starts from there. The agent then creates the tasks from your answer. See [Tools Timon gives agents](agent-tools.md#kanban_plan).
 
 ### Reuse a set of models: presets
 
@@ -153,6 +153,7 @@ The **Presets** bar sits at the top of the general settings, and in the panel of
 
 - **Save**: choose the models of a column, press the floppy disk icon next to its **Model** or **Fallback** heading, check the list of models it will keep and give it a name. A name already taken (upper or lower case alike) asks **Replace it?** before replacing that preset.
 - **Apply**: click a preset, then choose **Primary** or **Fallback** to put its models on that column. The roles the preset does not set keep their current model, and so do the roles the form does not show for the chosen way of running the work and the orchestrator's primary model, which is the mission already running. Applied in a group, the preset gives that group its **Own models**.
+- **Pipeline**: on the Kanban, a preset also keeps the [pipeline](#custom-pipelines) it was saved for (the group's own, for a preset saved in a group), and applying it picks that pipeline again before setting its models. If that pipeline has been deleted since, the job or the group falls back to `full` and the planner says so under the bar. A preset saved before presets kept a pipeline leaves the pipeline as it is.
 - **Rename or delete**: the **…** button next to a preset.
 
 A preset whose model is no longer offered, or whose account is no longer connected, still applies its other roles: the planner names the roles it skipped under the bar, with the reason when you hover them. You can keep up to 50 presets.
@@ -317,6 +318,13 @@ three, and a merge, with no doc step. These are not the workflow templates of
 The built-ins are listed and readable, but read-only: to start from one,
 duplicate it, then change the copy.
 
+**Kanban → Pipelines** (`/kanban/pipelines`) draws each pipeline: the chain of
+one part as a stack (the steps a job runs once, such as the grouped merge of
+`code-group`, outside it), who runs each step, its instructions, what it hands
+over and what it must prove to leave, and the arrows between steps (a dashed
+red one for a review's loop back, with its maximum). Selecting a step shows it
+in full in the inspector.
+
 ```bash
 timon task pipeline list                         # the built-ins first, then yours
 timon task pipeline duplicate full --id careful --name "Careful"
@@ -374,10 +382,53 @@ timon task create --type code --agent shop.coder --pipeline careful \
 ```
 
 `kanban_add` takes the same `pipeline`, and so does the promotion of an idea.
-A pipeline you cannot see is refused like one that does not exist. In the
-Kanban planner's commands, an answer may name your pipeline for a
-`kanban-full` job: each part's `timon task create` then carries it instead of
-`full` (the choice on the planner's card comes later).
+In the board's **New task** form, a code task offers your pipelines after the
+three built-ins, `full` by default. A pipeline you cannot see is refused like
+one that does not exist.
+
+#### Pick a pipeline in the Kanban planner
+
+On the planner's card, **On the Kanban** lists the built-ins, then your own
+pipelines, each with its chain (`Code → Review ≤2`) and a **View cycle** link
+that opens it in the editor. The pipeline you pick applies to every part; a
+group of parts can follow another one from its fold-out (any but `code-group`,
+whose single merge gathers the whole job, and none when the whole job runs
+`code-group`). Each part's `timon task create` then carries its pipeline.
+
+The model rows follow the pipeline: one row per project role its steps run
+on, the role each step names (a pipeline with a code and a review step shows
+the orchestrator, the coder and the reviewer; a review step run by the merger
+role shows under **Merger**), per group when a group follows its own. Several
+steps may share a role: they share its row, a model you pick there applies to
+each of them, and so does a fallback. A step that sets its own model shows it
+in its row, marked "from the pipeline": leave it as it is and the step's model
+runs, or pick another model to override it for this series. When the steps of
+a row set different models, the row lists each step's. A step that turns its
+fallback off reads "no fallback (set by the pipeline)", and one that names
+only a fallback backend reads that backend with its default model. Only models
+are set on the card: instructions, what a step hands over and what it proves
+live in the pipeline.
+
+A group that follows another pipeline than the job's may run a step on another
+role (its review on the merger, say). Its rows show the fallback each of its
+roles inherits, and the plan sets that fallback for the group so the step runs
+on what the row shows. One case cannot be set that way: the row shows no
+fallback chosen while the job's pipeline gives that kind of step another
+role's fallback. The fold-out then says so under the rows; pick a fallback for
+that role in the group to settle it.
+
+When you asked the agent for a given pipeline, it can propose it: the card then
+opens on it (and on a group's, when it proposed one per group), and you can
+still pick another. A proposed pipeline your account cannot use is ignored.
+
+A pipeline picked in an earlier draft of the card, proposed by the agent or
+kept in a preset, and deleted since, is replaced by `full`, and the card says
+so. This holds for a group's pipeline too: the group follows `full`, not the
+series pipeline.
+
+If the card cannot read your list of pipelines, it says so and offers a retry.
+A pipeline of your own stays selected meanwhile, and Launch waits until the
+list is read or you pick another pipeline.
 
 The task then runs through your steps: Timon creates the next step when one
 ends, loops back on a review's `fail` up to the step's `maxIterations` (past

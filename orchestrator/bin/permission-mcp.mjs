@@ -302,7 +302,7 @@ const KANBAN_PLAN_TOOL = {
     + 'The human picks how the work runs — sequentially in this mission, sequentially in one fresh mission, or as Kanban tasks (full pipeline, code-self, code-group) — so it covers the sequential modes too, not only the Kanban ones. '
     + "DO NOT ENUMERATE backends or models yourself, and do not ask about them with `question`: the UI builds its menus from the live catalog, your values would be stale. Send only the chantier's title and its volets. "
     + 'When the volets differ in difficulty, give each a short `group` name (e.g. "simple" / "complex", 6 groups max): the human can then pick models per group, the general settings staying the default. Still no model names from you. '
-    + 'Returns {plan:{mode, roles:{<role>:{backend,model,fallbackBackend,fallbackModel}}, groups?:{<group>:{<role>:{…}}}}, commands:[...], note?, integration?:{mode,branch,base_ref,note}} — `commands` being the exact `timon` commands to run, in order, to materialize the plan; `integration` is there when the project lands through a pull request. If the human cancels, the tool errors. '
+    + 'Returns {plan:{mode, roles:{<role>:{backend,model,fallbackBackend,fallbackModel}}, groups?:{<group>:{pipeline?, <role>:{…}}}, pipeline?}, commands:[...], note?, integration?:{mode,branch,base_ref,note}, pipelines?:{series:{id,roles}|null, groups:{<group>:{id,roles}}}} — `commands` being the exact `timon` commands to run, in order, to materialize the plan; `integration` is there when the project lands through a pull request; `pipelines` is there when the human picked a Kanban pipeline, each with the project roles its steps run on (`roles:[{role, steps:[{kind, backend?, model?, fallbackBackend?, fallbackModel?}]}]`, the models a step sets). If the human cancels, the tool errors. '
     + MESSAGE_HINT
     + '(Formerly `ask_series_plan`.)',
   inputSchema: {
@@ -334,6 +334,16 @@ const KANBAN_PLAN_TOOL = {
         type: 'string',
         maxLength: 200,
         description: "Optional integration branch for the chantier, as a short English topic (`kanban-branch-field`) or with the project's prefix (`feat/kanban-branch-field`): no id, no `timon/`. Only read when the project lands through pull requests; the human may change it, and the daemon numbers it (`-2`) when an earlier job holds it. Omit it to derive the name from the title.",
+      },
+      pipeline: {
+        type: 'string',
+        pattern: '^[a-z][a-z0-9_-]{0,39}$',
+        description: 'Optional Kanban pipeline the planner opens on: `full`, `code-self`, `code-group`, or the id of a pipeline the user wrote (`kanban_pipeline_list`). Only when the user named one; the human may pick another, and one this account cannot use is ignored. Omit it otherwise.',
+      },
+      group_pipelines: {
+        type: 'object',
+        additionalProperties: { type: 'string', pattern: '^[a-z][a-z0-9_-]{0,39}$' },
+        description: 'Optional pipeline per volet `group` (`{"<group>": "<pipeline id>"}`), same rule as `pipeline`; never `code-group`. Omit it unless the user asked for it.',
       },
     },
     required: ['chantier', 'volets'],
@@ -448,6 +458,9 @@ rl.on('line', async (line) => {
         const tuid = 'ask_series_plan_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
         const form = { kind: 'series_plan', chantier: args.chantier, volets: args.volets };
         if (typeof args.branch === 'string' && args.branch.trim()) form.branch = args.branch;
+        // The daemon judges both again, and drops one the account cannot use.
+        if (args.pipeline !== undefined) form.pipeline = args.pipeline;
+        if (args.group_pipelines !== undefined) form.group_pipelines = args.group_pipelines;
         const decision = await callOrchestrator(FORM_CARD_TOOL, withMessage({ form }, args), tuid, signal);
         if (decision?.behavior === 'allow') {
           const u = decision.updatedInput ?? {};
@@ -456,6 +469,9 @@ rl.on('line', async (line) => {
           // The job's integration branch and what it implies: without it the
           // agent only sees the branch inside the commands.
           if (u.integration) payload.integration = u.integration;
+          // The pipelines picked, with the roles and step models of each:
+          // without it the agent only reads their ids in the commands.
+          if (u.pipelines) payload.pipelines = u.pipelines;
           return send({
             jsonrpc: '2.0', id,
             result: { content: [{ type: 'text', text: JSON.stringify(payload) }] },

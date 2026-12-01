@@ -265,8 +265,11 @@ test('answer: orchestrator and mission are not set per group', () => {
   assert.match(String(validateSeriesPlanAnswer(orch, groups)), /`orchestrator` is not set per group/);
   const mission = { mode: 'sequential-new-mission', roles: {}, groups: { simple: { mission: { model: 'opus' } } } };
   assert.match(String(validateSeriesPlanAnswer(mission, groups)), /`mission` is not set per group/);
-  const unknown = { mode: 'kanban-full', roles: {}, groups: { simple: { chore: { model: 'opus' } } } };
-  assert.match(String(validateSeriesPlanAnswer(unknown, groups)), /unknown role: chore/);
+  const unknown = { mode: 'kanban-full', roles: {}, groups: { simple: { deploy: { model: 'opus' } } } };
+  assert.match(String(validateSeriesPlanAnswer(unknown, groups)), /unknown role: deploy/);
+  // A task type is a role, set only where a step of a pipeline runs on it.
+  const chore = { mode: 'kanban-full', roles: {}, groups: { simple: { chore: { model: 'opus' } } } };
+  assert.match(String(validateSeriesPlanAnswer(chore, groups)), /role `chore` is outside mode `kanban-full`/);
 });
 
 test('answer: a group role outside the mode is refused', () => {
