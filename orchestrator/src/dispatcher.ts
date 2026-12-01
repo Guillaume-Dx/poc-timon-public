@@ -64,6 +64,7 @@ import {
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
 import { chainLanding, integrationOfTask } from './chain-landing.js';
 import { releasedBeforeLanding } from './job-github-steps.js';
+import { plannedJobOf } from './job-landing-policy.js';
 import { accountOverrideAuthority, bypassMissionGrant, pipelineLlmRefusal, spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import { liveTaskHolder } from './task-launch-guard.js';
@@ -1193,6 +1194,11 @@ export function projectLanding(
     if (row && row.remote === '' && row.state === 'branch') {
       return { kind: 'integration', mode: 'branch', baseRef: localBaseRef(row.target), branch: row.branch };
     }
+    // A job the planner landed through a pull request (its pipeline opens
+    // one) keeps that mode for its own branch, whatever the series planned
+    // after it: its pull request task created later still publishes it.
+    const job = task.base_branch ? plannedJobOf({ project: slug, repo: cfg?.cwd ?? null, branch: task.base_branch }) : undefined;
+    if (job?.forced === 1) return { kind: 'integration', mode: 'pr', baseRef: job.base_ref, branch: job.branch };
     return { kind: 'local' };
   }
   const baseRef = integrationBaseRef(setting);

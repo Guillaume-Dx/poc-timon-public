@@ -25,36 +25,20 @@
  *   once. `onFail: 'ask'` (the default) never asks for one: the board offers
  *   the repair as it always did.
  *
- * The job's pipeline is the frozen copy of its oldest code root whose pipeline
- * opens a pull request: a job has one pull request, so one set of GitHub steps.
+ * A job has one pull request, so one set of GitHub steps: the set the planner
+ * froze for its branch (`job-landing-policy.ts`). A job planned before that
+ * record existed reads its code roots' frozen pipelines, which must agree; if
+ * they do not, it follows none, and lands as every pull request does (its
+ * dependents wait for the merge, nothing is repaired on its own).
  */
-import { dbApi, type IntegrationRow, type TaskRow } from './db.js';
-import { integrationOfTask } from './chain-landing.js';
-import { usesIntegrationBranch } from './git-integration.js';
+import { dbApi, type IntegrationRow } from './db.js';
 import { parseStoredChecks, refreshIntegrationChecks, type PreviewDeps, type StoredChecks } from './integration-preview.js';
 import { REPAIR_CAP, requestRepair, type RepairDeps, type RepairKind } from './landing-repair.js';
-import { githubSteps, opensPullRequest, type GithubStepKind, type PipelineStep } from './pipeline-definition.js';
+import { jobGithubSteps, type JobGithubSteps } from './job-landing-policy.js';
+import type { GithubStepKind } from './pipeline-definition.js';
 import { notifyJobTakeover } from './wake.js';
 
-export type JobGithubSteps = Partial<Record<GithubStepKind, PipelineStep>>;
-
-/** The code tasks merged into `row`'s branch, oldest first. */
-function jobCodeRoots(row: IntegrationRow): TaskRow[] {
-  return dbApi.listTasksByBaseBranch(row.branch).filter((t) =>
-    t.type === 'code'
-    && !t.verification_root_id
-    && usesIntegrationBranch(t.integration_mode)
-    && integrationOfTask(t)?.id === row.id);
-}
-
-/** The GitHub steps the job follows, or null when its pipeline has none. */
-export function jobGithubSteps(row: IntegrationRow): JobGithubSteps | null {
-  for (const task of jobCodeRoots(row)) {
-    const def = dbApi.gateDefinitionOf(task);
-    if (opensPullRequest(def)) return githubSteps(def);
-  }
-  return null;
-}
+export { jobGithubSteps, type JobGithubSteps } from './job-landing-policy.js';
 
 /** `released`: every step met before the merge, and no `wait_remote_merge`. */
 export type JobGithubStage = GithubStepKind | 'released' | 'landed' | 'closed';

@@ -19,6 +19,7 @@ import {
   advanceJobGithubSteps, jobGithubStage, jobGithubSteps, releasedBeforeLanding, type JobGithubSteps,
 } from './job-github-steps.js';
 import { chainLanding } from './chain-landing.js';
+import { freezeSteps, githubPolicyText } from './job-landing-policy.js';
 
 const SLUG = 'gh-steps';
 dbApi.upsertProject(SLUG, { cwd: '/nonexistent/gh-steps-repo' });
@@ -46,23 +47,30 @@ const opts = { checkModels: () => [] };
 createKanbanPipeline({ id: 'repairs', name: 'Repairs', steps: [...CHAIN, OPEN, CHECKS('repair'), REVIEW('repair'), MERGED] }, null, opts);
 createKanbanPipeline({ id: 'asks', name: 'Asks', steps: [...CHAIN, OPEN, CHECKS(), REVIEW('ask'), MERGED] }, null, opts);
 createKanbanPipeline({ id: 'opens-only', name: 'Opens only', steps: [...CHAIN, OPEN, CHECKS()] }, null, opts);
+createKanbanPipeline({ id: 'opens-bare', name: 'Opens bare', steps: [...CHAIN, OPEN] }, null, opts);
+createKanbanPipeline({ id: 'merges-remote', name: 'Merges remote', steps: [...CHAIN, OPEN, MERGED] }, null, opts);
 
 let jobs = 0;
 
 /** A finished part on `pipeline`, its branch's pull request open at `head`. */
-function job(pipeline: string, head = 'a'.repeat(40)): { row: IntegrationRow; code: string } {
+function job(pipeline: string, head = 'a'.repeat(40), more: readonly string[] = []): { row: IntegrationRow; code: string } {
   jobs += 1;
   const branch = `feat/steps-${jobs}`;
   const series = randomUUID();
-  const code = randomUUID();
-  dbApi.createTask(code, `Part ${jobs}`, 'acme.coder', {
-    type: 'code', pipeline, project: SLUG, baseBranch: branch, integrationMode: 'pr', baseRef: 'origin/main', seriesId: series,
-  });
-  // The first start freezes the pipeline the chain follows.
-  const mission = randomUUID();
-  dbApi.createMission(mission, 'acme.coder', 'part');
-  dbApi.assignTaskMission(code, mission);
-  dbApi.updateTaskStatus(code, 'DONE', { doneComment: 'done' });
+  let code = '';
+  // One code root per group, started in the order given: the first freezes first.
+  for (const [n, each] of [pipeline, ...more].entries()) {
+    const id = randomUUID();
+    if (n === 0) code = id;
+    dbApi.createTask(id, `Part ${jobs}.${n}`, 'acme.coder', {
+      type: 'code', pipeline: each, project: SLUG, baseBranch: branch, integrationMode: 'pr', baseRef: 'origin/main', seriesId: series,
+    });
+    // The first start freezes the pipeline the chain follows.
+    const mission = randomUUID();
+    dbApi.createMission(mission, 'acme.coder', 'part');
+    dbApi.assignTaskMission(id, mission);
+    dbApi.updateTaskStatus(id, 'DONE', { doneComment: 'done' });
+  }
   const row = dbApi.recordIntegration({ repo: '/nonexistent/gh-steps-repo', branch, remote: 'origin', target: 'main', mode: 'pr', project: SLUG, seriesId: series });
   dbApi.markIntegrationOpen(row.id, { number: 100 + jobs, url: `https://github.com/acme/app/pull/${100 + jobs}`, headSha: head });
   return { row: dbApi.getIntegrationById(row.id)!, code };
@@ -215,4 +223,33 @@ test('with wait_remote_merge the dependents wait for the merge; without it, for 
   // A closed pull request never releases anything.
   dbApi.markIntegrationClosed(early.row.id);
   assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(early.row.id)!), false);
+});
+
+test('a job whose groups disagree on their GitHub steps follows none of them, in either order: its dependents wait for the merge', async () => {
+  // Checks green and approved: a job ending at its opening would be released.
+  view = viewOf({ checks: [{ name: 'unit', status: 'pass', url: null }], review: 'approved' });
+  for (const order of [['opens-bare', 'merges-remote'], ['merges-remote', 'opens-bare']]) {
+    const { row } = job(order[0]!, 'a'.repeat(40), order.slice(1));
+    assert.equal(jobGithubSteps(row), null, order.join(' then '));
+    await advanceJobGithubSteps(deps);
+    assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(row.id)!), false, order.join(' then '));
+  }
+});
+
+test('the planner\'s frozen steps decide for the job, whatever order its groups start in', async () => {
+  view = viewOf({ checks: [{ name: 'unit', status: 'pass', url: null }], review: 'approved' });
+  const merging = jobGithubSteps(job('merges-remote').row)!;
+  const opening = jobGithubSteps(job('opens-bare').row)!;
+  for (const [frozen, released] of [[merging, false], [opening, true]] as const) {
+    for (const order of [['opens-bare', 'merges-remote'], ['merges-remote', 'opens-bare']]) {
+      const { row } = job(order[0]!, 'a'.repeat(40), order.slice(1));
+      dbApi.setJobPullRequestPlan({
+        project: SLUG, branch: row.branch, repo: row.repo, series_id: row.series_id, base_ref: 'origin/main', forced: 0,
+        github_steps: freezeSteps(frozen),
+      });
+      assert.equal(githubPolicyText(jobGithubSteps(row)!), githubPolicyText(frozen), order.join(' then '));
+      await advanceJobGithubSteps(deps);
+      assert.equal(releasedBeforeLanding(dbApi.getIntegrationById(row.id)!), released, `${githubPolicyText(frozen)}: ${order.join(' then ')}`);
+    }
+  }
 });

@@ -614,24 +614,25 @@ export function partPipeline(answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' 
 }
 
 /**
- * Does a part of the job run through a pipeline that opens a pull request
- * (an `open_pr` step)? Then the whole job lands through one, whatever its
- * project's own setting (`plan-landing.ts`): the job has one integration
- * branch and one last task. Read from the pipelines the parts really follow,
- * so a series pipeline every group replaces does not count; a built-in never
- * opens one, which keeps their plans what they were.
+ * The user pipelines the parts of the job really follow, each once, sorted:
+ * a series pipeline every group replaces does not count, and a built-in never
+ * has GitHub steps. What the planner reads the job's GitHub steps from
+ * (`job-landing-policy.ts`): if one of them opens a pull request (an
+ * `open_pr` step), the whole job lands through one, whatever its project's
+ * own setting (`plan-landing.ts`), since the job has one integration branch
+ * and one last task.
  */
-export function planOpensPullRequest(
+export function planPartPipelineIds(
   answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' | 'groups'>,
   volets: readonly SeriesPlanVolet[],
-  lookup?: PlanPipelineLookup,
-): boolean {
+): string[] {
   const groups = volets.length ? volets.map((v) => v.group) : [undefined];
-  return groups.some((group) => {
+  const ids = new Set<string>();
+  for (const group of groups) {
     const id = partPipeline(answer, group);
-    if (!id || isBuiltinPipelineId(id)) return false;
-    return lookup?.(id)?.steps.some((s) => s.kind === 'open_pr') ?? false;
-  });
+    if (id && !isBuiltinPipelineId(id)) ids.add(id);
+  }
+  return [...ids].sort();
 }
 
 /** Roles of the form whose main model is set for the series: those that

@@ -21,7 +21,7 @@ const { requestPermission, listPending, resolvePermission } = await import('./pe
 const { dbApi } = await import('./db.js');
 const { agentDir } = await import('./paths.js');
 const { updateProjectIntegration } = await import('./project-integration.js');
-const { seriesPlanCommands, planOpensPullRequest } = await import('./series-plan.js');
+const { seriesPlanCommands, planPartPipelineIds } = await import('./series-plan.js');
 const { createKanbanPipeline } = await import('./kanban-pipelines.js');
 const { plannedLanding, projectLanding } = await import('./dispatcher.js');
 const { pullRequestSetting } = await import('./pr-open.js');
@@ -57,6 +57,8 @@ function forgeSteps(): unknown[] {
 const anyModel = () => [];
 createKanbanPipeline({ id: 'to-forge', name: 'To the forge', steps: forgeSteps() }, null, { checkModels: anyModel });
 createKanbanPipeline({ id: 'stays-here', name: 'Stays here', steps: forgeSteps().slice(0, 3) }, null, { checkModels: anyModel });
+// Opens its pull request and ends there: another set of GitHub steps.
+createKanbanPipeline({ id: 'opens-only', name: 'Opens only', steps: forgeSteps().slice(0, 4) }, null, { checkModels: anyModel });
 
 // A project that merges locally but names its forge; another that names none.
 dbApi.upsertProject('gh-ready', { cwd: repo });
@@ -68,9 +70,12 @@ mkAgent('gh-bare.main', 'gh-bare');
 const form = { form: { kind: 'series_plan', chantier: 'Forge job', volets: [{ title: 'Front' }, { title: 'Core', group: 'core' }] } };
 const volets = form.form.volets;
 
-async function answer(mission: string, agent: string, plan: Record<string, unknown>) {
-  dbApi.createMission(mission, agent, 'job');
-  const pending = requestPermission({ mission_id: mission, agent, tool_name: 'ask_user', input: form, tool_use_id: `tu-${mission}` });
+let asked = 0;
+
+async function answer(mission: string, agent: string, plan: Record<string, unknown>, chantier?: string) {
+  if (!dbApi.getMission(mission)) dbApi.createMission(mission, agent, 'job');
+  const input = chantier ? { form: { ...form.form, chantier } } : form;
+  const pending = requestPermission({ mission_id: mission, agent, tool_name: 'ask_user', input, tool_use_id: `tu-${mission}-${(asked += 1)}` });
   resolvePermission(listPending(mission)[0]!.id, { behavior: 'allow', updatedInput: { plan: { mode: 'kanban-full', roles: {}, ...plan } } });
   return pending;
 }
@@ -123,8 +128,8 @@ test('a group whose pipeline opens a pull request lands the whole job through it
   assert.equal(out.integration?.mode, 'pr');
   assert.match(out.commands.at(-1)!, /--landing pr/);
   // A series pipeline every part replaces does not count.
-  assert.equal(planOpensPullRequest({ mode: 'kanban-full', pipeline: 'to-forge', groups: { core: { pipeline: 'full' } } }, [{ title: 'A', group: 'core' }],
-    (id) => (id === 'to-forge' ? { steps: forgeSteps() as { kind: string }[] } : null)), false);
+  assert.deepEqual(planPartPipelineIds({ mode: 'kanban-full', pipeline: 'to-forge', groups: { core: { pipeline: 'full' } } }, [{ title: 'A', group: 'core' }]), []);
+  assert.deepEqual(planPartPipelineIds({ mode: 'kanban-full', pipeline: 'to-forge', groups: { core: { pipeline: 'stays-here' } } }, volets), ['stays-here', 'to-forge']);
 });
 
 test('a project with no forge setting refuses the plan, naming the setting to fill', async () => {
@@ -154,4 +159,48 @@ test('the planner card learns what a pull request would be in a project that mer
   dbApi.createMission('gh-form-bare', 'gh-bare.main', 'job');
   const bare = planLandingForm('gh-bare.main', 'Forge job', null, 'gh-form-bare');
   assert.match(bare?.pull_request?.refusal ?? '', /names no GitHub account/);
+});
+
+test('groups whose pipelines end the job differently are refused, in either order, naming both', async () => {
+  for (const [mission, series, core] of [['gh-6', 'to-forge', 'opens-only'], ['gh-7', 'opens-only', 'to-forge']] as const) {
+    const decision = await answer(mission, 'gh-ready.main', { pipeline: series, groups: { core: { pipeline: core } } });
+    assert.equal(decision.behavior, 'deny', mission);
+    const message = decision.behavior === 'deny' ? decision.message : '';
+    assert.match(message, /land the same job differently: pipeline opens-only ends the job with open_pr, but pipeline to-forge ends it with open_pr, wait_remote_merge/, mission);
+    assert.equal(dbApi.getSeriesPlanLanding(mission), undefined, mission);
+  }
+  // A group with no GitHub step has no say: the other one decides.
+  const decision = await answer('gh-8', 'gh-ready.main', { pipeline: 'stays-here', groups: { core: { pipeline: 'to-forge' } } }, 'Mixed job');
+  assert.equal(decision.behavior, 'allow');
+  const frozen = dbApi.getJobPullRequestPlan('gh-ready', repo, 'feat/mixed-job');
+  assert.deepEqual(JSON.parse(frozen?.github_steps ?? '[]').map((s: { kind: string }) => s.kind), ['open_pr', 'wait_remote_merge']);
+});
+
+test('two successive jobs of one series in a project that merges locally both keep their pull request', async () => {
+  const first = await answer('gh-9', 'gh-ready.main', { pipeline: 'to-forge' }, 'First job');
+  const second = await answer('gh-9', 'gh-ready.main', { pipeline: 'to-forge' }, 'Second job');
+  assert.equal(first.behavior, 'allow');
+  assert.equal(second.behavior, 'allow');
+  // The series' latest plan names the second branch only.
+  assert.equal(dbApi.getSeriesPlanLanding('gh-9')?.branch, 'feat/second-job');
+  for (const branch of ['feat/first-job', 'feat/second-job']) {
+    const record = dbApi.getJobPullRequestPlan('gh-ready', repo, branch);
+    assert.equal(record?.forced, 1, branch);
+    const row = dbApi.recordIntegration({ repo, branch, remote: 'origin', target: 'main', mode: 'pr', project: 'gh-ready', seriesId: 'gh-9' });
+    const setting = pullRequestSetting(row, 'gh-ready');
+    assert.ok(!('refusal' in setting), `${branch}: ${'refusal' in setting ? setting.refusal : ''}`);
+  }
+  // The first job's pull request task, dispatched after the second plan, still lands through it.
+  assert.deepEqual(projectLanding({ project: 'gh-ready', agent_name: 'gh-ready.main', base_branch: 'feat/first-job', title: 'Pull request', series_id: 'gh-9' }), {
+    kind: 'integration', mode: 'pr', baseRef: 'origin/main', branch: 'feat/first-job',
+  });
+});
+
+test('a job planned again keeps the GitHub steps it was planned with', async () => {
+  assert.equal((await answer('gh-11', 'gh-ready.main', { pipeline: 'to-forge' }, 'Kept job')).behavior, 'allow');
+  // The same series opens its plan again: the job under way carries on, on its branch.
+  const changed = await answer('gh-11', 'gh-ready.main', { pipeline: 'opens-only' }, 'Kept job');
+  assert.equal(changed.behavior, 'deny');
+  assert.match(changed.behavior === 'deny' ? changed.message : '', /The job on feat\/kept-job was planned to end with open_pr, wait_remote_merge, and the pipeline chosen now ends it with open_pr/);
+  assert.equal((await answer('gh-11', 'gh-ready.main', { pipeline: 'to-forge' }, 'Kept job')).behavior, 'allow');
 });

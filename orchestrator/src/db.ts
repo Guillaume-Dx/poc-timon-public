@@ -2134,6 +2134,27 @@ CREATE TABLE IF NOT EXISTS chain_approvals (
 )`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_status ON chain_approvals(status)`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_root ON chain_approvals(root_task_id, step_id)`);
+// What the Kanban planner decided for one job's pull request, keyed by the
+// job's branch (`job-landing-policy.ts`): written when a person answers a
+// plan whose pipeline opens a pull request (`open_pr`). `forced` = the
+// project merges locally and the pipeline lands this job through a pull
+// request anyway (what `pr-open.ts` and the dispatcher read, for this branch
+// only, whatever the series plans next); `github_steps` = the job's GitHub
+// steps, frozen once for the whole job (JSON array of pipeline steps), so the
+// order its groups' code roots start in never changes them.
+db.exec(`
+CREATE TABLE IF NOT EXISTS job_pull_request_plans (
+  project TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  repo TEXT,
+  series_id TEXT,
+  base_ref TEXT NOT NULL,
+  forced INTEGER NOT NULL,
+  github_steps TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project, branch)
+)`);
 // Kanban pipelines written by an account (`kanban-pipelines.ts`). The
 // built-ins stay in code and are never stored here. `definition` is the whole
 // definition as it passed the schema; `name` and `version` repeat it so a list
@@ -2697,6 +2718,19 @@ export type ChainApprovalRow = {
   resolved_by: string | null;
   resolved_at: number | null;
   comment: string | null;
+};
+
+/** What the planner decided for one job's pull request (`job_pull_request_plans`). */
+export type JobPullRequestPlanRow = {
+  project: string;
+  branch: string;
+  repo: string | null;
+  series_id: string | null;
+  base_ref: string;
+  forced: number;
+  github_steps: string;
+  created_at: number;
+  updated_at: number;
 };
 
 /** What a job's pilot is told of its integration: its pull request opened,
@@ -6932,6 +6966,25 @@ export const dbApi = {
        WHERE series_id = ? AND branch IS NOT NULL AND mode IS NOT NULL AND base_ref IS NOT NULL`,
     ).get(seriesId) as SeriesPlanLandingRecord | undefined;
     return row;
+  },
+  /** Records what the planner decided for one job's pull request; a plan of the
+   *  same job again (same project and branch) replaces it. */
+  setJobPullRequestPlan(plan: Omit<JobPullRequestPlanRow, 'created_at' | 'updated_at'>): void {
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO job_pull_request_plans (project, branch, repo, series_id, base_ref, forced, github_steps, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (project, branch) DO UPDATE SET repo = excluded.repo, series_id = excluded.series_id,
+         base_ref = excluded.base_ref, forced = excluded.forced, github_steps = excluded.github_steps, updated_at = excluded.updated_at`,
+    ).run(plan.project, plan.branch, plan.repo, plan.series_id, plan.base_ref, plan.forced, plan.github_steps, now, now);
+  },
+  /** What the planner decided for the job on `branch`, found by its project or,
+   *  for a row that names none, its repository. */
+  getJobPullRequestPlan(project: string | null, repo: string | null, branch: string): JobPullRequestPlanRow | undefined {
+    return db.prepare(
+      `SELECT * FROM job_pull_request_plans WHERE branch = ? AND (project = ? OR (repo IS NOT NULL AND repo = ?))
+       ORDER BY (project = ?) DESC, updated_at DESC LIMIT 1`,
+    ).get(branch, project, repo, project) as JobPullRequestPlanRow | undefined;
   },
   /** The series resolves its issues entirely: true only when the planner said so. */
   seriesResolvesIssues(seriesId: string): boolean {
