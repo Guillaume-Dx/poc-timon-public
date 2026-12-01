@@ -787,6 +787,16 @@ test('"Approved by you" is offered on any part step, once, and says who approves
     await m.until(() => !!code().querySelector('[data-proof="approved_by_human"]'), 'the approval on the code step');
     assert.equal(code().querySelector('[data-proof="approved_by_human"]')?.getAttribute('data-otherwise'), 'waits');
     assert.match(code().textContent ?? '', /the chain waits and its pilot is told/);
+    assert.ok(!code().querySelector('[data-edit-fail]'), 'no earlier step to send the work back to');
+
+    // A merge a person approves may send the work back to the code step.
+    await m.click(card('merge'));
+    const merge = () => document.querySelector('[data-pipeline-inspector="merge"]')!;
+    assert.ok(!merge().querySelector('[data-edit-fail]'), 'a merge alone never fails');
+    await m.click(merge().querySelector('[data-proof-add="approved_by_human"]'));
+    await m.until(() => !!merge().querySelector('[data-edit-fail]'), 'the way back offered');
+    await type(m, merge().querySelector('[data-edit-fail]'), 'code');
+    await m.until(() => merge().querySelector('[data-proof="approved_by_human"]')?.getAttribute('data-otherwise') === 'loop', 'the loop');
   } finally {
     await m.unmount();
   }

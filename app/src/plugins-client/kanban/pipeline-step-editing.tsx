@@ -25,6 +25,7 @@ import {
   rolesFor, setOutputField, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
   type PipelineIssue, type ProofId,
 } from './pipeline-edit-model';
+import { hasApproval } from './pipeline-editor-model';
 import type { KanbanPipelineView, PipelineFieldType, PipelineOutputField, PipelineStepKind, PipelineStepProof, PipelineStepView } from './pipeline-types';
 
 const SELECT = 'h-8 min-w-0 rounded-md border border-input bg-muted/40 px-2 text-[12.5px]';
@@ -500,9 +501,12 @@ export function TransitionFields({
   const next = pipeline.steps.find((s) => s.id === step.on.pass);
   const failIssues = stepIssues(editor.issues, pipeline.steps, step.id, ['on.fail', 'maxIterations']);
   const timeoutIssues = stepIssues(editor.issues, pipeline.steps, step.id, ['on.timeout', 'on.pass', 'terminal']);
+  // A review fails on its verdict; a step a person approves fails when they
+  // request changes. Only an earlier step can take the work back.
+  const fails = step.kind === 'review' || (hasApproval(step) && targets.length > 0);
   return (
     <div data-edit-transitions className="flex flex-col gap-2">
-      {step.kind === 'review' && (
+      {fails && (
         <>
           <Labelled label={t('kanbanPipelines.edit.failTo')}>
             <select data-edit-fail value={step.on.fail ?? ''} className={cn(SELECT, failIssues.length && 'ring-1 ring-destructive')}
