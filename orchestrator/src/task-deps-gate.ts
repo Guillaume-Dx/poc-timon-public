@@ -16,14 +16,15 @@ import { pluginJobHold } from './plugin-job-state.js';
  *  chain, and a `code` dep of a `full` pipeline only counts once its chain's
  *  merge is DONE, and one integrated into another base only once that base
  *  landed), then the plugin steps of a `code` dep's job: they run once its
- *  parts are complete, and its dependents wait until they all passed
+ *  parts are complete, and its dependents outside the job (not a later part,
+ *  not a review of one) wait until they all passed
  *  (`plugin-job-state.ts`). Logic lives in merge-gate.ts. */
 export function taskDepsGate(task: TaskRow): DepGate {
   const parts = partsDepsGate(task);
   if (!parts.ok) return parts;
   for (const depId of depIds(task)) {
     const dep = dbApi.getTask(depId);
-    const waitingFor = dep ? pluginJobHold(dep) : null;
+    const waitingFor = dep ? pluginJobHold(dep, task) : null;
     if (waitingFor) return { ok: false, blockedReason: null, waitingFor };
   }
   return parts;

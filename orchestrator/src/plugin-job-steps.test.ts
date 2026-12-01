@@ -25,7 +25,9 @@ const { pluginJobHold, pluginJobOf } = await import('./plugin-job-state.js');
 const { taskDepsGate } = await import('./task-deps-gate.js');
 type TaskRow = import('./db.js').TaskRow;
 
-type Run = (ctx: { config: Record<string, unknown>; signal: AbortSignal }, job: { parts: { title: string }[] }) => unknown;
+type Run = (
+  ctx: { config: Record<string, unknown>; signal: AbortSignal }, job: { id: string; parts: { title: string }[] }, ownerUserId: string | null,
+) => unknown;
 
 function register(run: Run, opts: { timeoutMs?: number; check?: (value: unknown) => unknown; pluginId?: string } = {}) {
   const pluginId = opts.pluginId ?? 'acme-notes';
@@ -62,19 +64,30 @@ function reset(): void {
   dispose();
 }
 
-/** A started and finished code root following the pipeline, and a task that depends on it. */
-function job(): { root: TaskRow; dependent: TaskRow } {
+type PartOpts = { title?: string; groupId?: string; ownerUserId?: string; project?: string; deps?: string[]; done?: boolean };
+
+/** A code root following the pipeline, started (its copy frozen) and, unless `done: false`, finished. */
+function part(opts: PartOpts = {}): TaskRow {
   const rootId = randomUUID();
-  dbApi.createTask(rootId, 'Add the export', 'tester', { type: 'code', pipeline: pipelineId });
+  dbApi.createTask(rootId, opts.title ?? 'Add the export', 'tester', {
+    type: 'code', pipeline: pipelineId, groupId: opts.groupId ?? null, ownerUserId: opts.ownerUserId ?? null,
+    project: opts.project ?? null, deps: opts.deps ?? [],
+  });
   dbApi.updateTaskStatus(rootId, 'IN_PROGRESS');
   // The first launch freezes the chain's copy.
   const missionId = randomUUID();
   dbApi.createMission(missionId, 'tester', 'plugin job steps');
   dbApi.assignTaskMission(rootId, missionId);
-  dbApi.updateTaskStatus(rootId, 'DONE', { doneComment: 'done' });
+  if (opts.done !== false) dbApi.updateTaskStatus(rootId, 'DONE', { doneComment: 'done' });
+  return dbApi.getTask(rootId)!;
+}
+
+/** A started and finished code root following the pipeline, and a task that depends on it. */
+function job(opts: PartOpts = {}): { root: TaskRow; dependent: TaskRow } {
+  const root = part(opts);
   const dependentId = randomUUID();
-  dbApi.createTask(dependentId, 'Next', 'tester', { type: 'chore', deps: [rootId] });
-  return { root: dbApi.getTask(rootId)!, dependent: dbApi.getTask(dependentId)! };
+  dbApi.createTask(dependentId, 'Next', 'tester', { type: 'chore', deps: [root.id], ownerUserId: opts.ownerUserId ?? null });
+  return { root, dependent: dbApi.getTask(dependentId)! };
 }
 
 test('the frozen copy records the plugin, and a registered kind runs once the parts are complete', async () => {
@@ -173,6 +186,58 @@ test('a remote-writing kind writes only for a step a person\'s decision covers',
   assert.equal((await runPluginStep(definition({ ...at, steps: ['mr'] }), step as never, jobView)).status, 'passed');
   assert.equal(runs, 1);
   kind.dispose();
+});
+
+test('a group id reused by another account never joins its job: own parts, own state, own identity', async () => {
+  reset();
+  const seen: { job: string; parts: string[]; owner: string | null }[] = [];
+  register(async (_ctx, j, owner) => { seen.push({ job: j.id, parts: j.parts.map((p) => p.title), owner }); return { outcome: 'pass', output: { posted: true } }; });
+  const groupId = randomUUID();
+  const mine = job({ groupId, ownerUserId: 'alice', project: 'shop', title: 'Alice part' });
+  const theirs = part({ groupId, ownerUserId: 'mallory', project: 'shop', title: 'Mallory part' });
+  const elsewhere = part({ groupId, ownerUserId: 'alice', project: 'other', title: 'Other project part' });
+  const aliceJob = pluginJobOf(mine.root);
+  assert.deepEqual(aliceJob.roots.map((r) => r.id), [mine.root.id]);
+  assert.notEqual(aliceJob.id, pluginJobOf(theirs).id);
+  assert.notEqual(aliceJob.id, pluginJobOf(elsewhere).id);
+  assert.notEqual(aliceJob.id, groupId);
+
+  assert.equal(await advancePluginJob(aliceJob), 'passed');
+  assert.deepEqual(seen, [{ job: aliceJob.id, parts: ['Alice part'], owner: 'alice' }]);
+  // Mallory's job has its own state: Alice's pass does not release it.
+  assert.equal(dbApi.listPluginJobSteps(pluginJobOf(theirs).id).length, 0);
+  assert.equal(taskDepsGate(mine.dependent).ok, true);
+  const malloryDependent = randomUUID();
+  dbApi.createTask(malloryDependent, 'Next', 'tester', { type: 'chore', deps: [theirs.id], ownerUserId: 'mallory' });
+  assert.equal(taskDepsGate(dbApi.getTask(malloryDependent)!).ok, false);
+});
+
+test('a later part of the job is never held by its plugin steps; a dependent outside it is', async () => {
+  reset();
+  register(PASS);
+  const groupId = randomUUID();
+  const first = part({ groupId, ownerUserId: 'alice', title: 'First part' });
+  const secondId = randomUUID();
+  dbApi.createTask(secondId, 'Second part', 'tester', { type: 'code', pipeline: pipelineId, groupId, ownerUserId: 'alice', deps: [first.id] });
+  const outsideId = randomUUID();
+  dbApi.createTask(outsideId, 'After the job', 'tester', { type: 'chore', deps: [first.id, secondId], ownerUserId: 'alice' });
+
+  // The second part may start: the plugin steps wait for it, not the reverse.
+  assert.equal(taskDepsGate(dbApi.getTask(secondId)!).ok, true);
+  assert.equal(await advancePluginJob(pluginJobOf(first)), 'idle');
+  assert.equal(taskDepsGate(dbApi.getTask(outsideId)!).ok, false);
+
+  // It runs and ends; the job's plugin steps run and release the dependent outside it.
+  dbApi.updateTaskStatus(secondId, 'IN_PROGRESS');
+  const missionId = randomUUID();
+  dbApi.createMission(missionId, 'tester', 'plugin job steps');
+  dbApi.assignTaskMission(secondId, missionId);
+  dbApi.updateTaskStatus(secondId, 'DONE', { doneComment: 'done' });
+  const outsideHeld = taskDepsGate(dbApi.getTask(outsideId)!);
+  assert.equal(outsideHeld.ok, false);
+  assert.match(outsideHeld.ok ? '' : outsideHeld.waitingFor ?? '', /plugin step "summary"/);
+  assert.equal(await advancePluginJob(pluginJobOf(first)), 'passed');
+  assert.equal(taskDepsGate(dbApi.getTask(outsideId)!).ok, true);
 });
 
 test('a plugin that went away makes the job wait, never a built-in fallback, and it runs once the plugin is back', async () => {

@@ -241,7 +241,8 @@ export async function advancePluginJob(job: PluginJob): Promise<'idle' | 'reopen
         plugin_id: kind?.pluginId ?? null, plugin_version: kind?.pluginVersion ?? null,
         notified: row?.notified ?? 0, started_at: startedAt, finished_at: null,
       });
-      const result = await runPluginStep(plan.definition, step, jobView(job, plan.definition, rows), job.roots[0]!.owner_user_id ?? null);
+      // The callback acts as the owner of the root whose frozen copy supplied these steps.
+      const result = await runPluginStep(plan.definition, step, jobView(job, plan.definition, rows), plan.root.owner_user_id ?? null);
       // A waiting step stays notified while it keeps waiting; a new failure is told.
       const alreadyTold = result.status === 'waiting' && row?.status === 'waiting' && row.notified === 1;
       const stored: Omit<PluginJobStepRow, 'updated_at'> = {
