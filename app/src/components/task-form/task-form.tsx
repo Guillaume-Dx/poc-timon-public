@@ -38,8 +38,9 @@ import { useAttachmentItems } from '@/components/use-attachment-items';
 import { DetailShell } from '@/components/detail-shell';
 import { useTaskForm, type TaskFormAgent, type TaskFormValue } from './task-form-context';
 import {
-  buildBody, buildInitial, formProblems, NO_FALLBACK, PERMISSION_MODES, PIPELINES, PRIORITIES, tabCounts, tabOfProblem,
-  TASK_FORM_TABS, TASK_TYPES, type FormProblem, type FormState, type TaskFormTab, type TaskStatus,
+  buildBody, buildInitial, formProblems, NO_FALLBACK, PERMISSION_MODES, PRIORITIES, tabCounts, tabOfProblem,
+  TASK_FORM_TABS, TASK_TYPES, taskPipelineChoices, type FormProblem, type FormState, type TaskFormTab,
+  type TaskPipelineListed, type TaskStatus,
 } from './task-form-model';
 import {
   AgentPicker, AttachmentsField, ChoiceSelect, type ChoiceOption, ChipToggles, DepsList, DescriptionField, Field,
@@ -79,6 +80,8 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
   const [skills, setSkills] = useState<SkillSummary[]>([]);
   const [mcps, setMcps] = useState<McpSummary[]>([]);
   const [existingTasks, setExistingTasks] = useState<DepCandidate[]>([]);
+  /** The account's Kanban pipelines, offered after the built-ins. */
+  const [pipelines, setPipelines] = useState<TaskPipelineListed[]>([]);
   const catalog = useBackendCatalog();
   const live = useTaskPendingPermission(isEdit ? task : null);
   const waiting = live.pending ? pendingPermissionLine(live.pending, live.now) : null;
@@ -99,8 +102,10 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
       read<{ skills?: SkillSummary[] }>('/api/ui/skills', { skills: [] }),
       read<{ servers?: McpSummary[] }>('/api/ui/mcp', { servers: [] }),
       read<{ tasks?: DepCandidate[] }>('/api/ui/tasks', { tasks: [] }),
-    ]).then(([ar, sr, mr, tr]) => {
+      read<{ pipelines?: TaskPipelineListed[] }>('/api/ui/kanban/pipelines', { pipelines: [] }),
+    ]).then(([ar, sr, mr, tr, pr]) => {
       if (cancelled) return;
+      setPipelines(Array.isArray(pr.pipelines) ? pr.pipelines : []);
       const list = ar.agents ?? [];
       setReadAgents(list);
       setSkills(sr.skills ?? []);
@@ -132,6 +137,8 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
     [existingTasks, task?.id, form.deps],
   );
   const counts = tabCounts(form, files.items.length);
+  const pipelineOptions = taskPipelineChoices(pipelines, form.pipeline)
+    .map((c) => ({ value: c.value, label: 'labelKey' in c ? t(c.labelKey) : c.label }));
 
   // The TO DO idea the task carries out, read for its text.
   const todoId = /^[1-9]\d*$/.test(form.todo_id.trim()) ? Number(form.todo_id.trim()) : null;
@@ -246,14 +253,16 @@ function TaskForm({ host }: { host: TaskFormValue }): ReactElement {
           {form.type === 'code' && (
             <SummaryRow label={t('taskForm.pipeline.label')} htmlFor={isEdit ? undefined : ids.pipeline}>
               {isEdit ? (
-                <span title={t('taskForm.pipeline.fixed')} className="truncate">{t(`taskForm.pipeline.${form.pipeline}`)}</span>
+                <span title={t('taskForm.pipeline.fixed')} className="truncate">
+                  {pipelineOptions.find((o) => o.value === form.pipeline)?.label ?? form.pipeline}
+                </span>
               ) : (
                 <ChoiceSelect
                   className={FIELD_PAPER_CLASS}
                   id={ids.pipeline}
                   label={t('taskForm.pipeline.label')}
                   value={form.pipeline}
-                  options={PIPELINES.map((p) => ({ value: p, label: t(`taskForm.pipeline.${p}`) }))}
+                  options={pipelineOptions}
                   onChange={(v) => update('pipeline', v)}
                 />
               )}

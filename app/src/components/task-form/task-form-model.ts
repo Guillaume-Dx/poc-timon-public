@@ -11,6 +11,8 @@ export type TaskType = 'code' | 'review' | 'merge' | 'research' | 'doc' | 'chore
 
 export type TaskStatus = 'PENDING' | 'IN_PROGRESS' | 'DONE' | 'BLOCKED';
 
+/** The built-in pipelines; a code task may also name a pipeline of the
+ *  person's own by its id (`/kanban/pipelines`). */
 export type TaskPipeline = 'full' | 'code-self' | 'code-group';
 
 /** The task a form edits, as the board and the agent pages hold it (the daemon's row). */
@@ -69,8 +71,9 @@ export type TaskFormBody = {
   extra_skills: string[];
   extra_mcp_servers: string[];
   extra_allowed_tools: string[];
-  /** Creation only: the daemon sets a task's pipeline once. */
-  pipeline?: TaskPipeline | null;
+  /** Creation only: the daemon sets a task's pipeline once. A built-in or the
+   *  id of a pipeline of the person's own, which the daemon checks again. */
+  pipeline?: string | null;
   /** The TO DO idea this task carries out; `null` detaches it. */
   todo_id: number | null;
 };
@@ -117,7 +120,8 @@ export type FormState = {
   extra_skills: string[];
   extra_mcp_servers: string[];
   extra_allowed_tools: string;
-  pipeline: TaskPipeline;
+  /** A built-in, or the id of a pipeline of the person's own. */
+  pipeline: string;
   /** Digits as typed; `''` = no idea linked. */
   todo_id: string;
 };
@@ -137,8 +141,36 @@ export function toLocalInputValue(ms: number): string {
   return d.toISOString().slice(0, 16);
 }
 
-function asPipeline(raw: string | null | undefined): TaskPipeline {
-  return (PIPELINES as readonly string[]).includes(raw ?? '') ? raw as TaskPipeline : 'full';
+/** A task's stored pipeline, else `full` (the daemon's default). */
+function asPipeline(raw: string | null | undefined): string {
+  return typeof raw === 'string' && raw.trim() !== '' ? raw : 'full';
+}
+
+export function isBuiltinTaskPipeline(id: string): id is TaskPipeline {
+  return (PIPELINES as readonly string[]).includes(id);
+}
+
+/** A Kanban pipeline as the daemon lists it, reduced to what the form names. */
+export type TaskPipelineListed = { id: string; name: string; builtin: boolean };
+
+/** One choice of the pipeline menu: a built-in by its translation key, a
+ *  pipeline of the person's own by the name they gave it. */
+export type TaskPipelineChoice = { value: string; labelKey: string } | { value: string; label: string };
+
+/**
+ * The pipeline menu of a new code task: the built-ins first (always, even
+ * when the daemon's list could not be read), then the person's own by name.
+ * `current` keeps a stored id the list does not have, so an edited task
+ * still names its pipeline.
+ */
+export function taskPipelineChoices(listed: readonly TaskPipelineListed[], current?: string): TaskPipelineChoice[] {
+  const mine = listed.filter((p) => !p.builtin && !isBuiltinTaskPipeline(p.id)).sort((a, b) => a.name.localeCompare(b.name));
+  const out: TaskPipelineChoice[] = [
+    ...PIPELINES.map((id) => ({ value: id, labelKey: `taskForm.pipeline.${id}` })),
+    ...mine.map((p) => ({ value: p.id, label: p.name })),
+  ];
+  if (current && !out.some((c) => c.value === current)) out.push({ value: current, label: current });
+  return out;
 }
 
 export function buildInitial(

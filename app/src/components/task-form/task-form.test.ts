@@ -91,6 +91,12 @@ async function mount(opts: {
     if (url === '/api/ui/agents') return json({ agents: AGENTS });
     if (url === '/api/ui/skills') return json({ skills: [{ id: 'tdd' }, { id: 'git-publish' }] });
     if (url === '/api/ui/mcp') return json({ servers: [] });
+    if (url === '/api/ui/kanban/pipelines') {
+      return json({ pipelines: [
+        { id: 'full', name: 'Code, review, merge, doc', builtin: true },
+        { id: 'ui-flow', name: 'UI change', builtin: false },
+      ] });
+    }
     if (/\/attachments$/.test(url) && method === 'GET') return json({ attachments: stored });
     if (opts.refuse && /\/attachments(\/[^/]+)?$/.test(url) && method !== 'GET') {
       return json({ error: DAEMON_TEXT, code: 'attachment_failed' }, 500);
@@ -543,4 +549,26 @@ test('the popup lays its zones out on DetailShell: header, body, attachments, ra
   } finally {
     await m.unmount();
   }
+});
+
+test('a new code task offers the account\'s pipelines after the built-ins, full by default, and sends the one picked', async () => {
+  const m = await mount();
+  try {
+    await m.setValue(m.title(), 'Restyle the filters');
+    await m.click(m.$('button[aria-label^="Type:"]'));
+    await m.until(() => !!m.$('[data-choice="code"]'), 'the type choices');
+    await m.click(m.$('[data-choice="code"]'));
+    const trigger = () => m.$('button[aria-label^="Pipeline:"]');
+    await m.until(() => !!trigger(), 'the pipeline field of a code task');
+    assert.match(trigger()?.textContent ?? '', /Full: code → review → merge/);
+    await m.click(trigger());
+    await m.until(() => !!m.$('[data-choice="ui-flow"]'), 'the account\'s pipeline in the list');
+    const values = Array.from(document.querySelectorAll('[data-choice]')).map((el) => el.getAttribute('data-choice'));
+    assert.deepEqual(values, ['full', 'code-self', 'code-group', 'ui-flow']);
+    assert.equal(m.$('[data-choice="ui-flow"]')?.textContent, 'UI change');
+    await m.click(m.$('[data-choice="ui-flow"]'));
+    await m.click(m.button('Create task'));
+    await m.until(() => m.calls.some((c) => c.method === 'POST'), 'the creation request');
+    assert.equal(m.calls.find((c) => c.method === 'POST')!.body!.pipeline, 'ui-flow');
+  } finally { await m.unmount(); }
 });
