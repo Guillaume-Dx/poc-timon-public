@@ -21,7 +21,8 @@ import { dbApi, type ChainApprovalRow, type TaskRow } from '../../db.js';
 import { APPROVAL_COMMENT_MAX } from '../../chain-approval.js';
 import { recordApprovalDecision, type ApprovalDecision } from '../../chain-approval-flow.js';
 import { runTaskChain } from '../../task-chain.js';
-import { isSessionAuth, requireAuth, type RequestAuth } from '../../users/identity.js';
+import { isSessionAuth, requireAuth, viewerFromRequest, type RequestAuth } from '../../users/identity.js';
+import { scopedDb } from '../../users/scoped-db.js';
 
 const Params = z.object({ id: z.uuid() });
 
@@ -72,7 +73,7 @@ export function pendingApprovalsByTask(): Map<string, ChainApprovalRow> {
 
 /** The view of `row` for the request's viewer. */
 export function approvalView(req: Request, row: ChainApprovalRow): ApprovalView {
-  const root = dbApi.getTask(row.root_task_id);
+  const root = scopedDb(viewerFromRequest(req)).getTask(row.root_task_id);
   const ownerId = root?.owner_user_id ?? null;
   const auth = req.auth;
   const viewer = isSessionAuth(auth) && auth.user ? { id: auth.user.id, isSuperadmin: auth.isSuperadmin } : null;
@@ -100,9 +101,9 @@ export function approvalDetail(req: Request, taskId: string): { awaiting_approva
   return { awaiting_approval: approvalView(req, row), ...(output ? { step_output: output } : {}) };
 }
 
-function listed(row: ChainApprovalRow): Record<string, unknown> {
-  const task = dbApi.getTask(row.task_id);
-  const root = dbApi.getTask(row.root_task_id);
+function listed(scope: ReturnType<typeof scopedDb>, row: ChainApprovalRow): Record<string, unknown> {
+  const task = scope.getTask(row.task_id);
+  const root = scope.getTask(row.root_task_id);
   return {
     id: row.id, task_id: row.task_id, root_task_id: row.root_task_id, step_id: row.step_id,
     iteration: row.iteration, status: row.status, requested_at: row.requested_at,
@@ -115,7 +116,7 @@ async function decide(req: Request, res: Response, decision: ApprovalDecision): 
   if (!auth) return;
   const params = Params.safeParse(req.params);
   const row = params.success ? dbApi.getChainApproval(params.data.id) : undefined;
-  if (!row || !mayResolve({ id: auth.user.id, isSuperadmin: auth.isSuperadmin }, dbApi.getTask(row.root_task_id))) {
+  if (!row || !mayResolve({ id: auth.user.id, isSuperadmin: auth.isSuperadmin }, scopedDb(viewerFromRequest(req)).getTask(row.root_task_id))) {
     res.status(404).json(apiError('not_found', 'no such approval'));
     return;
   }
@@ -148,9 +149,10 @@ export function registerApprovalRoutes(app: Router): void {
     const auth = person(req, res);
     if (!auth) return;
     const user = { id: auth.user.id, isSuperadmin: auth.isSuperadmin };
+    const scope = scopedDb(viewerFromRequest(req));
     const approvals = dbApi.listPendingChainApprovals()
-      .filter((row) => mayResolve(user, dbApi.getTask(row.root_task_id)))
-      .map(listed);
+      .filter((row) => mayResolve(user, scope.getTask(row.root_task_id)))
+      .map((row) => listed(scope, row));
     res.json({ approvals });
   });
 
