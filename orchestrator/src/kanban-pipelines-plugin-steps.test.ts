@@ -17,7 +17,9 @@ import { join } from 'node:path';
 process.env.TIMON_HOME = mkdtempSync(join(tmpdir(), 'timon-kanban-plugin-steps-test-'));
 
 const { db } = await import('./db.js');
-const { KanbanPipelineError, createKanbanPipeline, updateKanbanPipeline, writesRemotely } = await import('./kanban-pipelines.js');
+const {
+  KanbanPipelineError, createKanbanPipeline, duplicateKanbanPipeline, getKanbanPipeline, updateKanbanPipeline, writesRemotely,
+} = await import('./kanban-pipelines.js');
 const {
   registerPluginProof, registerPluginStepKind, registeredStepKind, resetStepRegistryForTests, StepRegistryError,
   withPluginRecord, listRegisteredStepKinds,
@@ -62,6 +64,15 @@ function refused(fn: () => unknown, pattern: RegExp): void {
     return;
   }
   assert.fail('expected an invalid refusal');
+}
+
+function denied(fn: () => unknown, pattern: RegExp): void {
+  assert.throws(fn, (error: unknown) => {
+    assert.ok(error instanceof KanbanPipelineError, String(error));
+    assert.equal(error.code, 'denied', error.message);
+    assert.match(error.message, pattern);
+    return true;
+  });
 }
 
 function reset(): void {
@@ -146,7 +157,38 @@ test('a kind that writes remotely makes the store record who allowed it', () => 
   }];
   assert.equal(writesRemotely({ steps: def as never }), true);
   const created = createKanbanPipeline({ name: 'MR', steps: def }, null, { checkModels: anyModel, now: () => 42 });
-  assert.deepEqual(created.definition.remoteWrites, { userId: null, name: '', at: 42 });
+  assert.deepEqual(created.definition.remoteWrites, { userId: null, name: '', at: 42, steps: ['mr'] });
+  const id = created.definition.id;
+  const at = (now: number) => ({ checkModels: anyModel, now: () => now });
+
+  // An edit that leaves the remote-writing steps as they were keeps the decision.
+  assert.deepEqual(updateKanbanPipeline(id, { name: 'MR 2' }, null, at(50)).definition.remoteWrites, created.definition.remoteWrites);
+  // Changing what a remote-writing step does is a new decision.
+  const changed = [def[0]!, { ...def[1]!, config: { title: 'elsewhere' } }];
+  assert.equal(updateKanbanPipeline(id, { steps: changed }, null, at(60)).definition.remoteWrites?.at, 60);
+  // So is adding one: the record then covers both.
+  const two = [...changed, { ...def[1]!, id: 'mr2' }];
+  assert.deepEqual(updateKanbanPipeline(id, { steps: two }, null, at(70)).definition.remoteWrites, { userId: null, name: '', at: 70, steps: ['mr', 'mr2'] });
+});
+
+test('a writer that may not decide remote writes is refused any new decision, and keeps an existing one', () => {
+  reset();
+  registerPluginStepKind('acme-forge', '0.1.0', { ...KIND, id: 'open_mr', writesRemote: true, proofs: [] }, () => ({ outcome: 'pass' }));
+  const mr = { id: 'mr', kind: 'acme-forge:open_mr', scope: 'job', output: { posted: { type: 'boolean' } }, config: { title: 'x' } };
+  const def = [{ id: 'code', kind: 'code', role: 'code', terminal: true }, mr];
+  const plugin = { checkModels: anyModel, decidesRemoteWrites: false };
+  denied(() => createKanbanPipeline({ name: 'MR', steps: def }, alice, plugin), /step "mr" writes on a remote: only a person allows that/);
+  denied(() => createKanbanPipeline({ name: 'PR', steps: [def[0], { id: 'pr', kind: 'open_pr', role: 'merge', scope: 'job', createdBy: 'pilot' },
+    { id: 'merged', kind: 'wait_remote_merge', scope: 'job', proof: [{ id: 'pr_merged' }] }] }, alice, plugin), /step "pr" writes on a remote/);
+  // A person allowed it: the plugin may edit around it, not add or change a remote-writing step.
+  const allowed = createKanbanPipeline({ name: 'MR', steps: def }, alice, { checkModels: anyModel });
+  const id = allowed.definition.id;
+  assert.deepEqual(updateKanbanPipeline(id, { name: 'Renamed' }, alice, plugin).definition.remoteWrites, allowed.definition.remoteWrites);
+  denied(() => updateKanbanPipeline(id, { steps: [...def, { ...mr, id: 'mr2' }] }, alice, plugin), /step "mr2" writes on a remote/);
+  denied(() => updateKanbanPipeline(id, { steps: [def[0], { ...mr, config: { title: 'elsewhere' } }] }, alice, plugin), /step "mr" writes on a remote/);
+  denied(() => duplicateKanbanPipeline(id, {}, alice, plugin), /step "mr" writes on a remote/);
+  // Nothing was stored by the refusals.
+  assert.equal(getKanbanPipeline(id, alice)?.definition.version, 2);
 });
 
 test('the plugin record keeps a plugin that went away, and follows a new version', () => {

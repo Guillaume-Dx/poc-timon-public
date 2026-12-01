@@ -30,7 +30,7 @@ import { dbApi, type PluginJobStepRow, type TaskRow } from './db.js';
 import { createNotification } from './notifications.js';
 import { notifyUser } from './notify.js';
 import {
-  isPluginProof, isPluginStepKind, type PipelineDefinition, type PipelineStep, type PluginConfigValue,
+  coveredRemoteSteps, isPluginProof, isPluginStepKind, type PipelineDefinition, type PipelineStep, type PluginConfigValue,
 } from './pipeline-definition.js';
 import {
   onStepRegistryChange, outputContractOf, registeredProof, registeredStepKind,
@@ -112,10 +112,11 @@ export async function runPluginStep(
   const fail = (reason: PluginStepReason, output: Record<string, unknown> | null = null): PluginStepRun => ({ status: 'failed', reason, output });
   if (!isPluginStepKind(step.kind) || !extensionsPresent(def, step)) return { status: 'waiting', reason: 'plugin_missing', output: null };
   const kind = registeredStepKind(step.kind)!;
-  // A remote write is a person's decision recorded on the definition: a
-  // copy without it (a plugin that started to write remotely since it was
-  // saved) does not write.
-  if (kind.writesRemote && !def.remoteWrites) return fail('remote_writes_unrecorded');
+  // A remote write is a person's decision recorded on the definition, step
+  // by step: a step it does not cover (a plugin that started to write
+  // remotely since the pipeline was saved, a record taken before this step
+  // joined) does not write.
+  if (kind.writesRemote && !coveredRemoteSteps(def).includes(step.id)) return fail('remote_writes_unrecorded');
   const config = step.config ?? {};
   if (configDefect(kind, config)) return fail('config_invalid');
 

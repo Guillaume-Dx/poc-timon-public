@@ -157,17 +157,21 @@ test('the plugin sees and changes only the pipelines it owns, with the routes\' 
   await other.dispose();
 });
 
-test('a job writes as the plugin too, and a remote-writing kind records the plugin as who allowed it', async () => {
+test('a plugin never allows a remote write, in a job or in a person\'s request', async () => {
   const { plugin, dispose } = await pluginWith(['kanban-pipelines:write', 'kanban-pipelines:extend'], 'acme-forge');
   plugin.kanban.pipelines.registerStepKind({ ...KIND, id: 'open_mr', writesRemote: true });
-  const created = await plugin.kanban.pipelines.create({
-    name: 'MR', steps: [{ id: 'code', kind: 'code', role: 'code', terminal: true },
-      { id: 'mr', kind: 'acme-forge:open_mr', scope: 'job', output: { posted: { type: 'boolean' } } }],
-  });
-  assert.equal(created.mine, true);
-  assert.equal(created.remoteWrites?.userId, null);
-  assert.equal(created.remoteWrites?.name, 'plugin:acme-forge');
-  assert.deepEqual(created.plugins, { 'acme-forge:open_mr': { plugin: 'acme-forge', version: '1.4.0' } });
+  const codeStep = { id: 'code', kind: 'code', role: 'code', terminal: true } as const;
+  const mr = { id: 'mr', kind: 'acme-forge:open_mr', scope: 'job', output: { posted: { type: 'boolean' } } } as const;
+  // In a job: nobody stands behind the call.
+  await assert.rejects(Promise.resolve().then(() => plugin.kanban.pipelines.create({ name: 'MR', steps: [codeStep, mr] })), code('denied'));
+  // In a request: the caller's identity is not their consent to what the plugin saves.
+  await assert.rejects(asAda(() => plugin.kanban.pipelines.create({ name: 'MR', steps: [codeStep, mr] })), code('denied'));
+  // Nor by growing a pipeline it owns, nor by duplicating one.
+  const local = await plugin.kanban.pipelines.create({ name: 'Local', steps: [codeStep] });
+  await assert.rejects(Promise.resolve().then(() => plugin.kanban.pipelines.update(local.id, { steps: [codeStep, mr] })), code('denied'));
+  await assert.rejects(asAda(() => plugin.kanban.pipelines.update(local.id, { steps: [codeStep, mr] })), code('denied'));
+  assert.equal((await plugin.kanban.pipelines.get(local.id))?.version, 1);
+  assert.equal((await plugin.kanban.pipelines.list()).some((p) => p.mine && p.remoteWrites), false);
   await dispose();
 });
 

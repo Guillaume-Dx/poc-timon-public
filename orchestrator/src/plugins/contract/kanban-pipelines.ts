@@ -64,8 +64,12 @@ export type PluginKanbanPipeline = {
   /** Owned by this plugin: `update`, `duplicate` into and `delete` reach it. */
   mine: boolean;
   steps: PluginPipelineStepDefinition[];
-  /** Who allowed the pipeline to write on a remote, when a step does. */
-  remoteWrites?: { userId: string | null; name: string; at: number };
+  /**
+   * Who allowed the pipeline to write on a remote, when a step does, and the
+   * remote-writing steps that decision covers. Always a person (or the
+   * operator): a plugin never allows a remote write.
+   */
+  remoteWrites?: { userId: string | null; name: string; at: number; steps?: string[] };
   /** Which plugin, at which version, provides each plugin kind and proof it names. */
   plugins?: Record<string, { plugin: string; version: string }>;
   createdAt: number | null;
@@ -150,7 +154,12 @@ export type PluginStepKindDefinition = {
   outputFields?: Record<string, PluginStepField>;
   /** The proofs a new step of this kind starts with in the editor; a local id is this plugin's. */
   proofs?: Array<{ id: string; field: string }>;
-  /** The kind writes on a remote system: saving a pipeline that uses it records who allowed it. */
+  /**
+   * The kind writes on a remote system. Only a person allows that, step by
+   * step, by saving the pipeline in the editor: a plugin's own write of a
+   * pipeline that adds or changes such a step is refused (`denied`), and a
+   * step no person allowed fails instead of running.
+   */
   writesRemote?: boolean;
   timeoutMs?: number;
   run(ctx: PluginStepRunContext, job: PluginStepJob): PluginStepResult | Promise<PluginStepResult>;

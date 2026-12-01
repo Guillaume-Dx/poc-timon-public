@@ -9,8 +9,9 @@
  *   REST routes' validation and error shapes: an issue names its field by path
  *   and its step by id, never a value. In a request, writing also needs the
  *   caller's account to hold `kanban-pipelines:manage`, as the routes do. A
- *   plugin never chooses a step's LLM (backend, model, fallback): that stays a
- *   person's choice in the editor. Every write is announced with the plugin as
+ *   plugin never chooses a step's LLM (backend, model, fallback), nor allows
+ *   a remote write (an `open_pr` step, a kind with `writesRemote`): those
+ *   stay a person's decisions in the editor. Every write is announced with the plugin as
  *   its origin (`kanban-pipeline-events.ts`).
  * - **Approvals.** `list` gives the pending approvals of the chains the caller
  *   reads: in a request, the root tasks that account sees; in a job, the ones
@@ -112,12 +113,11 @@ export function kanbanPipelinesFor(scope: KanbanPipelineCallerScope): ScopedKanb
   const origin = { kind: 'plugin', id: scope.pluginId } as const;
   const view = (p: KanbanPipeline) => kanbanPipelineView(p, scope.pluginId);
 
-  const writer = (): KanbanPipelineWriteOptions['remoteWriter'] => {
-    if (scope.job || !scope.viewer) return { userId: null, name: owner };
-    const user = dbApi.getUserById(scope.viewer.id);
-    return { userId: user?.id ?? null, name: user?.name ?? owner };
-  };
-  const options = (): KanbanPipelineWriteOptions => ({ authorize: llmRefusal, remoteWriter: writer() });
+  // A plugin never allows a remote write, in a job or in a person's request
+  // (calling a plugin is not consenting to what it saves): the store refuses
+  // any definition whose remote-writing steps a person did not allow as they
+  // are. A person allows them by duplicating the pipeline in the editor.
+  const options = (): KanbanPipelineWriteOptions => ({ authorize: llmRefusal, decidesRemoteWrites: false });
 
   /** The store's refusal, in the facade's terms. */
   const translated = (err: unknown, steps: unknown): never => {

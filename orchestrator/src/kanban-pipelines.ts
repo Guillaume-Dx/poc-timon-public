@@ -26,7 +26,7 @@ import { catalogBackend, catalogClaimsModel } from './backends/catalog.js';
 import { installedProfiles } from './backends/registry.js';
 import { baseBackendId } from './backends/instance-id.js';
 import {
-  isPluginProof, isPluginStepKind, opensPullRequest, pipelineDefinitionSchema, pipelineStepSchema, requiresApproval,
+  coveredRemoteSteps, isPluginProof, isPluginStepKind, opensPullRequest, pipelineDefinitionSchema, pipelineStepSchema, requiresApproval,
   type OutputField, type PipelineDefinition, type PipelineStep, type PluginConfigValue,
 } from './pipeline-definition.js';
 import {
@@ -85,10 +85,13 @@ export type KanbanPipelineWriteOptions = {
    */
   authorize?: (definition: PipelineDefinition) => string | null;
   /**
-   * Who allows the remote writes when the writer is not an account (a
-   * plugin's job): recorded as is instead of the viewer's account.
+   * Whether this writer may decide that the pipeline writes on a remote
+   * (default: yes, a person through the routes, the operator's CLI). `false`
+   * for a plugin: a definition that needs a new decision (a remote-writing
+   * step created, changed or added) is then `denied`, so only a person
+   * ever allows a remote write.
    */
-  remoteWriter?: { userId: string | null; name: string };
+  decidesRemoteWrites?: boolean;
 };
 
 /** Runs `opts.authorize` on a definition about to be stored. */
@@ -385,10 +388,16 @@ function pluginIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
   return issues;
 }
 
+/** The steps of `def` through which the daemon writes on a remote: an
+ *  `open_pr` step, or a plugin step whose kind declares `writesRemote`. */
+export function remoteWritingSteps(def: Pick<PipelineDefinition, 'steps'>): PipelineStep[] {
+  return def.steps.filter((s) => s.kind === 'open_pr' || (isPluginStepKind(s.kind) && registeredStepKind(s.kind)?.writesRemote === true));
+}
+
 /** Does saving `def` decide that the daemon writes on a remote (a forge, a
  *  plugin's remote system)? Then the store records who allowed it. */
 export function writesRemotely(def: Pick<PipelineDefinition, 'steps'>): boolean {
-  return opensPullRequest(def) || def.steps.some((s) => isPluginStepKind(s.kind) && registeredStepKind(s.kind)?.writesRemote === true);
+  return opensPullRequest(def) || remoteWritingSteps(def).length > 0;
 }
 
 /**
@@ -548,25 +557,40 @@ function claimedId(id: string): void {
   }
 }
 
-type RemoteWrites = NonNullable<PipelineDefinition['remoteWrites']>;
 
 /**
- * Who allowed the pipeline to write on the forge, for a definition with an
- * `open_pr` step or a plugin step whose kind writes remotely: `kept` when it already had that permission (an edit keeps the
- * first decision), else the writer, now. Read from the caller of the write,
- * never from the body (whose schemas have no such field): the operator (the
- * daemon token, an install without accounts) is recorded with no user.
+ * Who allowed the pipeline to write on a remote, for a definition with an
+ * `open_pr` step or a plugin step whose kind writes remotely. The record of
+ * `current` (the stored definition, on an edit) is kept while every
+ * remote-writing step of `def` is one it covers, unchanged: an edit elsewhere
+ * keeps the first decision. Anything else (a new pipeline, a duplicate, a
+ * remote-writing step added or changed) is a new decision: the writer's, now,
+ * read from the caller of the write, never from the body (whose schemas have
+ * no such field); the operator (the daemon token, an install without
+ * accounts) is recorded with no user. A writer that may not decide
+ * (`decidesRemoteWrites: false`, a plugin) is refused instead.
  */
 function remoteWritesOf(
-  def: PipelineDefinition, kept: RemoteWrites | undefined, viewer: DbViewer | null | undefined, now: number,
-  writer?: KanbanPipelineWriteOptions['remoteWriter'],
+  def: PipelineDefinition, current: PipelineDefinition | undefined, viewer: DbViewer | null | undefined, now: number,
+  opts: KanbanPipelineWriteOptions,
 ): PipelineDefinition {
   const { remoteWrites: _dropped, ...rest } = def;
-  if (!writesRemotely(def)) return rest;
-  if (kept) return { ...rest, remoteWrites: kept };
-  if (writer) return { ...rest, remoteWrites: { userId: writer.userId, name: writer.name.slice(0, 200), at: now } };
+  const remote = remoteWritingSteps(def);
+  if (remote.length === 0) return rest;
+  const steps = remote.map((s) => s.id);
+  if (current?.remoteWrites) {
+    const covered = new Set(coveredRemoteSteps(current));
+    const before = new Map(current.steps.map((s) => [s.id, JSON.stringify(s)]));
+    if (remote.every((s) => covered.has(s.id) && before.get(s.id) === JSON.stringify(s))) {
+      return { ...rest, remoteWrites: { ...current.remoteWrites, steps } };
+    }
+  }
+  if (opts.decidesRemoteWrites === false) {
+    const step = remote.find((s) => !current?.remoteWrites || !coveredRemoteSteps(current).includes(s.id)) ?? remote[0]!;
+    throw new KanbanPipelineError('denied', `step "${step.id}" writes on a remote: only a person allows that, by saving or duplicating the pipeline in the editor`);
+  }
   const user = viewer ? dbApi.getUserById(viewer.id) : undefined;
-  return { ...rest, remoteWrites: { userId: user?.id ?? null, name: (user?.name ?? '').slice(0, 200), at: now } };
+  return { ...rest, remoteWrites: { userId: user?.id ?? null, name: (user?.name ?? '').slice(0, 200), at: now, steps } };
 }
 
 function store(def: PipelineDefinition, ownerUserId: string | null, now: number): KanbanPipeline {
@@ -589,7 +613,7 @@ export function createKanbanPipeline(
   const id = body.id ?? freeIdFrom(body.name);
   const def = authorized(validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels), opts);
   const now = (opts.now ?? Date.now)();
-  return store(remoteWritesOf(def, undefined, viewer, now, opts.remoteWriter), viewer?.id ?? null, now);
+  return store(remoteWritesOf(def, undefined, viewer, now, opts), viewer?.id ?? null, now);
 }
 
 /**
@@ -623,9 +647,10 @@ export function updateKanbanPipeline(
   }, opts.checkModels);
   authorized(def, opts);
   const now = (opts.now ?? Date.now)();
-  // A pipeline that already wrote on the forge keeps who allowed it; one that
-  // starts to now records this writer, and one that stops drops the record.
-  def = remoteWritesOf(def, current?.definition.remoteWrites, viewer, now, opts.remoteWriter);
+  // A pipeline that already wrote on a remote keeps who allowed it while its
+  // remote-writing steps stay as they were; one that starts to, or changes or
+  // adds such a step, records this writer, and one that stops drops the record.
+  def = remoteWritesOf(def, current?.definition, viewer, now, opts);
   if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
   }
@@ -654,7 +679,7 @@ export function duplicateKanbanPipeline(
   const def = authorized(validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels), opts);
   // The copy keeps the steps, not the decision: whoever duplicates allows it anew.
   const now = (opts.now ?? Date.now)();
-  return store(remoteWritesOf(def, undefined, viewer, now, opts.remoteWriter), viewer?.id ?? null, now);
+  return store(remoteWritesOf(def, undefined, viewer, now, opts), viewer?.id ?? null, now);
 }
 
 /**

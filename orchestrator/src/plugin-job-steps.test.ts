@@ -152,6 +152,29 @@ test('a run that outlives its time or throws is a fail, and its error text is ne
   assert.ok(!notes.some((n) => n.body.includes('ghp_leaked_value')));
 });
 
+test('a remote-writing kind writes only for a step a person\'s decision covers', async () => {
+  reset();
+  let runs = 0;
+  const kind = registerPluginStepKind('acme-forge', '1.0.0', {
+    id: 'open_mr', label: 'Open a merge request', scope: 'job', writesRemote: true, outputFields: { posted: { type: 'boolean' } },
+  }, async () => { runs++; return { outcome: 'pass', output: { posted: true } }; });
+  const step = { id: 'mr', kind: 'acme-forge:open_mr', scope: 'job', output: { posted: { type: 'boolean' } }, proof: [] };
+  const definition = (remoteWrites?: Record<string, unknown>) => ({
+    id: 'forge', name: 'Forge', version: 1, builtin: false,
+    steps: [{ id: 'code', kind: 'code', role: 'code', terminal: true, proof: [] }, step],
+    ...(remoteWrites ? { remoteWrites } : {}),
+  }) as never;
+  const jobView = { id: 'j', project: null, pipeline: { id: 'forge', version: 1 }, parts: [], outputs: {} };
+  const at = { userId: 'alice', name: 'Alice', at: 1 };
+  for (const record of [undefined, at, { ...at, steps: [] }, { ...at, steps: ['other'] }]) {
+    assert.equal((await runPluginStep(definition(record), step as never, jobView)).reason, 'remote_writes_unrecorded', JSON.stringify(record));
+  }
+  assert.equal(runs, 0);
+  assert.equal((await runPluginStep(definition({ ...at, steps: ['mr'] }), step as never, jobView)).status, 'passed');
+  assert.equal(runs, 1);
+  kind.dispose();
+});
+
 test('a plugin that went away makes the job wait, never a built-in fallback, and it runs once the plugin is back', async () => {
   reset();
   const { root, dependent } = job();

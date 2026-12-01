@@ -292,11 +292,18 @@ export type PluginRecord = z.output<typeof pluginRecordSchema>;
  * request), and when. Set by the store from the caller of the write, never
  * from what the caller sent (`kanban-pipelines.ts`): `userId` is null for the
  * operator (the daemon token, an install without accounts).
+ *
+ * `steps` names the remote-writing steps that decision covers, as they were
+ * when it was taken: the store records a new decision as soon as one of them
+ * changes or another joins, and the plugin step runner writes only for a step
+ * listed here. A record without it (one saved before plugin steps existed)
+ * covers the `open_pr` steps alone.
  */
 export const remoteWritesSchema = z.strictObject({
   userId: z.string().min(1).max(200).nullable(),
   name: z.string().max(200),
   at: z.number().int().min(0),
+  steps: z.array(slug).max(MAX_STEPS).optional(),
 });
 
 export const pipelineDefinitionSchema = z.strictObject({
@@ -581,6 +588,12 @@ export function githubSteps(def: Pick<PipelineDefinition, 'steps'>): Partial<Rec
 /** Does the pipeline land its job through a pull request (`open_pr`)? */
 export function opensPullRequest(def: { steps: readonly { kind: string }[] }): boolean {
   return def.steps.some((s) => s.kind === 'open_pr');
+}
+
+/** The remote-writing step ids a person allowed (`remoteWritesSchema.steps`). */
+export function coveredRemoteSteps(def: Pick<PipelineDefinition, 'steps' | 'remoteWrites'>): string[] {
+  if (!def.remoteWrites) return [];
+  return def.remoteWrites.steps ?? def.steps.filter((s) => s.kind === 'open_pr').map((s) => s.id);
 }
 
 /** Does the step wait for a person's approval once its other proofs pass? */
