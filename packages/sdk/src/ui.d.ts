@@ -2419,9 +2419,10 @@ declare module '@timon/ui' {
   };
   /**
    * The Kanban pipelines editor (client API 21), the body of the
-   * `/kanban/pipelines` page. The page reads the pipelines, keeps the
-   * selection and resolves the roles against the project in context; the
-   * occupant of `kanban.pipeline.editor` paints and calls the gestures.
+   * `/kanban/pipelines` page. The page reads and writes the pipelines, keeps
+   * the selection and one draft per pipeline, and resolves the roles against
+   * the project in context; the occupant of `kanban.pipeline.editor` paints
+   * and calls the gestures.
    */
   export type PipelineEditorValue = {
     /** Built-ins first, in the daemon's order, then the account's own. */
@@ -2437,9 +2438,38 @@ declare module '@timon/ui' {
     project: string | null;
     /** Role → the agent that runs it on `project`; empty without a project. */
     agents: Readonly<Record<string, string>>;
-    /** Nothing can be changed from the editor. */
+    /** The account may create, change and delete its pipelines (`kanban-pipelines:manage`). */
+    canEdit: boolean;
+    /** The selected pipeline cannot be changed: no right to, or a built-in (duplicate it first). */
     readOnly: boolean;
+    /** Reads the list again; unsaved changes stay. */
     reload(): Promise<void>;
+    /** The selected pipeline has unsaved changes; `selected` shows them. */
+    dirty: boolean;
+    /** Every pipeline with unsaved changes: the page keeps one draft per pipeline. */
+    dirtyIds: readonly string[];
+    /** Replaces the selected pipeline's draft whole: keep every field of a step you do not change. */
+    edit(next: { name: string; steps: KanbanPipelineStep[] }): void;
+    /** Saves the selected draft (created, or changed from the version it was read at); false when refused. */
+    save(): Promise<boolean>;
+    /** Drops the selected pipeline's unsaved changes. */
+    discard(): void;
+    /** Settles a conflict: reads the list again, then drops the draft that conflicted (that one only); `saving` is true while it reads, so disable Reload too; false (draft and conflict kept, `writeError` says why) when the read failed. */
+    resolveConflict(): Promise<boolean>;
+    /** Starts a new pipeline, one code step, version 0 until saved. */
+    create(name: string): void;
+    /** Copies a pipeline into a new one of the account, then selects it. */
+    duplicate(id: string, name?: string): Promise<boolean>;
+    /** Deletes one of the account's pipelines: confirm it with the person first. */
+    remove(id: string): Promise<boolean>;
+    /** A write or a conflict reload is running: `edit` changes nothing until it ends, disable your fields. */
+    saving: boolean;
+    /** The last save of a stored pipeline found it changed elsewhere: offer `resolveConflict()`. A refused create is only a `writeError`: the draft stays, rename and save again. */
+    conflict: boolean;
+    /** Why the last write of the selected pipeline was refused, in the reader's language. */
+    writeError: string | null;
+    /** The issues of the last refused save: the path of the field and, for a step, its id. */
+    issues: ReadonlyArray<{ path: Array<string | number>; message: string; step?: string }>;
   };
   /** The state of the Kanban pipelines editor, for a `kanban.pipeline.editor` occupant (client API 21); `null` outside the page. */
   export function usePipelineEditor(): PipelineEditorValue | null;
