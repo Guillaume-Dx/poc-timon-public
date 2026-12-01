@@ -32,7 +32,7 @@ import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
 import { getKanbanPipelineForAccount } from './kanban-pipelines.js';
 import { missionOverrideAuthority, pipelineLlmRefusal } from './users/privileged-overrides.js';
-import { isBuiltinPipelineId } from './pipeline-modes.js';
+import { builtinDefinitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission } from './agent.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
@@ -43,7 +43,12 @@ import {
   validateSeriesPlanAnswer,
   seriesPlanCommands,
   planGroupNames,
+  planPipelineIds,
+  partPipeline,
+  pipelineRoleModels,
   PIPELINE_BY_MODE,
+  type PlanPipelineLookup,
+  type PlanPipelineRole,
   type SeriesPlanAnswer,
   type SeriesPlanRoleConfig,
   type SeriesPlanVolet,
@@ -1332,6 +1337,46 @@ function planPipelineRefusal(missionId: string, id: string): string | null {
 }
 
 /**
+ * The steps of a pipeline as the account a series plan was answered for sees
+ * it: a built-in's definition, else that account's pipeline, else null. The
+ * plan reads its roles from them, so a role the chosen pipeline never runs is
+ * refused rather than set for nothing.
+ */
+function planPipelineLookup(missionId: string): PlanPipelineLookup {
+  const owner = dbApi.getMission(missionId)?.owner_user_id ?? null;
+  return (id) => {
+    if (isBuiltinPipelineId(id)) return builtinDefinitionFor(id);
+    try {
+      return getKanbanPipelineForAccount(id, owner)?.definition ?? null;
+    } catch {
+      return null;
+    }
+  };
+}
+
+/** The pipelines a plan named, with the roles they run and the models their
+ *  steps set, handed back to the pilot. Absent when the plan named none, so an
+ *  answer that does not use the field reads as before. */
+type PlanPipelinesSummary = {
+  series: { id: string; roles: PlanPipelineRole[] } | null;
+  groups: Record<string, { id: string; roles: PlanPipelineRole[] }>;
+};
+
+function planPipelinesSummary(
+  plan: SeriesPlanAnswer, volets: readonly SeriesPlanVolet[], lookup: PlanPipelineLookup,
+): PlanPipelinesSummary | null {
+  if (planPipelineIds(plan, volets).length === 0) return null;
+  const describe = (id: string) => ({ id, roles: pipelineRoleModels(lookup(id)?.steps ?? []) });
+  const series = partPipeline(plan, undefined);
+  const groups: PlanPipelinesSummary['groups'] = {};
+  for (const name of planGroupNames(volets)) {
+    const id = plan.groups?.[name]?.pipeline;
+    if (id !== undefined) groups[name] = describe(id);
+  }
+  return { series: series ? describe(series) : null, groups };
+}
+
+/**
  * Completes a `series_plan` form's decision before it goes to the agent:
  * validates the answer, then ADDS the exact `timon` commands that materialize
  * the plan.
@@ -1350,7 +1395,8 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
   const volets = (Array.isArray(form.volets) ? form.volets : []) as SeriesPlanVolet[];
   // A group the form never showed is a setting the user never saw: refused
   // like an unknown mode, not dropped.
-  const defect = validateSeriesPlanAnswer(updated.plan, planGroupNames(volets));
+  const lookup = planPipelineLookup(p.mission_id);
+  const defect = validateSeriesPlanAnswer(updated.plan, planGroupNames(volets), lookup);
   if (defect) {
     console.log(`[permissions] invalid series plan (mission ${p.mission_id.slice(0, 8)}) — ${defect}`);
     return {
@@ -1365,9 +1411,11 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
   // A pipeline of the person's own: its shape passed above, whether they may
   // use it is judged here, with the account the card was answered for. The
   // task creation judges it again against the pilot's token.
-  const pipelineRefusal = plan.pipeline !== undefined && !isBuiltinPipelineId(plan.pipeline)
-    ? planPipelineRefusal(p.mission_id, plan.pipeline)
-    : null;
+  // Every pipeline it names, the series one and each group's.
+  const pipelineRefusal = planPipelineIds(plan, volets)
+    .filter((id) => !isBuiltinPipelineId(id))
+    .map((id) => planPipelineRefusal(p.mission_id, id))
+    .find((refusal) => refusal !== null) ?? null;
   if (pipelineRefusal) {
     console.log(`[permissions] series plan pipeline refused (mission ${p.mission_id.slice(0, 8)}) — ${pipelineRefusal}`);
     return {
@@ -1403,7 +1451,9 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
         + `call \`kanban_plan\` again, with another \`branch\` or none.`,
     };
   }
-  const commands = seriesPlanCommands(plan, volets, landing);
+  const commands = seriesPlanCommands(plan, volets, landing, lookup);
+  const pipelines = planPipelinesSummary(plan, volets, lookup);
+  const withPipelines = pipelines ? { pipelines } : {};
   // Read again by the pull request's `Fixes`/`Refs` (`issue-closing.ts`).
   if (landing && landing.projectMode === 'pr' && typeof plan.resolves_issues === 'boolean') {
     try { dbApi.setSeriesResolvesIssues(p.mission_id, plan.resolves_issues); } catch (err) {
@@ -1428,7 +1478,7 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
     behavior: 'allow',
     updatedInput: landing
       ? {
-        ...updated, plan, commands,
+        ...updated, plan, commands, ...withPipelines,
         integration: {
           mode: landing.projectMode === 'local' ? 'branch' : 'pr',
           branch: landing.branch, base_ref: landing.baseRef, note: landing.note,
@@ -1437,7 +1487,7 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
             : {}),
         },
       }
-      : { ...updated, plan, commands },
+      : { ...updated, plan, commands, ...withPipelines },
   };
 }
 
@@ -1592,13 +1642,22 @@ export function buildContinuation(p: Omit<Pending, 'resolve'>, final: Permission
         ...Object.entries(updated.plan.roles ?? {}).map(([role, cfg]) => describe(role, cfg, 'inherits from the project role')),
         // Per-group settings (TODO #433): the series role is their default.
         ...Object.entries(updated.plan.groups ?? {}).flatMap(([group, cfgs]) =>
-          Object.entries(cfgs).map(([role, cfg]) => describe(`group \`${group}\`, ${role}`, cfg, 'inherits from the series role'))),
+          Object.entries(cfgs).flatMap(([role, cfg]) => (role === 'pipeline' || typeof cfg !== 'object'
+            ? []
+            : [describe(`group \`${group}\`, ${role}`, cfg, 'inherits from the series role')]))),
       ].join('\n');
+      // The pipelines named in the card: which one each part runs through.
+      const pipelineLines = [
+        ...(updated.plan.pipeline ? [`Kanban pipeline: \`${updated.plan.pipeline}\``] : []),
+        ...Object.entries(updated.plan.groups ?? {}).flatMap(([group, cfgs]) =>
+          (cfgs.pipeline ? [`Kanban pipeline of group \`${group}\`: \`${cfgs.pipeline}\``] : [])),
+      ].map((line) => `${line}\n`).join('');
       const cmds = (updated.commands ?? []).map((c) => `  ${c}`).join('\n');
       const note = updated.note?.trim();
       return (
         `[series plan] The user chose mode \`${updated.plan.mode}\`.\n`
         + `${roles || '- (no explicit setting: everything inherits)'}\n`
+        + pipelineLines
         + (note ? `Note: ${note}\n` : '')
         + (updated.integration?.note
           ? `${updated.integration.mode === 'branch' ? 'Branch' : 'Pull request'}: ${updated.integration.note}\n`

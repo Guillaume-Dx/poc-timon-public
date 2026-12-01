@@ -51,8 +51,11 @@ export type SeriesPlanBranch = { kind: 'new' | 'existing'; name: string };
 export type SeriesPlanFinish = 'merge' | 'keep';
 
 /** Settings of a group of volets: per role, the same fields as a global row.
- *  Absent = the role's global setting (then the project role) applies. */
-export type SeriesPlanGroupConfig = Partial<Record<SeriesPlanGroupRole, SeriesPlanRoleConfig>>;
+ *  Absent = the role's global setting (then the project role) applies.
+ *  `pipeline`: the Kanban pipeline the group's parts run through instead of
+ *  the series one (`kanban-full` or `kanban-code-self` only, never
+ *  `code-group`); its roles are the ones the group may set. */
+export type SeriesPlanGroupConfig = Partial<Record<SeriesPlanGroupRole, SeriesPlanRoleConfig>> & { pipeline?: string };
 
 /** Setting of one row. Every field is optional: absent = inherit
  *  (project role for the model, Timon's global fallback for the fallback).
