@@ -3,7 +3,7 @@ title: Example cookbook
 sidebar_position: 18
 ---
 
-49 supplied packages demonstrate the public contract. Commentary is written for this guide; code excerpts are copied verbatim from the named files. Some original strings are French. Regenerate excerpts with `node scripts/gen-examples.mjs`.
+50 supplied packages demonstrate the public contract. Commentary is written for this guide; code excerpts are copied verbatim from the named files. Some original strings are French. Regenerate excerpts with `node scripts/gen-examples.mjs`.
 
 Obtain the example tree with your developer distribution. There is no public repository link. Use a licensed test instance and follow [Testing](testing.md) before installing third-party code.
 
@@ -1925,6 +1925,58 @@ function PlainPipelineEditor() {
 /** @param {import('@timon-ai/sdk').ClientContext} ctx */
 export function apply(ctx) {
   return ctx.slots.register({ slot: 'kanban.pipeline.editor' }, PlainPipelineEditor)
+}
+```
+
+## A step of your own in Kanban pipelines {#kanban-step}
+
+Source: `examples/plugin-kanban-step`. Manifest ID: `kanban-step-example`. Minimum API: **21**.
+
+API 21. A behavior plugin that adds a step kind and a proof to Kanban pipelines with `ctx.kanban.pipelines.registerStepKind` and `registerProof` (`kanban-pipelines:extend`). The step runs in the daemon once every part of a job is complete, here a report of the job's parts in the notification center; the proof checks a number it hands over. Both are declared with the closed field vocabulary of the pipelines, so the editor lists the kind in the + after the part stack and draws its settings itself. Both go when the plugin is disabled: a job whose pipeline still names them waits, it never runs a built-in step instead.
+
+Permissions: `kanban-pipelines:extend`, `notify`. Read the [related guide](kanban-pipelines.md).
+
+`timon plugin add ./examples/plugin-kanban-step` installs this package on the target instance.
+
+From `examples/plugin-kanban-step/lib/index.js`, line 23 (excerpt):
+
+```js
+export function apply(ctx) {
+  // 1. A harmless step: a report listing the job's parts.
+  ctx.kanban.pipelines.registerStepKind({
+    id: 'post_summary',
+    label: 'Post a summary',
+    description: 'Reports the parts of the finished job in the notification center.',
+    scope: 'job',
+    configFields: {
+      title: { type: 'text', label: 'Title of the report' },
+      urgent: { type: 'boolean', label: 'Send it as an alert', required: false },
+    },
+    outputFields: {
+      parts: { type: 'number', label: 'Parts reported' },
+    },
+    // A new step of this kind starts with this proof in the editor.
+    proofs: [{ id: 'at_least', field: 'parts' }],
+    async run(step, job) {
+      const title = String(step.config.title)
+      const body = job.parts.map((part) => `- ${part.title}`).join('\n')
+      if (step.config.urgent === true) ctx.notify.alert(title, body)
+      else ctx.notify.report(title, body)
+      return { outcome: 'pass', output: { parts: job.parts.length } }
+    },
+  })
+
+  // 2. A pure, quick proof: the number it reads is at least `min` (1 by default).
+  ctx.kanban.pipelines.registerProof({
+    id: 'at_least',
+    label: 'At least',
+    fieldType: 'number',
+    settingsFields: { min: { type: 'number', label: 'Minimum', required: false } },
+    check(value, settings) {
+      const min = typeof settings.min === 'number' ? settings.min : 1
+      return typeof value === 'number' && value >= min
+    },
+  })
 }
 ```
 
