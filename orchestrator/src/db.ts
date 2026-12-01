@@ -2205,6 +2205,10 @@ if (!integrationCols.includes('cleaned_at')) db.exec(`ALTER TABLE integrations A
 // over.
 if (!integrationCols.includes('cleanup_started_at')) db.exec(`ALTER TABLE integrations ADD COLUMN cleanup_started_at INTEGER`);
 if (!integrationCols.includes('cleanup_token')) db.exec(`ALTER TABLE integrations ADD COLUMN cleanup_token TEXT`);
+// When a job whose pipeline repairs its pull request on its own (`onFail:
+// repair`) used every repair and its pilot and owner were told the job is
+// theirs to take over (`job-github-steps.ts`): once, across restarts.
+if (!integrationCols.includes('auto_repairs_exhausted_at')) db.exec(`ALTER TABLE integrations ADD COLUMN auto_repairs_exhausted_at INTEGER`);
 // The relecture of a contributor's pull request (`external-pr-review.ts`): one
 // row per pull request, the latest one. 'draft' holds the brief the person
 // reads before sending it; 'running' names the reviewer's mission; 'done' or
@@ -2726,6 +2730,9 @@ export type IntegrationRow = {
   /** The cleanup's reservation (see the `cleanup_started_at` migration). */
   cleanup_started_at?: number | null;
   cleanup_token?: string | null;
+  /** When the pilot and owner were told its pipeline ran out of automatic
+   *  repairs (see the `auto_repairs_exhausted_at` migration). */
+  auto_repairs_exhausted_at?: number | null;
   created_at: number;
   updated_at: number;
 };
@@ -3602,6 +3609,9 @@ const claimIntegrationNoticeStmt = db.prepare(`
   UPDATE integrations SET notified_state = ?, updated_at = ?
   WHERE id = ? AND state = ? AND (notified_state IS NULL OR notified_state != ?)
 `);
+const claimAutoRepairsExhaustedStmt = db.prepare(
+  `UPDATE integrations SET auto_repairs_exhausted_at = ?, updated_at = ? WHERE id = ? AND auto_repairs_exhausted_at IS NULL`,
+);
 const releaseIntegrationNoticeStmt = db.prepare(
   `UPDATE integrations SET notified_state = NULL, updated_at = ? WHERE id = ? AND notified_state = ?`,
 );
@@ -6730,6 +6740,11 @@ export const dbApi = {
    *  caller only, and only while the row is in that state. */
   claimIntegrationNotice(id: string, state: IntegrationNotice): boolean {
     return claimIntegrationNoticeStmt.run(state, Date.now(), id, state, state).changes === 1;
+  },
+  /** Claims the one notice that a job ran out of automatic repairs; false when it was given already. */
+  claimAutoRepairsExhausted(id: string): boolean {
+    const now = Date.now();
+    return claimAutoRepairsExhaustedStmt.run(now, now, id).changes === 1;
   },
   /** Hands back a notice that could not be sent. */
   releaseIntegrationNotice(id: string, state: IntegrationNotice): void {

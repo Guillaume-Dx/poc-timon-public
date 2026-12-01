@@ -62,7 +62,8 @@ import {
   localTargetOf, usesIntegrationBranch, type IntegrationMode,
 } from './git-integration.js';
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
-import { chainLanding } from './chain-landing.js';
+import { chainLanding, integrationOfTask } from './chain-landing.js';
+import { releasedBeforeLanding } from './job-github-steps.js';
 import { accountOverrideAuthority, bypassMissionGrant, pipelineLlmRefusal, spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import { liveTaskHolder } from './task-launch-guard.js';
@@ -302,7 +303,15 @@ function depsGate(task: TaskRow): DepGate {
     (rootId) => dbApi.listVerificationChain(rootId),
     (dep) => {
       const row = dbApi.getTask(dep.id);
-      return row ? chainLanding(row) : 'local';
+      if (!row) return 'local';
+      const landing = chainLanding(row);
+      // A job whose pipeline ends before the merge (GitHub steps without
+      // `wait_remote_merge`) frees its dependents once its last step is met.
+      if (landing === 'integrated') {
+        const integration = integrationOfTask(row);
+        if (integration && releasedBeforeLanding(integration)) return 'landed';
+      }
+      return landing;
     },
     (dep) => dbApi.gateDefinitionOf(dep),
     (dep) => depApprovalOf(dep),
