@@ -29,14 +29,16 @@ type Run = (
   ctx: { config: Record<string, unknown>; signal: AbortSignal }, job: { id: string; parts: { title: string }[] }, ownerUserId: string | null,
 ) => unknown;
 
-function register(run: Run, opts: { timeoutMs?: number; check?: (value: unknown) => unknown; pluginId?: string } = {}) {
+function register(run: Run, opts: { timeoutMs?: number; check?: (value: unknown) => unknown; proofTimeoutMs?: number; pluginId?: string } = {}) {
   const pluginId = opts.pluginId ?? 'acme-notes';
   const kind = registerPluginStepKind(pluginId, '1.0.0', {
     id: 'post_summary', label: 'Post a summary', scope: 'job',
     configFields: { title: { type: 'text' } }, outputFields: { posted: { type: 'boolean' } },
     ...(opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {}),
   }, run);
-  const proof = registerPluginProof(pluginId, '1.0.0', { id: 'is_true', label: 'Is true', fieldType: 'boolean' },
+  const proof = registerPluginProof(pluginId, '1.0.0', {
+    id: 'is_true', label: 'Is true', fieldType: 'boolean', ...(opts.proofTimeoutMs ? { timeoutMs: opts.proofTimeoutMs } : {}),
+  },
     opts.check ?? ((value: unknown) => value === true));
   return () => { kind.dispose(); proof.dispose(); };
 }
@@ -163,6 +165,35 @@ test('a run that outlives its time or throws is a fail, and its error text is ne
   const notes = db.prepare(`SELECT title, body FROM notifications`).all() as { title: string; body: string }[];
   assert.ok(notes.length > 0);
   assert.ok(!notes.some((n) => n.body.includes('ghp_leaked_value')));
+});
+
+test('a run or a proof that holds the daemon\'s thread is interrupted at its deadline and fails', async () => {
+  reset();
+  let aborted = false;
+  register((ctx) => { ctx.signal.addEventListener('abort', () => { aborted = true; }); for (;;) { /* never yields */ } }, { timeoutMs: 1000 });
+  const stalled = job();
+  const startedAt = Date.now();
+  assert.equal(await advancePluginJob(pluginJobOf(stalled.root)), 'failed');
+  assert.ok(Date.now() - startedAt < 5_000, 'the deadline, not the loop, ended it');
+  assert.equal(dbApi.listPluginJobSteps(stalled.root.id)[0]?.reason, 'timeout');
+  assert.equal(aborted, true);
+
+  // Asynchronous first, then stuck: the timer answers for the step.
+  reset();
+  register(async () => { await new Promise((r) => setTimeout(r, 10)); return new Promise(() => {}); }, { timeoutMs: 1000 });
+  const late = job();
+  assert.equal(await advancePluginJob(pluginJobOf(late.root)), 'failed');
+  assert.equal(dbApi.listPluginJobSteps(late.root.id)[0]?.reason, 'timeout');
+
+  reset();
+  register(PASS, { check: () => { for (;;) { /* never yields */ } }, proofTimeoutMs: 200 });
+  const proof = job();
+  const proofStartedAt = Date.now();
+  assert.equal(await advancePluginJob(pluginJobOf(proof.root)), 'failed');
+  assert.ok(Date.now() - proofStartedAt < 5_000);
+  assert.equal(dbApi.listPluginJobSteps(proof.root.id)[0]?.reason, 'proof_failed');
+  // The daemon goes on: a timer still fires.
+  await new Promise((r) => setTimeout(r, 1));
 });
 
 test('a remote-writing kind writes only for a step a person\'s decision covers', async () => {

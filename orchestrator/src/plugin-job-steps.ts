@@ -25,6 +25,7 @@
  * registry. One sweep at a time; a step already running is never started
  * twice in this process (a `running` row left by a stopped daemon runs again).
  */
+import { createContext, Script } from 'node:vm';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi, type PluginJobStepRow, type TaskRow } from './db.js';
 import { createNotification } from './notifications.js';
@@ -59,15 +60,54 @@ class StepTimeout extends Error {
   constructor() { super('timeout'); this.name = 'StepTimeout'; }
 }
 
-/** `fn()`, or a `StepTimeout` once `ms` passed (and `controller` aborted). */
-async function bounded<T>(fn: () => T | Promise<T>, ms: number, controller?: AbortController): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  const timeout = new Promise<never>((_, reject) => {
-    // Not unref'd: a step still running keeps its own deadline alive.
-    timer = setTimeout(() => { controller?.abort(); reject(new StepTimeout()); }, ms);
-  });
+/**
+ * Calls a plugin's callback from a `vm` script whose timeout interrupts it: a
+ * timer cannot fire while a callback holds the daemon's thread, but V8's
+ * watchdog terminates whatever runs on it, the plugin's own code included
+ * (`bounded-regex.ts` does the same for a plugin's patterns). What the
+ * callback runs synchronously, up to its first `await`, is bounded this way.
+ */
+const sandbox: { call: () => unknown } = { call: () => undefined };
+const CALL = new Script('call()');
+const callContext = createContext(sandbox, { codeGeneration: { strings: false, wasm: false } });
+
+function callWithin<T>(fn: () => T | Promise<T>, ms: number): T | Promise<T> {
+  sandbox.call = fn;
   try {
-    return await Promise.race([Promise.resolve().then(fn), timeout]);
+    return CALL.runInContext(callContext, { timeout: Math.max(1, ms) }) as T | Promise<T>;
+  } catch (err) {
+    if ((err as { code?: unknown }).code === 'ERR_SCRIPT_EXECUTION_TIMEOUT') throw new StepTimeout();
+    throw err;
+  } finally {
+    sandbox.call = () => undefined;
+  }
+}
+
+/**
+ * `fn()`, or a `StepTimeout` once `ms` passed (and `controller` aborted).
+ * The synchronous part of the call is interrupted at the deadline
+ * (`callWithin`); what it awaits afterwards is raced against a timer, which
+ * answers for the step once the deadline passes. A plugin runs in the
+ * daemon's process: code it runs synchronously after an `await` is beyond
+ * this reach.
+ */
+async function bounded<T>(fn: () => T | Promise<T>, ms: number, controller?: AbortController): Promise<T> {
+  const startedAt = Date.now();
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    let pending: T | Promise<T>;
+    try {
+      pending = callWithin(fn, ms);
+    } catch (err) {
+      if (err instanceof StepTimeout) controller?.abort();
+      throw err;
+    }
+    const left = ms - (Date.now() - startedAt);
+    const timeout = new Promise<never>((_, reject) => {
+      // Not unref'd: a step still running keeps its own deadline alive.
+      timer = setTimeout(() => { controller?.abort(); reject(new StepTimeout()); }, Math.max(0, left));
+    });
+    return await Promise.race([Promise.resolve(pending), timeout]);
   } finally {
     if (timer) clearTimeout(timer);
   }
