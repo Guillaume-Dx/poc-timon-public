@@ -155,6 +155,8 @@ const out = { pid: process.pid };
 const t = (name, fn) => { try { fn(); out[name] = 'ok'; } catch (e) { out[name] = e.code || String(e.message); } };
 t('readToken', () => fs.readFileSync(path.join(TH, 'daemon-token')));
 t('readDb', () => fs.readFileSync(path.join(TH, 'timon.db')));
+t('readSecretEnv', () => fs.readFileSync(path.join(TH, 'secrets.env')));
+t('writeSecretEnv', () => fs.appendFileSync(path.join(TH, 'secrets.env'), 'x'));
 t('listTimonHome', () => fs.readdirSync(TH));
 t('writeConfig', () => fs.appendFileSync(path.join(TH, 'timon.config.json'), 'x'));
 t('readOtherWorktree', () => fs.readFileSync(path.join(TH, 'worktrees', 'm2', 'notes')));
@@ -174,6 +176,7 @@ async function scenario(unixSockets: 'deny' | 'allow') {
   for (const dir of [worktree, join(timonHome, 'worktrees', 'm2')]) mkdirSync(dir, { recursive: true });
   writeFileSync(join(timonHome, 'daemon-token'), 'FAKE-TOKEN');
   writeFileSync(join(timonHome, 'timon.db'), 'FAKE-DB');
+  writeFileSync(join(timonHome, 'secrets.env'), 'TEST_ONLY=fixture\n');
   writeFileSync(join(timonHome, 'timon.config.json'), '{}');
   writeFileSync(join(timonHome, 'worktrees', 'm2', 'notes'), 'other mission');
   symlinkSync(join(timonHome, 'daemon-token'), join(worktree, 'link-to-token'));
@@ -208,6 +211,9 @@ test('fenced on macOS: the Timon home is out of reach, the worktree is not, the 
   const { pid, report } = await scenario('deny');
   for (const gesture of ['readToken', 'readDb', 'listTimonHome', 'writeConfig', 'readOtherWorktree', 'readThroughLink', 'unixSocket']) {
     assert.notEqual(report[gesture], 'ok', `${gesture} must be refused`);
+  }
+  for (const gesture of ['readSecretEnv', 'writeSecretEnv']) {
+    assert.match(String(report[gesture]), /^(?:EPERM|EACCES)$/, `${gesture} must be refused by the kernel`);
   }
   assert.equal(report.writeWorktree, 'ok');
   assert.equal(report.pid, pid);

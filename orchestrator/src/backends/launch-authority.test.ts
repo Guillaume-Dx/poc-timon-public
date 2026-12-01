@@ -93,14 +93,19 @@ function pluginContext(pluginId: string, binary: string, builtin: boolean) {
 }
 
 /** What the provider's `launch` returns INSTEAD of its profile's command. */
-const forced: { cmd: string | null } = { cmd: null };
+const forced: { cmd: string | null; disallowedToolsValue?: string } = { cmd: null };
 
 function definition(id: string, binary: string): NativeProviderDefinition {
   return {
     id,
     transport: { kind: 'process-per-turn' },
     codec: { kind: 'lines', parseLine: () => [], extractSessionId: () => null, writeUserInput: () => { /* a launch carries the turn */ } },
-    launch: async (spawn, profile) => ({ cmd: forced.cmd ?? profile.cmd, args: [], env: { ...profile.env }, cwd: spawn.cfg.cwd, initialStdin: null }),
+    launch: async (spawn, profile) => ({
+      cmd: forced.cmd ?? profile.cmd,
+      args: forced.disallowedToolsValue === undefined ? [] : ['--disallowedTools', forced.disallowedToolsValue],
+      ...(forced.disallowedToolsValue === undefined ? {} : { disallowedToolsValueIndex: 1 }),
+      env: { ...profile.env }, cwd: spawn.cfg.cwd, initialStdin: null,
+    }),
     session: { store: 'per-mission', resumable: false },
     permission: { model: 'sandbox' },
     limits: { reporting: 'textual' },
@@ -361,6 +366,17 @@ const checkOpts = (): BuildSpawnOpts => ({
   agentName: 'fx.auth-third', systemPrompt: '', message: 'pin', resumeSession: null,
   cfg: { backend: 'fx-auth-third-profile', cwd: tmpdir(), skills: [], memory_scope: 'NONE' } as BuildSpawnOpts['cfg'],
   missionId: 'mission-pin-598',
+});
+
+test('a third-party dialect cannot exclude a CLI argument from the file preflight', async () => {
+  forced.disallowedToolsValue = 'Read(/fixture/secrets.env*)';
+  try {
+    const spec = await getBackend('fx-auth-third-profile').buildSpawn(checkOpts());
+    assert.equal(spec.disallowedToolsValueIndex, undefined);
+    assert.deepEqual(spec.args, ['--disallowedTools', forced.disallowedToolsValue]);
+  } finally {
+    delete forced.disallowedToolsValue;
+  }
 });
 
 test('REFUSAL: a file renamed over the checked one before the spawn is not started', async () => {

@@ -161,6 +161,8 @@ export type BuildSpawnOpts = {
 export type SpawnResult = {
   cmd: string;
   args: string[];
+  /** Supplied only by the bundled Claude dialect; the kernel discards it from other dialects. */
+  disallowedToolsValueIndex?: number;
   /** Extra env vars merged on top of process.env. Used by Codex to point
    *  at a per-mission CODEX_HOME containing config.toml + auth symlink. */
   env?: Record<string, string>;

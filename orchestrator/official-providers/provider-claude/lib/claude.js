@@ -159,7 +159,7 @@ async function buildArgs(opts, thinkingArgs) {
  // a later CLI adds (or `PowerShell` on Windows) stays off too. MCP tools are not built-ins and stay.
  if (opts.readOnlyTools) args.push(...NO_TOOLS_ARGS);
  args.push('--disallowedTools', [...disallowed].join(','));
- return args;
+ return { args, disallowedToolsValueIndex: args.length - 1 };
 }
 function withThinkingEnv(env, thinking) {
     return Object.keys(thinking).length ? { ...(env ?? {}), ...thinking } : env;
@@ -210,7 +210,7 @@ const legacy = {
     },
     async buildSpawn(opts, profile) {
         const thinking = claudeThinking(opts.cfg.reasoningEffort, await services.modelReasoning(profile, opts.cfg.model));
-        const args = await buildArgs(opts, thinking.args);
+        const { args, disallowedToolsValueIndex } = await buildArgs(opts, thinking.args);
         if (opts.resumeSession)
             args.push('--resume', opts.resumeSession);
         if (opts.memoryDir)
@@ -247,6 +247,7 @@ const legacy = {
         return {
             cmd: profile.cmd,
             args,
+            disallowedToolsValueIndex,
             cwd: opts.cfg.cwd,
             env: withThinkingEnv(env, thinking.env),
             initialStdin: streamJsonUser(opts.message, opts.images),

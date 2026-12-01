@@ -7,7 +7,8 @@ import type { ProviderAgentConfig } from './provider-agent-config.js';
 import { providerEnvPlan } from './provider-env.js';
 import { credentialValues, deferredDriver, serializeResumeState } from './remote-session.js';
 import {
-  activeProfiles, assertBackendEnabled, dialectDeclarations, installedProfiles, oneShotProfiles, getDialect, dialectTrust, type ResolvedProfile,
+  activeProfiles, assertBackendEnabled, dialectDeclarations, installedProfiles, oneShotProfiles, getDialect, dialectTrust,
+  isOfficialDialect, type ResolvedProfile,
 } from './registry.js';
 import { sealMissionToken } from './mission-token-seal.js';
 import { sealFor } from './launch-seal.js';
@@ -206,9 +207,13 @@ function backendFromProfile({ profile, dialect, runtimeFor }: ResolvedProfile): 
     buildSpawn: async (opts: BuildSpawnOpts): Promise<SpawnResult> => {
       const { runtime, injected } = await runtimeFor(secretTargetFor(opts), launchContextFor(opts));
       const model = opts.cfg.model ?? catalogBackend(profile.id)?.defaultModel;
-      const spawn = await dialect.buildSpawn(model ? { ...opts, cfg: { ...opts.cfg, model } } : opts, runtime);
+      const { disallowedToolsValueIndex, ...spawn } = await dialect.buildSpawn(model ? { ...opts, cfg: { ...opts.cfg, model } } : opts, runtime);
       journalInjectedSecrets({ missionId: opts.missionId, agent: opts.agentName, injected });
-      return withPassthroughEnv(spawn, dialectDeclarations(profile.dialect)?.passthroughEnv);
+      // Trust launch metadata from the bundled dialect, not from a profile or an external dialect.
+      const launch = isOfficialDialect(profile.dialect, dialect) && disallowedToolsValueIndex !== undefined
+        ? { ...spawn, disallowedToolsValueIndex }
+        : spawn;
+      return withPassthroughEnv(launch, dialectDeclarations(profile.dialect)?.passthroughEnv);
     },
     writeUserInput: dialect.writeUserInput.bind(dialect),
     parseLine: (line: string) => stampBackend(dialect.parseLine(line), profile.id),

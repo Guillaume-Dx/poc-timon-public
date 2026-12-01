@@ -2219,7 +2219,7 @@ async function spawnMissionProcess(
     // A path of the Timon home the CLI is told to use and the fence keeps from it would only
     // come back as `Operation not permitted`, turn after turn, until the breaker sidelines the
     // backend (TIM-0159). Refused here instead, naming the fence, the path and the setting.
-    const needs = launchFenceNeeds({ cmd: backendBin, args: spec.args, env: spec.env, cwd, workspace: launch.fence.workspace }, TIMON_HOME);
+    const needs = launchFenceNeeds({ ...spec, cmd: backendBin, cwd, workspace: launch.fence.workspace }, TIMON_HOME);
     const missing = fencePreflight(launch.fence.policy, needs);
     if (missing) {
       releaseFencePolicy(launch.fence);

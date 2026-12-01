@@ -281,6 +281,19 @@ test("a tool the agent denies is never offered nor auto-allowed", async () => {
   resolvePermission(again.card.id, { behavior: 'deny', message: 'no' });
 });
 
+test('a patterned Bash denial suppresses remembered approval even for an unrelated command', () => {
+  const m = mission(GUARDED, owner.id);
+  const command = 'git status --short --branch';
+  dbApi.insertApprovalRule({
+    id: 'rule-guarded-unrelated', scope: 'always', owner_user_id: owner.id, agent: GUARDED, mission_id: null,
+    tool_name: 'Bash', command, command_hash: hashOf(command),
+  });
+  const { card } = ask(m, GUARDED, 'Bash', { command });
+  assert.ok(card, 'the unrelated Bash denial blocks reuse of an otherwise exact approval');
+  assert.equal(card.scopes, undefined, 'the card cannot offer to remember the command again');
+  resolvePermission(card.id, { behavior: 'deny', message: 'test cleanup' });
+});
+
 test('an agent that keeps its own scopes gets them back, and Timon remembers nothing', async () => {
   const m = mission(SIBLING, owner.id);
   const { decision, card } = ask(m, SIBLING, 'Glob', { pattern: '*' }, ['session', 'always']);

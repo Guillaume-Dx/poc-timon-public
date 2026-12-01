@@ -184,7 +184,9 @@ function launchNeeds(spec: SpawnResult, missionId: string): Need[] {
   const scan = (text: string, write: boolean, why: string) => {
     for (const match of text.matchAll(HOME_PATH)) if (underHome(match[0])) add(match[0], write, why);
   };
-  spec.args.forEach((arg, i) => scan(arg, false, `argument ${i} (${arg.slice(0, 60)})`));
+  spec.args.forEach((arg, i) => {
+    if (i !== spec.disallowedToolsValueIndex) scan(arg, false, `argument ${i} (${arg.slice(0, 60)})`);
+  });
   for (const [key, value] of Object.entries(spec.env ?? {})) {
     for (const part of value.split(delimiter)) scan(part, /(?:^|_)HOME$|^TMPDIR$/.test(key), `env ${key}`);
   }
@@ -220,7 +222,10 @@ async function launchOf(id: string): Promise<Launch> {
   const missionId = randomUUID();
   const spec = await buildUnderSeal(id, {
     agentName: AGENT, systemPrompt: 'coverage witness', message: 'ping', resumeSession: null, missionId,
-    cfg: { cwd: PROJECT, permission_mode: 'auto', mcp_servers: [] },
+    cfg: {
+      cwd: PROJECT, permission_mode: 'auto', mcp_servers: [],
+      ...(dialectOf(id) === 'claude' ? { disallowed_tools: [`Read(${join(TIMON_HOME, 'secrets.env')}*)`] } : {}),
+    },
   });
   const { fence, policies } = recordingFence();
   fenceMissionCommand(spec.cmd, spec.args, `timon-mission-${missionId.slice(0, 8)}`, {
@@ -264,6 +269,15 @@ test('every profile that must be covered is active and launched', { skip: NO_FEN
   const missing = EXPECTED.filter((id) => !ACTIVE.includes(id));
   assert.deepEqual(missing, [], `inactive, hence not covered: ${missing.join(', ')}`);
   for (const id of ACTIVE) assert.ok(getBackend(id), id);
+});
+
+test('the kernel preserves Claude deny-rule provenance for a custom profile', { skip: NO_FENCE }, () => {
+  const run = launches.get('user-claude-key')!;
+  const i = run.spec.disallowedToolsValueIndex;
+  assert.notEqual(i, undefined);
+  assert.equal(run.spec.args[i! - 1], '--disallowedTools');
+  assert.ok(run.spec.args[i!]?.split(',').includes(`Read(${join(TIMON_HOME, 'secrets.env')}*)`));
+  assert.deepEqual(fenceAccess(run.strict, join(TIMON_HOME, 'secrets.env')), { read: false, write: false, exec: false });
 });
 
 test('the profiles on another plugin\'s dialect, the cases this suite is about, are among them', { skip: NO_FENCE }, () => {

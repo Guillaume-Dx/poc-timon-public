@@ -87,6 +87,19 @@ test('#1104: the `claude` subscription profile keeps the CLI\'s own config folde
   assert.equal(spec.env?.CLAUDE_CONFIG_DIR, undefined);
 });
 
+test('Claude marks the complete deny-rule value without changing its command line', async () => {
+  const rule = `Read(${join(scratch.path, 'secrets.env')}*)`;
+  const spec = await dialect.buildSpawn({
+    agentName: 'claude.contract', systemPrompt: 'contract', message: 'ping', resumeSession: 'test-session', missionId: 'mission-claude-deny-value',
+    cfg: { cwd: scratch.path, permission_mode: 'plan', mcp_servers: [], disallowed_tools: [rule, 'Write'] },
+  } as never, { id: 'deepseek-fixture', cmd: 'claude', env: { ANTHROPIC_BASE_URL: 'https://example.invalid' } } as never);
+  const index = spec.args.indexOf('--disallowedTools') + 1;
+  assert.equal(spec.disallowedToolsValueIndex, index);
+  assert.deepEqual(spec.args[index]?.split(',').slice(0, 2), [rule, 'Write']);
+  assert.ok(spec.args[index]?.split(',').includes('AskUserQuestion'));
+  assert.deepEqual(spec.args.slice(index + 1), ['--resume', 'test-session']);
+});
+
 test('an agent\'s extra folders: --add-dir for each, an Edit rule refused on a read one, no read one without a fence', async () => {
   const dirs = [{ path: '/srv/notes', mode: 'write' }, { path: '/srv/library/', mode: 'read' }, { path: '/srv/my books', mode: 'read' }];
   assert.deepEqual(extraDirArgs(dirs, 'linux'), {

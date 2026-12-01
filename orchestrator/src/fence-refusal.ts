@@ -105,6 +105,7 @@ const WRITTEN_ENV = /(?:^|_)HOME$|^TMPDIR$/;
 export function launchFenceNeeds(launch: {
   cmd?: string | null;
   args: readonly string[];
+  disallowedToolsValueIndex?: number;
   env?: Readonly<Record<string, string | undefined>> | undefined;
   cwd?: string | null | undefined;
   workspace: 'rw' | 'ro';
@@ -123,7 +124,11 @@ export function launchFenceNeeds(launch: {
     for (const match of text.matchAll(pattern)) add(match[0], access, why);
   };
   if (launch.cmd) scan(launch.cmd, 'read', 'the program of the CLI');
-  launch.args.forEach((arg, i) => scan(arg, 'read', `argument ${i + 1} of the CLI`));
+  launch.args.forEach((arg, i) => {
+    // A Read deny rule can name a private file without asking the CLI to open it.
+    if (i === launch.disallowedToolsValueIndex && launch.args[i - 1] === '--disallowedTools' && !arg.startsWith('-')) return;
+    scan(arg, 'read', `argument ${i + 1} of the CLI`);
+  });
   for (const [key, value] of Object.entries(launch.env ?? {})) {
     if (typeof value !== 'string') continue;
     for (const part of value.split(delimiter)) scan(part, WRITTEN_ENV.test(key) ? 'write' : 'read', `the ${key} variable of the CLI`);

@@ -59,6 +59,27 @@ test('the needs of a launch: Timon home paths of its arguments, environment and 
   assert.equal(by[PROJECT], undefined);
 });
 
+test('Claude deny rules are not file dependencies, but real launch paths stay checked', POSIX_ONLY, () => {
+  const secret = join(TH, 'secrets.env');
+  const rule = `Read(${secret}*),Write`;
+  const prompt = join(SCRATCH, 'config.toml');
+  const args = ['--append-system-prompt-file', prompt, '--disallowedTools', rule];
+  const launch = { args, workspace: 'ro' as const };
+  const trusted = { ...launch, disallowedToolsValueIndex: 3 };
+  const p = policy();
+  const check = (spec: Parameters<typeof launchFenceNeeds>[0]) => fencePreflight(p, launchFenceNeeds(spec, TH));
+
+  assert.equal(check(launch)?.path, `${secret}*`);
+  assert.equal(check(trusted), null);
+  assert.equal(args[3], rule);
+  assert.equal(check({ ...trusted, args: [...args, '--mcp-config', secret] })?.path, secret);
+  assert.equal(check({ ...trusted, args: [args[0]!, secret, ...args.slice(2)] })?.path, secret);
+  assert.equal(check({ ...trusted, env: { REAL_CONFIG: secret } })?.path, secret);
+  assert.equal(check({ ...trusted, args: [...args.slice(0, 2), '--mcp-config', secret] })?.path, secret);
+  assert.equal(check({ ...trusted, args: [...args.slice(0, 3), `--settings=${secret}`] })?.path, secret);
+  assert.deepEqual(fenceAccess(p, secret), { read: false, write: false, exec: false });
+});
+
 test('the preflight passes a launch whose folders the fence opens', () => {
   const needs = launchFenceNeeds({ args: [], env: { CODEX_HOME: SCRATCH, TMPDIR: join(TH, 'tmp', 'missions', MISSION) }, workspace: 'rw' }, TH);
   assert.equal(needs.length, 2);
