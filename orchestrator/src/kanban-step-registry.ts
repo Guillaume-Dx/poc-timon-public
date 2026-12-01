@@ -98,7 +98,9 @@ export type RegisteredStepKind = StepKindDeclaration & {
   kind: PluginStepKind;
   pluginId: string;
   pluginVersion: string;
-  run(ctx: PluginStepRunContext, job: PluginStepJob): unknown;
+  /** `ownerUserId`: whose job it is; the plugin host runs the step in that
+   *  account's identity when it may use the plugin. */
+  run(ctx: PluginStepRunContext, job: PluginStepJob, ownerUserId: string | null): unknown;
 };
 
 export type RegisteredProof = ProofDeclaration & {

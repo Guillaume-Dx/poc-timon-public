@@ -96,7 +96,7 @@ import {
   type PluginTaskLink, type PluginTaskLinkInput, type PluginTaskPatch, type ScopedTasks, type TaskCallerScope,
 } from './tasks-facade.js';
 import {
-  isPluginTodoEventKind, PLUGIN_TODO_EVENT_KINDS, subscribePluginTodoEvent, type PluginTodoEventHandler,
+  isPluginTodoEventKind, PLUGIN_TODO_EVENT_KINDS, subscribePluginTodoEvent, todoEventAudience, type PluginTodoEventHandler,
   type PluginTodoEventKind,
 } from './todo-events.js';
 import {
@@ -241,7 +241,7 @@ import {
 } from './kanban-pipeline-event-hub.js';
 import type {
   PluginApproval, PluginKanbanPipeline, PluginKanbanPipelineInput, PluginKanbanPipelinePatch,
-  PluginProofDefinition, PluginStepKindDefinition,
+  PluginProofDefinition, PluginStepJob, PluginStepKindDefinition, PluginStepRunContext,
 } from './contract/kanban-pipelines.js';
 import { registerPluginProof, registerPluginStepKind, StepRegistryError } from '../kanban-step-registry.js';
 import type { PluginPermission as ContractPluginPermission } from './contract/permissions.js';
@@ -1573,7 +1573,17 @@ export function createPluginContext(
         registerStepKind(kind: PluginStepKindDefinition): () => void {
           return extend(() => {
             const { run, ...declaration } = (kind ?? {}) as PluginStepKindDefinition;
-            return registerPluginStepKind(id, spec.version, declaration, typeof run === 'function' ? run : undefined);
+            // The step runs for the job's owner, as an event of that job would be
+            // delivered: inside their identity when they may use this plugin,
+            // else as the plugin's own job, which reaches nothing of theirs.
+            const asOwner = typeof run === 'function'
+              ? (stepCtx: PluginStepRunContext, job: PluginStepJob, ownerUserId: string | null) => {
+                const identity = ownerUserId ? todoEventAudience(id, ownerUserId) : undefined;
+                const call = () => run(stepCtx, job);
+                return identity ? runPluginRequest(identity, call) : call();
+              }
+              : undefined;
+            return registerPluginStepKind(id, spec.version, declaration, asOwner);
           });
         },
         registerProof(proof: PluginProofDefinition): () => void {

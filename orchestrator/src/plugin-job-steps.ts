@@ -106,7 +106,9 @@ function extensionsPresent(def: PipelineDefinition, step: PipelineStep): boolean
  * Runs one plugin step of a job and says how it ended; never throws. Pure of
  * storage: the caller records the result (`runPluginJobStep` tests it alone).
  */
-export async function runPluginStep(def: PipelineDefinition, step: PipelineStep, job: PluginStepJob): Promise<PluginStepRun> {
+export async function runPluginStep(
+  def: PipelineDefinition, step: PipelineStep, job: PluginStepJob, ownerUserId: string | null = null,
+): Promise<PluginStepRun> {
   const fail = (reason: PluginStepReason, output: Record<string, unknown> | null = null): PluginStepRun => ({ status: 'failed', reason, output });
   if (!isPluginStepKind(step.kind) || !extensionsPresent(def, step)) return { status: 'waiting', reason: 'plugin_missing', output: null };
   const kind = registeredStepKind(step.kind)!;
@@ -120,8 +122,10 @@ export async function runPluginStep(def: PipelineDefinition, step: PipelineStep,
   const controller = new AbortController();
   let result: unknown;
   try {
-    result = await bounded(() => kind.run({ stepId: step.id, config: structuredClone(config), signal: controller.signal }, structuredClone(job)),
-      kind.timeoutMs, controller);
+    result = await bounded(
+      () => kind.run({ stepId: step.id, config: structuredClone(config), signal: controller.signal }, structuredClone(job), ownerUserId),
+      kind.timeoutMs, controller,
+    );
   } catch (err) {
     if (err instanceof StepTimeout) return fail('timeout');
     console.error(`[plugin-steps] step ${step.id} (${kind.kind}) of job ${job.id} threw (${errorKind(err)})`);
@@ -236,7 +240,7 @@ export async function advancePluginJob(job: PluginJob): Promise<'idle' | 'reopen
         plugin_id: kind?.pluginId ?? null, plugin_version: kind?.pluginVersion ?? null,
         notified: row?.notified ?? 0, started_at: startedAt, finished_at: null,
       });
-      const result = await runPluginStep(plan.definition, step, jobView(job, plan.definition, rows));
+      const result = await runPluginStep(plan.definition, step, jobView(job, plan.definition, rows), job.roots[0]!.owner_user_id ?? null);
       // A waiting step stays notified while it keeps waiting; a new failure is told.
       const alreadyTold = result.status === 'waiting' && row?.status === 'waiting' && row.notified === 1;
       const stored: Omit<PluginJobStepRow, 'updated_at'> = {

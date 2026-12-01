@@ -247,3 +247,24 @@ test('events carry their origin and reach only who may read them', async () => {
   ]);
   await dispose();
 });
+
+test('a step runs in its job owner\'s identity when they may use the plugin, else as the plugin\'s job', async () => {
+  const { grantTestPermissions, clearTestPermissions } = await import('../../tests/helpers/accounts.js');
+  const { plugin, dispose } = await pluginWith(['kanban-pipelines:extend'], 'acme-owner');
+  const seen: (string | undefined)[] = [];
+  plugin.kanban.pipelines.registerStepKind({ ...KIND, run: async () => { seen.push(plugin.user()?.id); return { outcome: 'pass', output: { posted: true } }; } });
+  const kind = registeredStepKind('acme-owner:post_summary')!;
+  const job = { id: 'j', project: null, pipeline: { id: 'p', version: 1 }, parts: [], outputs: {} };
+  const step = { stepId: 'summary', config: {}, signal: new AbortController().signal };
+  try {
+    grantTestPermissions(dbApi, ada.id, ['plugin:acme-owner']);
+    await kind.run(step, job, ada.id);
+    // Bob may not use the plugin: the step reaches nothing of his.
+    await kind.run(step, job, bob.id);
+    await kind.run(step, job, null);
+    assert.deepEqual(seen, [ada.id, undefined, undefined]);
+  } finally {
+    clearTestPermissions();
+    await dispose();
+  }
+});
