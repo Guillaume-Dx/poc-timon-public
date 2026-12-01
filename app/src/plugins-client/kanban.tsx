@@ -10,7 +10,7 @@ import type { WidgetProps } from '@/components/widget-host/widget-props';
 import type { BundledClientPlugin } from './types';
 import { widgetPicto } from './widget-pictos';
 import {
-  CONFLICT_DIALOG_SLOT, JOB_DIALOG_SLOT, KANBAN_CARD_SLOT, PROJECT_SETTINGS_SLOT, PUBLISH_DIALOG_SLOT, PULL_REQUEST_DIALOG_SLOT, TASK_FORM_SLOT,
+  CONFLICT_DIALOG_SLOT, JOB_DIALOG_SLOT, KANBAN_CARD_SLOT, PIPELINE_EDITOR_SLOT, PROJECT_SETTINGS_SLOT, PUBLISH_DIALOG_SLOT, PULL_REQUEST_DIALOG_SLOT, TASK_FORM_SLOT,
   TODO_FORM_SLOT, TODO_LANDING_SLOT,
 } from '@/lib/plugin-host/slots';
 
@@ -23,6 +23,8 @@ const LandingWidget = dynamic(() => import('./kanban/landing-widget').then((m) =
 
 // Loaded on demand: statically imported, it weighed on every page of the app.
 const KanbanPage = dynamic(() => import('./kanban/page').then((m) => m.KanbanPage), { ssr: false });
+const KanbanPipelinesPage = dynamic(() => import('./kanban/pipelines-page').then((m) => m.KanbanPipelinesPage), { ssr: false });
+const ProductPipelineEditor = dynamic(() => import('./kanban/product-pipeline-editor').then((m) => m.ProductPipelineEditor), { ssr: false });
 const ProductTaskForm = dynamic(() => import('@/components/task-form/task-form').then((m) => m.ProductTaskForm), { ssr: false });
 const ProductTodoForm = dynamic(() => import('./kanban/product-todo-form').then((m) => m.ProductTodoForm), { ssr: false });
 const ProductKanbanCard = dynamic(() => import('./kanban/product-kanban-card').then((m) => m.ProductKanbanCard), { ssr: false });
@@ -87,6 +89,9 @@ export const kanbanClient: BundledClientPlugin = {
     // Default occupant of `kanban.pull.dialog` (a boot slot): a pull request's
     // page as GitHub shows it, opened from the Pull requests widget.
     ctx.register({ slot: PULL_REQUEST_DIALOG_SLOT, fallback: true }, ProductPullRequestDialog);
+    // Default occupant of `kanban.pipeline.editor` (a boot slot): the list,
+    // canvas and inspector of the Kanban pipelines, on `/kanban/pipelines`.
+    ctx.register({ slot: PIPELINE_EDITOR_SLOT, fallback: true }, ProductPipelineEditor);
     // A row of a project's window: whether the project's jobs merge locally
     // or land through a pull request, and where it goes.
     ctx.register({ slot: PROJECT_SETTINGS_SLOT, key: 'pull-requests', order: 10 }, PullRequestSetting);
@@ -95,6 +100,8 @@ export const kanbanClient: BundledClientPlugin = {
     // It paints nothing for a project that does not open pull requests on GitHub.
     ctx.register({ slot: PROJECT_SETTINGS_SLOT, key: 'contributor-conflicts', order: 20 }, ContributorConflictsSetting);
     registerPage(ctx, { route: '/kanban', Component: KanbanPage });
+    // How a job goes through the Kanban: the pipelines a code task can follow.
+    registerPage(ctx, { route: '/kanban/pipelines', Component: KanbanPipelinesPage });
 
     // First in the list: the ideas column comes before the statuses. A
     // negative `order` keeps it in front even if a third-party plugin

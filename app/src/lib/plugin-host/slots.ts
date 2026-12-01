@@ -675,6 +675,16 @@ export const CONFLICT_DIALOG_SLOT = 'forge.conflict.dialog';
 export const PULL_REQUEST_DIALOG_SLOT = 'kanban.pull.dialog';
 
 /**
+ * Slot of the Kanban pipelines editor, the body of the `/kanban/pipelines`
+ * page: the list of pipelines, the canvas of the selected one and the
+ * inspector of its selected step. The occupant reads `usePipelineEditor()`
+ * (client API 21) and paints; the page keeps the reads, the selection and the
+ * roles' resolution. A boot slot like `kanban.pull.dialog`: the product's
+ * editor is the fallback and comes back when a replacement leaves.
+ */
+export const PIPELINE_EDITOR_SLOT = 'kanban.pipeline.editor';
+
+/**
  * Slot of the rows plugins add to a project's settings (client API 19), in the
  * project's window under "Integrations": one row each, a title and a status on
  * the left, one action on the right, the rest in a "…" menu. The occupant reads
@@ -831,6 +841,7 @@ function declareBootSlots(): void {
   declareSlot(PUBLISH_DIALOG_SLOT, 'single');
   declareSlot(CONFLICT_DIALOG_SLOT, 'single');
   declareSlot(PULL_REQUEST_DIALOG_SLOT, 'single');
+  declareSlot(PIPELINE_EDITOR_SLOT, 'single');
   declareSlot(PAGE_TOC_SLOT, 'single');
   declareSlot(PROJECT_SETTINGS_SLOT, 'list');
   declareSlot(CHAT_SECRET_REQUEST_SLOT, 'single');

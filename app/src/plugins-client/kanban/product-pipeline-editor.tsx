@@ -1,0 +1,527 @@
+'use client';
+
+import { useCallback, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { BookOpen, Code2, GitMerge, Lock, SearchCheck, type LucideIcon } from 'lucide-react';
+import { cn } from '@/lib/utils';
+import { t } from '@/lib/i18n';
+import { usePipelineEditor, type PipelineEditorValue } from './pipeline-editor-context';
+import {
+  canvasArrows, canvasLayout, chainSummary, hasOwnInstructions, orderPipelines, passTarget, proofText, stepBehaviours,
+  type CanvasArrow,
+} from './pipeline-editor-model';
+import type { KanbanPipelineView, PipelineOutputField, PipelineStepKind, PipelineStepView } from './pipeline-types';
+
+/** Each kind's picture and colour (theme tokens: the same in light and dark). */
+const KIND_LOOK: Record<PipelineStepKind, { icon: LucideIcon; tint: string }> = {
+  code: { icon: Code2, tint: '--primary' },
+  review: { icon: SearchCheck, tint: '--primary' },
+  merge: { icon: GitMerge, tint: '--success' },
+  doc: { icon: BookOpen, tint: '--info' },
+};
+
+const kindLabel = (kind: PipelineStepKind): string => t(`kanbanPipelines.kind.${kind}`);
+
+/** "Code", or "Code · group-merge" when the step's id says more than its kind. */
+function stepTitle(step: PipelineStepView): string {
+  return step.id === step.kind ? kindLabel(step.kind) : t('kanbanPipelines.stepTitle', { kind: kindLabel(step.kind), id: step.id });
+}
+
+/** Who runs the step: the role, and the project's agent for it when a project is in context. */
+function runnerText(step: PipelineStepView, agents: Readonly<Record<string, string>>): string {
+  const agent = agents[step.role];
+  return agent ? t('kanbanPipelines.runnerAgent', { role: step.role, agent }) : t('kanbanPipelines.runnerRole', { role: step.role });
+}
+
+function KindTile({ kind, size = 'sm' }: { kind: PipelineStepKind; size?: 'sm' | 'md' }): ReactElement {
+  const { icon: Icon, tint } = KIND_LOOK[kind];
+  return (
+    <span
+      aria-hidden
+      className={cn('grid flex-none place-items-center rounded-lg', size === 'md' ? 'size-9' : 'size-7')}
+      style={{ background: `hsl(var(${tint}) / 0.16)`, color: `hsl(var(${tint}))` }}
+    >
+      <Icon className={size === 'md' ? 'size-[18px]' : 'size-4'} />
+    </span>
+  );
+}
+
+function Chip({ children, tone = 'muted' }: { children: ReactNode; tone?: 'muted' | 'accent' }): ReactElement {
+  return (
+    <span className={cn(
+      'inline-flex flex-none items-center rounded-full px-2 py-0.5 text-[11px] font-medium',
+      tone === 'accent' ? 'bg-primary/15 text-primary' : 'bg-muted text-muted-foreground',
+    )}>
+      {children}
+    </span>
+  );
+}
+
+// ─── List ────────────────────────────────────────────────────────────────
+
+function ListItem({ pipeline, active, onSelect }: { pipeline: KanbanPipelineView; active: boolean; onSelect: () => void }): ReactElement {
+  const chain = chainSummary(pipeline);
+  const words = chain.part.map(kindLabel).join(' → ');
+  const job = chain.job.map(kindLabel).join(' → ');
+  return (
+    <li>
+      <button
+        type="button"
+        data-pipeline-item={pipeline.id}
+        aria-current={active ? 'true' : undefined}
+        onClick={onSelect}
+        className={cn(
+          'flex w-full flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors',
+          active ? 'bg-primary/12 text-foreground' : 'hover:bg-muted/60',
+        )}
+      >
+        <span className="text-[13px] font-semibold">{pipeline.name}</span>
+        <span className="text-[11.5px] text-muted-foreground">
+          {job ? t('kanbanPipelines.list.chainWithJob', { part: words, job }) : words}
+        </span>
+      </button>
+    </li>
+  );
+}
+
+function PipelineList({ editor }: { editor: PipelineEditorValue }): ReactElement {
+  const { builtin, mine } = orderPipelines(editor.pipelines);
+  const section = (title: string, items: KanbanPipelineView[], empty: string | null) => (
+    <div className="flex flex-col gap-1">
+      <h3 className="m-0 px-3 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+      {items.length ? (
+        <ul className="m-0 flex list-none flex-col gap-0.5 p-0">
+          {items.map((p) => (
+            <ListItem key={p.id} pipeline={p} active={editor.selected?.id === p.id} onSelect={() => editor.select(p.id)} />
+          ))}
+        </ul>
+      ) : empty ? <p className="m-0 px-3 text-[12px] text-muted-foreground">{empty}</p> : null}
+    </div>
+  );
+  return (
+    <nav aria-label={t('kanbanPipelines.list.label')} className="timon-island flex w-64 flex-none flex-col gap-4 overflow-y-auto p-3">
+      {section(t('kanbanPipelines.list.builtin'), builtin, null)}
+      {section(t('kanbanPipelines.list.mine'), mine, t('kanbanPipelines.list.mineEmpty'))}
+    </nav>
+  );
+}
+
+// ─── Canvas ──────────────────────────────────────────────────────────────
+
+function StepCard({ step, editor }: { step: PipelineStepView; editor: PipelineEditorValue }): ReactElement {
+  const selected = editor.selectedStepId === step.id;
+  const behaviour = stepBehaviours(step)[0];
+  return (
+    <button
+      type="button"
+      data-step-card={step.id}
+      data-step-kind={step.kind}
+      aria-pressed={selected}
+      onClick={() => editor.selectStep(step.id)}
+      className={cn(
+        'relative flex w-60 flex-col overflow-hidden rounded-xl bg-card text-left shadow-sm transition-shadow',
+        selected ? 'ring-2 ring-primary' : 'hover:shadow-md',
+      )}
+    >
+      <span className="flex items-center gap-2.5 px-3 py-2.5">
+        <KindTile kind={step.kind} />
+        <span className="flex min-w-0 flex-1 flex-col">
+          <span className="truncate text-[13px] font-semibold">{stepTitle(step)}</span>
+          <span className="truncate text-[11.5px] text-muted-foreground">{runnerText(step, editor.agents)}</span>
+        </span>
+        {step.scope === 'job'
+          ? <Chip>{t('kanbanPipelines.badge.oncePerJob')}</Chip>
+          : <Chip tone={hasOwnInstructions(step) ? 'accent' : 'muted'}>
+              {t(hasOwnInstructions(step) ? 'kanbanPipelines.badge.ownInstructions' : 'kanbanPipelines.badge.noInstructions')}
+            </Chip>}
+      </span>
+      {behaviour && (
+        <span data-behaviour-line className="px-3 pb-2 text-[11px] text-muted-foreground">
+          {t(`kanbanPipelines.behaviour.${behaviour}`)}
+        </span>
+      )}
+      {step.proof.length > 0 && (
+        <span data-leaves-when className="flex flex-col gap-0.5 bg-muted/60 px-3 py-2 text-[11.5px]">
+          <span className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">{t('kanbanPipelines.leavesWhen')}</span>
+          {step.proof.map((proof, i) => {
+            const { key, vars } = proofText(proof);
+            return <span key={i}>{t(key, vars)}</span>;
+          })}
+        </span>
+      )}
+    </button>
+  );
+}
+
+const ARROW_TINT: Record<CanvasArrow['kind'], string> = {
+  pass: 'hsl(var(--success))',
+  loop: 'hsl(var(--destructive))',
+  timeout: 'hsl(var(--muted-foreground))',
+};
+
+/** A short connector between two cards one below the other. */
+function Connector({ tint, dashed = false, arrow }: { tint: string; dashed?: boolean; arrow?: CanvasArrow }): ReactElement {
+  return (
+    <svg
+      aria-hidden
+      width="14"
+      height="30"
+      viewBox="0 0 14 30"
+      className="flex-none"
+      data-arrow={arrow?.kind}
+      data-arrow-from={arrow?.from}
+      data-arrow-to={arrow?.to}
+    >
+      <path d="M7 1 L7 23" stroke={tint} strokeWidth="1.6" fill="none" strokeDasharray={dashed ? '3 3' : undefined} />
+      <path d="M2.5 22 L7 29 L11.5 22 Z" fill={tint} />
+    </svg>
+  );
+}
+
+type Box = { top: number; bottom: number; left: number; right: number };
+
+/**
+ * The arrows that do not join two neighbours — a loop back, a pass that skips
+ * a card, a timeout — drawn as arcs beside the column. Laid over the canvas
+ * from the cards' measured boxes; each arc keeps its own lane so two loops do
+ * not overlap. The labels are always in the drawing, measured or not.
+ */
+function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, Box> }): ReactElement {
+  let left = 0;
+  let right = 0;
+  return (
+    <svg aria-hidden className="pointer-events-none absolute inset-0 size-full overflow-visible">
+      <defs>
+        {(['pass', 'loop', 'timeout'] as const).map((kind) => (
+          <marker key={kind} id={`kp-arrow-${kind}`} viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M0 0L10 5L0 10z" fill={ARROW_TINT[kind]} />
+          </marker>
+        ))}
+      </defs>
+      {arrows.map((arrow) => {
+        const a = boxes[arrow.from];
+        const b = boxes[arrow.to];
+        const ay = a ? (a.top + a.bottom) / 2 : 0;
+        const by = b ? (b.top + b.bottom) / 2 : 0;
+        const key = `${arrow.kind}:${arrow.from}:${arrow.to}`;
+        if (arrow.kind === 'loop') {
+          left += 1;
+          const ax = a?.left ?? 0;
+          const bx = b?.left ?? 0;
+          const lx = Math.min(ax, bx) - 18 - left * 16;
+          return (
+            <g key={key} data-arrow="loop" data-arrow-from={arrow.from} data-arrow-to={arrow.to}>
+              <path d={`M${ax} ${ay} C${lx} ${ay},${lx} ${by},${bx - 2} ${by}`} stroke={ARROW_TINT.loop} strokeWidth="1.4"
+                strokeDasharray="5 3" fill="none" markerEnd="url(#kp-arrow-loop)" />
+              <text x={lx - 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT.loop} fontSize="10.5" textAnchor="end">
+                {t('kanbanPipelines.arrow.max', { max: arrow.max ?? 0 })}
+              </text>
+            </g>
+          );
+        }
+        right += 1;
+        const ax = a?.right ?? 0;
+        const bx = b?.right ?? 0;
+        const rx = Math.max(ax, bx) + 18 + right * 16;
+        return (
+          <g key={key} data-arrow={arrow.kind} data-arrow-from={arrow.from} data-arrow-to={arrow.to}>
+            <path d={`M${ax} ${ay} C${rx} ${ay},${rx} ${by},${bx + 2} ${by}`} stroke={ARROW_TINT[arrow.kind]} strokeWidth="1.4"
+              strokeDasharray={arrow.kind === 'timeout' ? '2 3' : undefined} fill="none" markerEnd={`url(#kp-arrow-${arrow.kind})`} />
+            {arrow.kind === 'timeout' && (
+              <text x={rx + 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT.timeout} fontSize="10.5">{t('kanbanPipelines.arrow.timeout')}</text>
+            )}
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: PipelineEditorValue }): ReactElement {
+  const { stack, job } = canvasLayout(pipeline);
+  const arrows = canvasArrows(pipeline);
+  const arcs = arrows.filter((a) => !a.adjacent);
+  const area = useRef<HTMLDivElement>(null);
+  const [boxes, setBoxes] = useState<Record<string, Box>>({});
+
+  const measure = useCallback(() => {
+    const root = area.current;
+    if (!root) return;
+    const origin = root.getBoundingClientRect();
+    const next: Record<string, Box> = {};
+    root.querySelectorAll<HTMLElement>('[data-step-card]').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      next[el.dataset.stepCard!] = { top: r.top - origin.top, bottom: r.bottom - origin.top, left: r.left - origin.left, right: r.right - origin.left };
+    });
+    setBoxes(next);
+  }, []);
+
+  useLayoutEffect(() => {
+    measure();
+    const root = area.current;
+    if (!root || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(root);
+    return () => observer.disconnect();
+  }, [measure, pipeline]);
+
+  return (
+    <div ref={area} data-pipeline-canvas={pipeline.id} className="relative mx-auto flex w-fit flex-col items-center px-24 py-6">
+      <div data-part-stack className="relative">
+        {/* Two offset layers behind the stack say "one chain per part" at a glance. */}
+        <div aria-hidden className="absolute inset-0 translate-x-3.5 translate-y-3.5 rounded-2xl bg-muted/25" />
+        <div aria-hidden className="absolute inset-0 translate-x-[7px] translate-y-[7px] rounded-2xl bg-muted/40" />
+        <div className="relative flex flex-col items-center rounded-2xl bg-muted/60 px-10 pb-6 pt-3">
+          <div className="mb-3 flex w-full items-center justify-between gap-6 text-[11px] text-muted-foreground">
+            <span className="font-semibold uppercase tracking-wide">{t('kanbanPipelines.stack.perPart')}</span>
+            <span>{t('kanbanPipelines.stack.parallel')}</span>
+          </div>
+          {stack.map((step, i) => {
+            const next = stack[i + 1];
+            const adjacent = next ? arrows.find((a) => a.adjacent && a.from === step.id && a.to === next.id) : undefined;
+            return (
+              <div key={step.id} className="flex flex-col items-center">
+                <StepCard step={step} editor={editor} />
+                {next && (adjacent
+                  ? <Connector tint={ARROW_TINT.pass} arrow={adjacent} />
+                  : <div aria-hidden className="h-[30px]" />)}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+      {job.map((step) => (
+        <div key={step.id} className="flex flex-col items-center">
+          {/* Not a transition: the step waits for every part, then the pilot creates it. */}
+          <div className="h-3.5" aria-hidden />
+          <Connector tint={ARROW_TINT.timeout} dashed />
+          <StepCard step={step} editor={editor} />
+        </div>
+      ))}
+      <Arcs arrows={arcs} boxes={boxes} />
+    </div>
+  );
+}
+
+// ─── Inspector ───────────────────────────────────────────────────────────
+
+function Section({ title, children }: { title: string; children: ReactNode }): ReactElement {
+  return (
+    <section className="flex flex-col gap-1.5">
+      <h3 className="m-0 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{title}</h3>
+      {children}
+    </section>
+  );
+}
+
+function Row({ children, aside }: { children: ReactNode; aside?: ReactNode }): ReactElement {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-lg bg-muted/50 px-3 py-2 text-[12.5px]">
+      <span className="min-w-0">{children}</span>
+      {aside != null && <span className="flex-none text-[11.5px] text-muted-foreground">{aside}</span>}
+    </div>
+  );
+}
+
+function Locked({ title, children }: { title: string; children: ReactNode }): ReactElement {
+  return (
+    <details className="rounded-lg bg-muted/30 px-3 py-2 text-[12px] text-muted-foreground">
+      <summary className="flex cursor-pointer items-center gap-1.5">
+        <Lock className="size-3.5" aria-hidden />
+        <span className="font-medium text-foreground">{title}</span>
+        <span>{t('kanbanPipelines.inspector.fromDaemon')}</span>
+      </summary>
+      <div className="pt-1.5">{children}</div>
+    </details>
+  );
+}
+
+function fieldTypeText(field: PipelineOutputField): string {
+  return field.type === 'enum'
+    ? t('kanbanPipelines.fieldType.enumOf', { values: field.values.join(' · ') })
+    : t(`kanbanPipelines.fieldType.${field.type}`);
+}
+
+/** The models of the step: "from the agent" unless the step sets its own. */
+function modelText(step: PipelineStepView): string {
+  if (!step.backend && !step.model) return t('kanbanPipelines.inspector.modelFromAgent');
+  return [step.backend, step.model].filter(Boolean).join(' · ');
+}
+
+function fallbackText(step: PipelineStepView): string | null {
+  if (step.fallbackBackend === 'none') return t('kanbanPipelines.inspector.fallbackNone');
+  if (!step.fallbackBackend && !step.fallbackModel) return null;
+  return [step.fallbackBackend, step.fallbackModel].filter(Boolean).join(' · ');
+}
+
+const CONTEXT_LINES: Record<PipelineStepKind, number> = { code: 3, review: 4, merge: 2, doc: 1 };
+
+function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: PipelineEditorValue }): ReactElement | null {
+  const step = pipeline.steps.find((s) => s.id === editor.selectedStepId) ?? pipeline.steps[0];
+  if (!step) return null;
+  const byId = (id: string | undefined) => (id ? pipeline.steps.find((s) => s.id === id) ?? null : null);
+  const behaviours = stepBehaviours(step);
+  const fields = Object.entries(step.output);
+  const required = fields.filter(([, f]) => f.required).map(([name]) => name);
+  const optional = fields.filter(([, f]) => !f.required).map(([name]) => name);
+  const own = hasOwnInstructions(step);
+  const fallback = fallbackText(step);
+  const next = passTarget(pipeline, step);
+  const back = byId(step.on.fail);
+  const timeout = byId(step.on.timeout);
+  const otherwise = back
+    ? t('kanbanPipelines.inspector.otherwiseBack', { step: stepTitle(back), max: step.maxIterations })
+    : t('kanbanPipelines.inspector.otherwiseBlock');
+
+  return (
+    <aside data-pipeline-inspector={step.id} aria-label={t('kanbanPipelines.inspector.label')}
+      className="timon-island flex w-80 flex-none flex-col gap-4 overflow-y-auto p-4">
+      <header className="flex items-center gap-3">
+        <KindTile kind={step.kind} size="md" />
+        <div className="flex min-w-0 flex-col">
+          <span className="truncate text-[14px] font-semibold">{stepTitle(step)}</span>
+          <span className="text-[11.5px] text-muted-foreground">
+            {t(step.scope === 'job' ? 'kanbanPipelines.inspector.oncePerJob' : 'kanbanPipelines.inspector.perPart')}
+            {' · '}
+            {t('kanbanPipelines.readOnly')}
+          </span>
+        </div>
+      </header>
+
+      {behaviours.length > 0 && (
+        <Section title={t('kanbanPipelines.inspector.builtinBehaviour')}>
+          {behaviours.map((b) => (
+            <p key={b} data-behaviour-line className="m-0 text-[12px] text-muted-foreground">{t(`kanbanPipelines.behaviour.${b}`)}</p>
+          ))}
+          <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.builtinBehaviourNote')}</p>
+        </Section>
+      )}
+
+      <Section title={t('kanbanPipelines.inspector.agent')}>
+        <Row aside={editor.agents[step.role] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
+          {t('kanbanPipelines.runnerRole', { role: step.role })}
+        </Row>
+        <Row aside={modelText(step)}>{t('kanbanPipelines.inspector.models')}</Row>
+        {fallback && <Row aside={fallback}>{t('kanbanPipelines.inspector.fallback')}</Row>}
+        <div className="flex items-center justify-between gap-2 pt-1 text-[12px]">
+          <span className="font-medium">{t('kanbanPipelines.inspector.instructions')}</span>
+          <Chip tone={own ? 'accent' : 'muted'}>
+            {t(own ? 'kanbanPipelines.badge.ownInstructions' : 'kanbanPipelines.badge.noInstructions')}
+          </Chip>
+        </div>
+        <p className="m-0 whitespace-pre-wrap rounded-lg bg-muted/50 px-3 py-2 text-[12px] text-muted-foreground">
+          {own ? step.instructions : t('kanbanPipelines.inspector.noInstructionsHint')}
+        </p>
+        <Locked title={t('kanbanPipelines.inspector.generatedContext')}>
+          <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
+            {Array.from({ length: CONTEXT_LINES[step.kind] }, (_, i) => (
+              <li key={i}>{t(`kanbanPipelines.context.${step.kind}.${i}`)}</li>
+            ))}
+          </ul>
+          <p className="m-0 pt-1">{t('kanbanPipelines.context.asData')}</p>
+        </Locked>
+        {(step.kind === 'code' || step.kind === 'merge') && (
+          <Locked title={t('kanbanPipelines.inspector.workspaceRules')}>
+            <p className="m-0">{t(`kanbanPipelines.workspace.${step.kind}`)}</p>
+          </Locked>
+        )}
+        <Locked title={t('kanbanPipelines.inspector.closingRules')}>
+          <p className="m-0">
+            {required.length
+              ? t('kanbanPipelines.closing.required', { fields: required.join(', ') })
+              : t('kanbanPipelines.closing.none')}
+            {optional.length > 0 && ` ${t('kanbanPipelines.closing.optional', { fields: optional.join(', ') })}`}
+          </p>
+        </Locked>
+      </Section>
+
+      <Section title={t('kanbanPipelines.inspector.handsOver')}>
+        {fields.length ? fields.map(([name, field]) => (
+          <div key={name} data-output-field={name} className="flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-[12px]">
+            <span className="font-medium">{name}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">{fieldTypeText(field)}</span>
+            <span className="text-[11px] text-muted-foreground">
+              {t(field.required ? 'kanbanPipelines.inspector.required' : 'kanbanPipelines.inspector.optional')}
+            </span>
+          </div>
+        )) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.handsOverEmpty')}</p>}
+        <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.handsOverNote')}</p>
+      </Section>
+
+      <Section title={t('kanbanPipelines.leavesWhen')}>
+        {step.proof.length ? step.proof.map((proof, i) => {
+          const { key, vars } = proofText(proof);
+          return (
+            <div key={i} data-proof={proof.id} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+              <span className="font-medium">{t(key, vars)}</span>
+              <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
+            </div>
+          );
+        }) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.noProof')}</p>}
+      </Section>
+
+      <Section title={t('kanbanPipelines.inspector.then')}>
+        <Row aside={next ? null : t(step.scope === 'job' ? 'kanbanPipelines.inspector.endOfJob' : 'kanbanPipelines.inspector.endOfChain')}>
+          <span className="font-medium text-success">{t('kanbanPipelines.port.pass')}</span>
+          {' → '}
+          {next ? stepTitle(next) : t('kanbanPipelines.inspector.end')}
+        </Row>
+        {back && (
+          <Row aside={t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations })}>
+            <span className="font-medium text-destructive">{t('kanbanPipelines.port.back')}</span>
+            {' → '}
+            {stepTitle(back)}
+          </Row>
+        )}
+        {timeout && (
+          <Row>
+            <span className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
+            {' → '}
+            {stepTitle(timeout)}
+          </Row>
+        )}
+        {step.terminal && <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.inspector.terminalNote')}</p>}
+      </Section>
+    </aside>
+  );
+}
+
+// ─── Editor ──────────────────────────────────────────────────────────────
+
+/**
+ * The product's pipeline editor: the fallback occupant of
+ * `kanban.pipeline.editor`. Read-only for now: it shows every pipeline the
+ * account sees exactly as its definition says.
+ */
+export function ProductPipelineEditor(): ReactElement | null {
+  const editor = usePipelineEditor();
+  if (!editor) return null;
+  const pipeline = editor.selected;
+  return (
+    <div className="timon-island-backdrop flex min-h-0 flex-1 gap-[var(--timon-island-gap)] overflow-hidden rounded-[var(--timon-island-radius)] p-[var(--timon-island-gap)]">
+      <PipelineList editor={editor} />
+      <section aria-label={t('kanbanPipelines.canvas.label')} className="timon-island flex min-w-0 flex-1 flex-col overflow-auto">
+        {editor.error ? (
+          <p role="alert" className="m-auto p-6 text-[13px] text-destructive">{editor.error}</p>
+        ) : !pipeline ? (
+          <p className="m-auto p-6 text-[13px] text-muted-foreground">
+            {t(editor.loading ? 'kanbanPipelines.loading' : 'kanbanPipelines.empty')}
+          </p>
+        ) : (
+          <>
+            <header className="flex flex-wrap items-center gap-2 px-5 pt-4">
+              <h2 className="m-0 text-[16px] font-semibold">{pipeline.name}</h2>
+              <Chip>{t(pipeline.builtin ? 'kanbanPipelines.badge.builtin' : 'kanbanPipelines.badge.mine')}</Chip>
+              <Chip>{t('kanbanPipelines.readOnly')}</Chip>
+              <span className="ml-auto flex items-center gap-4 text-[11.5px] text-muted-foreground">
+                <span className="text-success">{t('kanbanPipelines.legend.pass')}</span>
+                <span className="text-destructive">{t('kanbanPipelines.legend.back')}</span>
+              </span>
+            </header>
+            <Canvas pipeline={pipeline} editor={editor} />
+          </>
+        )}
+      </section>
+      {pipeline && !editor.error && <Inspector pipeline={pipeline} editor={editor} />}
+    </div>
+  );
+}
