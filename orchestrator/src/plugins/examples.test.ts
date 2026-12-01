@@ -388,6 +388,17 @@ test('plugin-pull-request-dialog: a browser-only replacement of `kanban.pull.dia
   });
 });
 
+test('plugin-pipeline-editor: a browser-only replacement of `kanban.pipeline.editor` loads at API 21', async () => {
+  await withExample('plugin-pipeline-editor', '@timon-ai/plugin-pipeline-editor', async (url) => {
+    const gallery = await (await fetch(url('/api/plugins/example-pipeline-editor'))).json() as {
+      state: string; kind: string[]; client: { slots: string[] } | null;
+    };
+    assert.equal(gallery.state, 'active');
+    assert.deepEqual(gallery.kind, ['behavior']);
+    assert.deepEqual(gallery.client?.slots, ['kanban.pipeline.editor']);
+  });
+});
+
 test('plugin-mascot-pack: its declared parts load at API 15 and become valid in a look', async () => {
   const { parseAgentLook } = await import('../agent-look.js');
   const { mascotPartsOf } = await import('./mascot-packs.js');

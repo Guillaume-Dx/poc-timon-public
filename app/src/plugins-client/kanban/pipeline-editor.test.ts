@@ -8,8 +8,9 @@
  */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ComponentType } from 'react';
 import { waitUntil } from '../../lib/test-wait';
@@ -104,7 +105,16 @@ function forwardFailPipeline(): KanbanPipelineView {
   };
 }
 
-async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolean } = {}) {
+type Sent = { url: string; method: string; body: unknown };
+
+/** `can`: whether `/api/auth/me` grants `kanban-pipelines:manage` (no answer at all
+ *  when absent: the editor stays read-only). `respond`: an answer of the test's
+ *  own, tried before the defaults. */
+async function mount(plugins: unknown[] = [], options: {
+  renameBuiltins?: boolean;
+  can?: boolean;
+  respond?: (sent: Sent) => Response | undefined | Promise<Response | undefined>;
+} = {}) {
   const { builtins, behaviours } = await daemon();
   // The names the daemon sends are its English labels: the editor must show
   // its own translated label for a built-in, whatever the daemon sent.
@@ -117,7 +127,8 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
     Object.defineProperty(globalThis, key, { value, configurable: true, writable: true });
   };
   for (const key of ['window', 'self', 'document', 'navigator', 'HTMLElement', 'HTMLButtonElement', 'Element', 'Node', 'SVGElement',
-    'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent', 'DocumentFragment'] as const) {
+    'MutationObserver', 'CustomEvent', 'Event', 'KeyboardEvent', 'MouseEvent', 'PointerEvent', 'FocusEvent', 'DocumentFragment',
+    'HTMLInputElement', 'HTMLTextAreaElement', 'HTMLSelectElement', 'HTMLAnchorElement', 'InputEvent'] as const) {
     install(key, (dom.window as unknown as Record<string, unknown>)[key]);
   }
   install('getComputedStyle', dom.window.getComputedStyle.bind(dom.window));
@@ -126,9 +137,17 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
   install('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
   install('IS_REACT_ACT_ENVIRONMENT', true);
   const requests: string[] = [];
-  install('fetch', async (input: string) => {
+  const sent: Sent[] = [];
+  install('fetch', async (input: string, init: RequestInit = {}) => {
     const url = String(input);
     requests.push(url);
+    const call: Sent = { url, method: init.method ?? 'GET', body: typeof init.body === 'string' ? JSON.parse(init.body) : undefined };
+    sent.push(call);
+    const own = await options.respond?.(call);
+    if (own) return own;
+    if (url === '/api/ui/auth/me' && options.can !== undefined) {
+      return Response.json({ user: null, needsSetup: false, can: { 'kanban-pipelines:manage': options.can } });
+    }
     if (url === '/api/ui/plugins') return Response.json({ plugins });
     // The daemon's order: the built-ins, then the account's own.
     if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...served, forwardFailPipeline(), userPipeline(), noRepairPipeline()] });
@@ -156,10 +175,21 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
   const context = await import('./pipeline-editor-context');
   const { ProductPipelineEditor } = await import('./product-pipeline-editor');
   const { UI_KIT } = await import('@/lib/plugin-host/ui-kit');
+  // The account is cached for the page: each mount reads its own.
+  await (await import('@/hooks/use-me')).refreshMe();
+  // Drafts outlive the page for the document; each mount is a new document.
+  (await import('./pipeline-draft-store')).resetKeptDraftsForTests();
 
-  const root = createRoot(document.getElementById('root')!);
+  let root = createRoot(document.getElementById('root')!);
   const render = async () => {
     await React.act(async () => { root.render(React.createElement(PipelineEditorHost)); });
+  };
+  /** The page unmounted, as a route change does, then mounted again. */
+  const leaveAndReturn = async (between: () => void | Promise<void> = () => {}) => {
+    await React.act(async () => { root.unmount(); });
+    await between();
+    root = createRoot(document.getElementById('root')!);
+    await render();
   };
   const until = (condition: () => boolean, what: string) => waitUntil(React.act, condition, what);
   const click = async (el: Element | null) => {
@@ -183,7 +213,10 @@ async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolea
       else delete (globalThis as Record<string, unknown>)[k];
     }
   };
-  return { React, slots, loader, context, UI_KIT, render, until, click, occupants, registerProduct, unmount, requests, builtins, behaviours };
+  return {
+    React, slots, loader, context, UI_KIT, render, leaveAndReturn, until, click, occupants, registerProduct, unmount, requests, sent, builtins,
+    behaviours,
+  };
 }
 
 const stackCards = () => Array.from(document.querySelectorAll('[data-part-stack] [data-step-card]')).map((el) => el.getAttribute('data-step-card'));
@@ -527,6 +560,928 @@ test('usePipelineEditor is the kit\'s hook', async () => {
   try {
     assert.equal(m.UI_KIT.usePipelineEditor, m.context.usePipelineEditor);
   } finally {
+    await m.unmount();
+  }
+});
+
+// ─── Part B: editing ─────────────────────────────────────────────────────
+
+/** Types into a field as a person does: React reads the native value setter. */
+async function type(m: Awaited<ReturnType<typeof mount>>, el: Element | null, value: string, commit = false): Promise<void> {
+  assert.ok(el, 'the field to type in');
+  const field = el as HTMLInputElement;
+  await m.React.act(async () => {
+    Object.getOwnPropertyDescriptor(Object.getPrototypeOf(field), 'value')!.set!.call(field, value);
+    field.dispatchEvent(new window.Event(field.tagName === 'SELECT' ? 'change' : 'input', { bubbles: true }));
+    if (commit) field.dispatchEvent(new window.FocusEvent('focusout', { bubbles: true }));
+  });
+}
+
+const json = (status: number, body: unknown) => Response.json(body, { status });
+const patches = (m: Awaited<ReturnType<typeof mount>>) => m.sent.filter((s) => s.method === 'PATCH');
+const editable = () => document.querySelectorAll('[data-pipeline-inspector] textarea, [data-pipeline-inspector] input, [data-pipeline-inspector] select').length;
+
+async function openUserPipeline(m: Awaited<ReturnType<typeof mount>>): Promise<void> {
+  await m.render();
+  await m.until(() => !!document.querySelector('[data-pipeline-item="review-twice"]'), 'the list');
+  await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+  await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the user pipeline');
+}
+
+test('without kanban-pipelines:manage the editor stays read-only and says why', async () => {
+  const m = await mount([], { can: false });
+  try {
+    await openUserPipeline(m);
+    assert.equal(editable(), 0, 'nothing to edit in the inspector');
+    assert.equal(document.querySelector('[data-pipeline-name]'), null);
+    for (const action of ['save', 'delete', 'duplicate', 'create']) {
+      assert.equal(document.querySelector(`[data-pipeline-${action}]`), null, `no ${action}`);
+    }
+    assert.equal(document.querySelector('[data-insert-after]'), null, 'no "+" on the arrows');
+    assert.ok(document.querySelector('[role="note"]')?.textContent?.includes('needs the right to manage Kanban pipelines'));
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a built-in opens read-only with "Duplicate to edit", which copies it and selects the copy', async () => {
+  let copied = false;
+  const copy = (): KanbanPipelineView => ({ ...userPipeline(), id: 'full-copy', name: 'Copy of full', version: 1 });
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/full/duplicate' && method === 'POST') { copied = true; return json(201, { pipeline: copy() }); }
+      if (url === '/api/ui/kanban/pipelines' && copied) return Response.json({ pipelines: [...m.builtins, userPipeline(), copy()] });
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full');
+    assert.equal(editable(), 0, 'a built-in is read-only');
+    assert.equal(document.querySelector('[data-pipeline-save]'), null);
+    const duplicate = document.querySelector('[data-pipeline-duplicate]');
+    assert.equal(duplicate?.textContent, 'Duplicate to edit');
+    await m.click(duplicate);
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full-copy"]'), 'the copy selected');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement | null)?.value, 'Copy of full', 'the copy is editable');
+    assert.ok(editable() > 0);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('editing a pipeline: instructions, a step inserted with the "+", kept across selections, saved with its version', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        return Response.json({ pipeline: { ...userPipeline(), ...sent, version: 3 } });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    assert.equal((document.querySelector('[data-pipeline-save]') as HTMLButtonElement).disabled, true, 'nothing to save yet');
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Run the unit tests first.');
+    assert.ok(document.querySelector('[data-pipeline-item="review-twice"] [data-unsaved-dot]'), 'the list marks the draft');
+
+    // The "+" after the last step offers what the line still lacks: the doc.
+    await m.click(document.querySelector('[data-insert-after="merge"]'));
+    await m.until(() => !!document.querySelector('[data-insert-kind]'), 'the kinds');
+    assert.deepEqual(Array.from(document.querySelectorAll('[data-insert-kind]')).map((b) => b.getAttribute('data-insert-kind')), ['doc']);
+    await m.click(document.querySelector('[data-insert-kind="doc"]'));
+    await m.until(() => !!card('doc'), 'the doc card');
+    assert.ok(document.querySelector('[data-pipeline-inspector="doc"]'), 'the new step is selected');
+    assert.equal(document.querySelector('[data-insert-after="code"]'), null, 'a full line has no "+" left');
+
+    // Another pipeline, then back: the draft is still there.
+    await m.click(document.querySelector('[data-pipeline-item="full"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full');
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!card('doc'), 'the draft kept');
+
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    const body = patches(m)[0]!.body as { version: number; name: string; steps: KanbanPipelineView['steps'] };
+    assert.equal(body.version, 2, 'saved from the version it was read at');
+    assert.deepEqual(body.steps.map((s) => [s.id, s.on.pass ?? null, s.terminal]), [
+      ['code', 'review', false], ['review', 'merge', false], ['merge', 'doc', true], ['doc', null, false],
+    ]);
+    assert.equal(body.steps[0]!.instructions, 'Run the unit tests first.');
+    await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'nothing left unsaved');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a pipeline changed elsewhere answers 409: the editor says so and reloads on demand', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH'
+      ? json(409, { error: 'pipeline "review-twice" is at version 3, not 2: reload it', code: 'kanban_pipeline_conflict', params: { detail: 'x' } })
+      : undefined),
+  });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Review twice, strictly');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+    assert.ok(document.querySelector('[data-pipeline-conflict]')!.textContent!.includes('changed elsewhere'));
+    assert.equal((document.querySelector('[data-pipeline-save]') as HTMLButtonElement).disabled, true);
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'reloaded');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).value, 'Review twice', 'the stored version');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a refused save puts each API issue on its step and field', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH'
+      ? json(400, {
+        error: 'invalid pipeline', code: 'kanban_pipeline_invalid', params: { detail: 'x' },
+        issues: [
+          { path: ['steps', 1, 'model'], message: 'model not served by this backend (see timon backends)', step: 'review' },
+          { path: ['steps'], message: 'exactly one part step must be terminal' },
+        ],
+      })
+      : undefined),
+  });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Changed.');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-refused]'), 'the refusal');
+    assert.equal(card('review')!.getAttribute('data-step-issues'), '1', 'on the faulty step');
+    assert.equal(card('code')!.hasAttribute('data-step-issues'), false);
+    assert.ok(document.querySelector('[data-pipeline-canvas]')!.parentElement!.textContent!.includes('exactly one part step must be terminal'),
+      'the pipeline-wide issue under the header');
+    await m.click(card('review'));
+    const inspector = document.querySelector('[data-pipeline-inspector="review"]')!;
+    const agent = inspector.querySelector('[data-edit-agent]')!;
+    assert.ok(agent.querySelector('[data-step-issues]')?.textContent?.includes('model not served by this backend'), 'beside the model');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a proof opens in a popover; the row keeps its shape until validated', async () => {
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('review'));
+    const row = () => document.querySelector('[data-pipeline-inspector="review"] [data-proof-open="review_verdict"]')!;
+    assert.equal(row().textContent?.startsWith('verdict is pass'), true);
+    await m.click(row());
+    await m.until(() => !!document.querySelector('[data-proof-popover="review_verdict"]'), 'the popover');
+    await type(m, document.querySelector('[data-proof-equals]'), 'changes_requested');
+    assert.equal(row().textContent?.startsWith('verdict is pass'), true, 'unchanged until validated');
+    await m.click(document.querySelector('[data-proof-validate]'));
+    await m.until(() => !document.querySelector('[data-proof-popover]'), 'closed');
+    assert.equal(row().textContent?.startsWith('verdict is changes_requested'), true);
+    // Removing it from the popover leaves the review without a proof.
+    await m.click(row());
+    await m.until(() => !!document.querySelector('[data-proof-remove]'), 'the popover again');
+    await m.click(document.querySelector('[data-proof-remove]'));
+    await m.until(() => !document.querySelector('[data-pipeline-inspector="review"] [data-proof-open]'), 'the proof removed');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('the contract, the role, the fail transition and its rounds are edited in the inspector', async () => {
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('review'));
+    const inspector = () => document.querySelector('[data-pipeline-inspector="review"]')!;
+    await type(m, inspector().querySelector('[data-edit-role]'), 'research');
+    await m.click(inspector().querySelector('[data-edit-field-add]'));
+    await m.until(() => !!inspector().querySelector('[data-output-field="field"]'), 'the new field');
+    await type(m, inspector().querySelector('[data-output-field="field"] [data-edit-field-type]'), 'enum');
+    await type(m, inspector().querySelector('[data-output-field="field"] [data-edit-field-values]'), 'low, high', true);
+    await type(m, inspector().querySelector('[data-edit-max-iterations]'), '7');
+    assert.equal(document.querySelector('g[data-arrow="loop"]')?.textContent, 'max 7');
+    await type(m, inspector().querySelector('[data-edit-fail]'), '');
+    assert.equal(document.querySelector('g[data-arrow="loop"]'), null, 'no loop drawn once the fail is gone');
+    assert.equal(card('review')!.textContent?.includes('role research'), true);
+    assert.deepEqual(Array.from(inspector().querySelectorAll('[data-output-field]')).map((el) => el.getAttribute('data-output-field')),
+      ['verdict', 'field']);
+    assert.equal(inspector().querySelector<HTMLSelectElement>('[data-output-field="field"] [data-edit-field-type]')!.value, 'enum');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a new pipeline is created through POST; deleting one asks first', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  let answer = false;
+  const asked: string[] = [];
+  answerConfirmsForTests((request) => { asked.push(request.title); return answer; });
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines' && method === 'POST') {
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        stored = { ...userPipeline(), id: 'quick', name: sent.name, version: 1, steps: sent.steps };
+        return json(201, { pipeline: stored });
+      }
+      if (url === '/api/ui/kanban/pipelines' && stored) return Response.json({ pipelines: [...m.builtins, userPipeline(), stored] });
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'DELETE') return Response.json({ ok: true, id: 'review-twice' });
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-create]'), 'the New button');
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Quick');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => m.sent.some((s) => s.method === 'POST' && s.url === '/api/ui/kanban/pipelines'), 'the POST');
+    const post = m.sent.find((s) => s.method === 'POST')!.body as { name: string; steps: unknown[]; version?: number };
+    assert.equal(post.name, 'Quick');
+    assert.equal(post.steps.length, 1);
+    assert.equal('version' in post, false);
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="quick"]'), 'the stored pipeline selected');
+
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the pipeline to delete');
+    await m.click(document.querySelector('[data-pipeline-delete]'));
+    await m.until(() => asked.length === 1, 'the question');
+    assert.equal(m.sent.some((s) => s.method === 'DELETE'), false, 'no answer, no delete');
+    answer = true;
+    await m.click(document.querySelector('[data-pipeline-delete]'));
+    await m.until(() => m.sent.some((s) => s.method === 'DELETE'), 'the DELETE');
+    assert.equal(asked[1], 'Delete the pipeline “Review twice”?');
+  } finally {
+    answerConfirmsForTests(null);
+    await m.unmount();
+  }
+});
+
+test('with unsaved changes, closing or reloading the page (beforeunload) and leaving it by an in-app link ask first', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  const asked: string[] = [];
+  answerConfirmsForTests((request) => { asked.push(request.title); return false; });
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    const link = document.createElement('a');
+    link.href = '/kanban';
+    document.body.appendChild(link);
+    const follow = () => {
+      const event = new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+      link.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    // Closing or reloading the page: the browser asks when `beforeunload` is cancelled.
+    const unload = () => {
+      const event = new window.Event('beforeunload', { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    // Nothing unsaved: the link is not questioned (jsdom does not navigate).
+    link.addEventListener('click', (e) => e.preventDefault(), { once: true });
+    follow();
+    assert.equal(asked.length, 0);
+    assert.equal(unload(), false, 'closing is not questioned');
+
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Unsaved.');
+    assert.equal(unload(), true, 'closing or reloading asks');
+    assert.equal(follow(), true, 'held');
+    await m.until(() => asked.length === 1, 'the question');
+    assert.equal(asked[0], 'Leave with unsaved changes?');
+  } finally {
+    answerConfirmsForTests(null);
+    await m.unmount();
+  }
+});
+
+test('a draft saves the version it was read at, even once the list moved on: a change made elsewhere still answers 409', async () => {
+  let version = 2;
+  const copy = (): KanbanPipelineView => ({ ...userPipeline(), id: 'full-copy', name: 'Copy of full', version: 1 });
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      // Duplicating another pipeline reads the list again; meanwhile someone saved this one.
+      if (url === '/api/ui/kanban/pipelines/full/duplicate' && method === 'POST') { version = 3; return json(201, { pipeline: copy() }); }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && version === 3) {
+        return Response.json({ pipelines: [...m.builtins, { ...userPipeline(), instructions: 'x', version: 3 }, copy()] });
+      }
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return (body as { version: number }).version === 3
+          ? Response.json({ pipeline: { ...userPipeline(), version: 4 } })
+          : json(409, { error: 'pipeline "review-twice" is at version 3, not 2: reload it', code: 'kanban_pipeline_conflict', params: { detail: 'x' } });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Edited from version 2.');
+    await m.click(document.querySelector('[data-pipeline-item="full"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-duplicate]'), 'full');
+    await m.click(document.querySelector('[data-pipeline-duplicate]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full-copy"]'), 'the list read again');
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => (document.querySelector('[data-edit-instructions]') as HTMLTextAreaElement | null)?.value === 'Edited from version 2.', 'the draft kept');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    assert.equal((patches(m)[0]!.body as { version: number }).version, 2, 'the draft\'s version, not the list\'s');
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+    assert.ok(document.querySelector('[data-pipeline-item="review-twice"] [data-unsaved-dot]'), 'the draft is still there');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('while a save is in flight the draft cannot change, and a second save is not sent', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: async ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && stored) {
+        return Response.json({ pipelines: [...m.builtins, stored] });
+      }
+      if (url !== '/api/ui/kanban/pipelines/review-twice' || method !== 'PATCH') return undefined;
+      await held;
+      const { name, steps } = body as Pick<KanbanPipelineView, 'name' | 'steps'>;
+      stored = { ...userPipeline(), name, steps, version: 3 };
+      return Response.json({ pipeline: stored });
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    const instructions = () => document.querySelector('[data-edit-instructions]') as HTMLTextAreaElement;
+    await type(m, instructions(), 'Sent.');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).disabled, true, 'the name is held');
+    assert.equal(instructions().matches(':disabled'), true, 'the inspector is held');
+    assert.equal((document.querySelector('[data-insert-after="merge"]') as HTMLButtonElement).disabled, true, 'no step inserted');
+    // Typed anyway (a control the fieldset does not reach, a plugin): refused.
+    await type(m, instructions(), 'Changed during the save.');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Renamed during the save');
+    await m.React.act(async () => { (document.querySelector('[data-pipeline-save]') as HTMLButtonElement).click(); });
+    await m.React.act(async () => { release(); });
+    await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'saved, nothing left unsaved');
+    assert.equal(patches(m).length, 1, 'one save');
+    assert.equal((patches(m)[0]!.body as { steps: KanbanPipelineView['steps'] }).steps[0]!.instructions, 'Sent.');
+    assert.equal(instructions().value, 'Sent.');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).value, 'Review twice');
+    assert.equal(instructions().matches(':disabled'), false, 'editable again');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a contract field cannot be renamed onto another field: both stay, with their proofs', async () => {
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await m.click(card('review'));
+    const inspector = () => document.querySelector('[data-pipeline-inspector="review"]')!;
+    await m.click(inspector().querySelector('[data-edit-field-add]'));
+    await m.until(() => !!inspector().querySelector('[data-output-field="field"]'), 'the new field');
+    const name = () => inspector().querySelector('[data-output-field="field"] [data-edit-field-name]');
+    await type(m, name(), 'verdict');
+    assert.ok(inspector().querySelector('[data-field-name-taken]')?.textContent?.includes('already has a field named verdict'));
+    await type(m, name(), 'verdict', true);
+    assert.deepEqual(Array.from(inspector().querySelectorAll('[data-output-field]')).map((el) => el.getAttribute('data-output-field')),
+      ['verdict', 'field']);
+    assert.equal(inspector().querySelector<HTMLSelectElement>('[data-output-field="verdict"] [data-edit-field-type]')!.value, 'enum');
+    assert.equal(inspector().querySelector<HTMLSelectElement>('[data-output-field="field"] [data-edit-field-type]')!.value, 'text');
+    assert.equal(inspector().querySelector('[data-proof-open="review_verdict"]')?.textContent?.startsWith('verdict is pass'), true);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a pipeline stored as "new-pipeline" is a pipeline like any other: saved through PATCH, deleted through DELETE', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  answerConfirmsForTests(() => true);
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      const sent = body as { name: string; steps: KanbanPipelineView['steps']; version?: number };
+      if (url === '/api/ui/kanban/pipelines' && method === 'POST') {
+        // The daemon names it after its name, as `freeIdFrom` does.
+        stored = { ...userPipeline(), id: 'new-pipeline', name: sent.name, version: 1, steps: sent.steps };
+        return json(201, { pipeline: stored });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && stored) return Response.json({ pipelines: [...m.builtins, userPipeline(), stored] });
+      if (url === '/api/ui/kanban/pipelines/new-pipeline' && method === 'PATCH' && stored) {
+        stored = { ...stored, name: sent.name, steps: sent.steps, version: stored.version + 1 };
+        return Response.json({ pipeline: stored });
+      }
+      if (url === '/api/ui/kanban/pipelines/new-pipeline' && method === 'DELETE') { stored = null; return Response.json({ ok: true, id: 'new-pipeline' }); }
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-create]'), 'the New button');
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'New pipeline');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="new-pipeline"]'), 'the stored pipeline');
+    assert.equal(document.querySelector('[data-pipeline-item=":new"]'), null, 'the draft is gone');
+
+    // Re-opened and saved again: an update of the stored one.
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'another one');
+    await m.click(document.querySelector('[data-pipeline-item="new-pipeline"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="new-pipeline"]'), 'back');
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Again.');
+    assert.ok(document.querySelector('[data-pipeline-discard]'), 'a stored pipeline\'s draft can be discarded');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    assert.equal(patches(m)[0]!.url, '/api/ui/kanban/pipelines/new-pipeline');
+    assert.equal((patches(m)[0]!.body as { version: number }).version, 1);
+    assert.equal(m.sent.filter((s) => s.method === 'POST').length, 1, 'not created twice');
+    await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'saved');
+
+    // A new draft beside it does not take its place.
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-item=":new"]'), 'a second draft');
+    assert.ok(document.querySelector('[data-pipeline-item="new-pipeline"]'));
+
+    await m.click(document.querySelector('[data-pipeline-item="new-pipeline"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="new-pipeline"]'), 'the stored one');
+    await m.click(document.querySelector('[data-pipeline-delete]'));
+    await m.until(() => m.sent.some((s) => s.method === 'DELETE'), 'the DELETE');
+    assert.equal(m.sent.find((s) => s.method === 'DELETE')!.url, '/api/ui/kanban/pipelines/new-pipeline');
+    await m.until(() => !document.querySelector('[data-pipeline-item="new-pipeline"]'), 'deleted');
+    assert.ok(document.querySelector('[data-pipeline-item=":new"]'), 'the draft is left alone');
+  } finally {
+    answerConfirmsForTests(null);
+    await m.unmount();
+  }
+});
+
+test('history Back and Forward between app routes are not questioned: the draft is kept and recovered on return', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  const asked: string[] = [];
+  answerConfirmsForTests((request) => { asked.push(request.title); return false; });
+  const m = await mount([], { can: true });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-edit-instructions]'), 'Kept across Back.');
+    // The page came from the board: Back returns there, the route unmounts the
+    // page without any event the page can hold; Forward mounts it again.
+    window.history.replaceState(null, '', '/kanban');
+    window.history.pushState(null, '', '/kanban/pipelines?project=acme');
+    const popped = () => new Promise<void>((r) => window.addEventListener('popstate', () => r(), { once: true }));
+    await m.leaveAndReturn(async () => {
+      const back = popped();
+      window.history.back();
+      await back;
+      assert.equal(window.location.pathname, '/kanban');
+      const forward = popped();
+      window.history.forward();
+      await forward;
+    });
+    await m.until(() => !!document.querySelector('[data-pipeline-item="review-twice"] [data-unsaved-dot]'), 'the draft marked again');
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the pipeline');
+    assert.equal((document.querySelector('[data-edit-instructions]') as HTMLTextAreaElement).value, 'Kept across Back.');
+    // And the questioned ways out still ask.
+    const link = document.createElement('a');
+    link.href = '/kanban';
+    document.body.appendChild(link);
+    const event = new window.MouseEvent('click', { bubbles: true, cancelable: true, button: 0 });
+    link.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true, 'held');
+    await m.until(() => asked.length === 1, 'the question');
+  } finally {
+    answerConfirmsForTests(null);
+    await m.unmount();
+  }
+});
+
+test('a save still running when the page is left ends once: the page mounted again waits for it and keeps no draft', async () => {
+  let release!: () => void;
+  const held = new Promise<void>((r) => { release = r; });
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: async ({ url, method, body }) => {
+      if (url !== '/api/ui/kanban/pipelines') return undefined;
+      if (method === 'POST') {
+        await held;
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        stored = { ...userPipeline(), id: 'quick', name: sent.name, version: 1, steps: sent.steps };
+        return json(201, { pipeline: stored });
+      }
+      return stored ? Response.json({ pipelines: [...m.builtins, userPipeline(), stored] }) : undefined;
+    },
+  });
+  const posts = () => m.sent.filter((s) => s.method === 'POST' && s.url === '/api/ui/kanban/pipelines');
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-create]'), 'the New button');
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Quick');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => posts().length === 1, 'the POST');
+
+    // Left and back while the POST is held: the editor that sent it is gone.
+    await m.leaveAndReturn();
+    await m.until(() => !!document.querySelector('[data-pipeline-item=":new"]'), 'the draft, still pending');
+    await m.click(document.querySelector('[data-pipeline-item=":new"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the pending draft');
+    const save = () => document.querySelector('[data-pipeline-save]') as HTMLButtonElement;
+    assert.equal(save().disabled, true, 'the save still running is seen');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).disabled, true, 'the draft is held');
+    // Pressed anyway: nothing is sent a second time.
+    await m.React.act(async () => { save().click(); });
+    assert.equal(posts().length, 1);
+
+    await m.React.act(async () => { release(); });
+    await m.until(() => !!document.querySelector('[data-pipeline-item="quick"]'), 'the stored pipeline listed');
+    await m.until(() => !document.querySelector('[data-pipeline-item=":new"]'), 'no draft left');
+    assert.equal(posts().length, 1, 'one pipeline created');
+    assert.equal(document.querySelector('[data-unsaved-dot]'), null, 'nothing left unsaved');
+    const store = await import('./pipeline-draft-store');
+    assert.equal(store.keptDrafts('').size, 0, 'no draft kept for the next visit');
+    assert.equal(store.isWriting(''), false);
+
+    // And a further visit offers nothing to create again.
+    await m.leaveAndReturn();
+    await m.until(() => !!document.querySelector('[data-pipeline-item="quick"]'), 'the stored pipeline');
+    assert.equal(document.querySelector('[data-pipeline-item=":new"]'), null);
+    assert.equal(posts().length, 1);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a conflict reload that cannot read the list keeps the draft and the conflict, and can be tried again', async () => {
+  let failReads = false;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return json(409, { error: 'pipeline "review-twice" is at version 3, not 2: reload it', code: 'kanban_pipeline_conflict' });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && failReads) return json(503, { error: 'the daemon is restarting' });
+      return undefined;
+    },
+  });
+  const name = () => (document.querySelector('[data-pipeline-name]') as HTMLInputElement).value;
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Review twice, strictly');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+
+    failReads = true;
+    const reads = () => m.sent.filter((s) => s.method === 'GET' && s.url === '/api/ui/kanban/pipelines').length;
+    const before = reads();
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-reload-error]'), 'the failed read said');
+    assert.equal(reads(), before + 1, 'the list was asked for');
+    assert.ok(document.querySelector('[data-pipeline-conflict]'), 'the conflict stays');
+    assert.ok(document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the pipeline stays on screen');
+    assert.equal(name(), 'Review twice, strictly', 'the draft is kept');
+    assert.ok(document.querySelector('[data-pipeline-item="review-twice"] [data-unsaved-dot]'), 'still marked unsaved');
+
+    failReads = false;
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'reloaded');
+    assert.equal(name(), 'Review twice', 'the stored version, once it was read');
+    assert.equal(document.querySelector('[data-pipeline-reload-error]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+/** `examples/plugin-pipeline-editor`, loaded as the platform loads it: `react` and `@timon/ui` are the platform's own. */
+async function loadExample(): Promise<{ apply: (ctx: unknown) => () => void; cleanup: () => void }> {
+  const source = readFileSync(resolve(process.cwd(), '..', 'examples', 'plugin-pipeline-editor', 'lib', 'client.js'), 'utf8');
+  const platform = source
+    .replace(/import React from 'react'\n/, 'const React = globalThis.__pipelineTestReact\n')
+    .replace(/import \{([^}]*)\} from '@timon\/ui'\n/, 'const {$1} = globalThis.__pipelineTestUi\n');
+  assert.notEqual(platform, source, 'the client still imports react and @timon/ui');
+  const React = await import('react');
+  const { UI_KIT } = await import('@/lib/plugin-host/ui-kit');
+  Object.assign(globalThis, { __pipelineTestReact: React, __pipelineTestUi: UI_KIT });
+  const dir = mkdtempSync(join(tmpdir(), 'plugin-pipeline-editor-'));
+  const file = join(dir, 'client.mjs');
+  writeFileSync(file, platform);
+  const mod = await import(pathToFileURL(file).href) as { apply: (ctx: unknown) => () => void };
+  return { apply: mod.apply, cleanup: () => rmSync(dir, { recursive: true, force: true }) };
+}
+
+test('the examples/plugin-pipeline-editor template edits and saves a pipeline with the SDK alone', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH'
+      ? json(400, { error: 'invalid pipeline', issues: [{ path: ['steps', 0, 'instructions'], message: 'too long', step: 'code' }] })
+      : undefined),
+  });
+  const example = await loadExample();
+  const off = example.apply({ id: 'example-pipeline-editor', slots: {
+    register: (options: { slot: string }, Component: ComponentType) => m.slots.register({ ...options, pluginId: 'example-pipeline-editor' }, Component),
+  } });
+  try {
+    await m.render();
+    await m.until(() => document.querySelectorAll('[data-example-pick]').length === 6, 'the template\'s list');
+    assert.equal(document.querySelector('[data-pipeline-canvas]'), null, 'the product\'s editor is not painted under it');
+    assert.ok(document.querySelector('[data-example-duplicate]'), 'a built-in offers its copy');
+    await m.click(document.querySelector('[data-example-pick="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-example-pipeline="review-twice"]'), 'the user pipeline');
+    await type(m, document.querySelector('[data-example-step="code"] textarea'), 'Name the tests you ran.');
+    assert.ok(document.querySelector('[data-example-pick="review-twice"]')?.textContent?.includes('unsaved'));
+    await m.click(document.querySelector('[data-example-save]'));
+    await m.until(() => !!document.querySelector('[data-example-issue="code"]'), 'the issue on its step');
+    const body = patches(m)[0]!.body as { version: number; steps: KanbanPipelineView['steps'] };
+    assert.equal(body.version, 2);
+    assert.equal(body.steps[0]!.instructions, 'Name the tests you ran.');
+    assert.equal(body.steps[1]!.backend, 'claude', 'the fields it did not touch are kept');
+  } finally {
+    off();
+    example.cleanup();
+    await m.unmount();
+  }
+});
+
+test('the template settles a conflict through the host: the draft goes only once the list was read', async () => {
+  let failReads = false;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return json(409, { error: 'changed elsewhere', code: 'kanban_pipeline_conflict' });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && failReads) return json(503, { error: 'the daemon is restarting' });
+      return undefined;
+    },
+  });
+  const example = await loadExample();
+  const off = example.apply({ id: 'example-pipeline-editor', slots: {
+    register: (options: { slot: string }, Component: ComponentType) => m.slots.register({ ...options, pluginId: 'example-pipeline-editor' }, Component),
+  } });
+  const unsaved = () => !!document.querySelector('[data-example-pick="review-twice"]')?.textContent?.includes('unsaved');
+  const reloadButton = () => Array.from(document.querySelectorAll('[role="alert"] button')).find((b) => b.textContent === 'Reload') ?? null;
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-example-pick="review-twice"]'), 'the template\'s list');
+    await m.click(document.querySelector('[data-example-pick="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-example-pipeline="review-twice"]'), 'the user pipeline');
+    await type(m, document.querySelector('[data-example-name]'), 'Renamed here');
+    await m.click(document.querySelector('[data-example-save]'));
+    await m.until(() => !!reloadButton(), 'the conflict');
+
+    failReads = true;
+    await m.click(reloadButton());
+    await m.until(() => !!document.querySelector('[role="alert"]')?.textContent?.includes('restarting'), 'the failed read said');
+    assert.ok(reloadButton(), 'the conflict stays, to try again');
+    assert.equal(unsaved(), true, 'the draft is kept');
+    assert.equal((document.querySelector('[data-example-name]') as HTMLInputElement).value, 'Renamed here');
+
+    failReads = false;
+    await m.click(reloadButton());
+    await m.until(() => !reloadButton(), 'settled');
+    assert.equal(unsaved(), false, 'the draft dropped once the list was read');
+    assert.equal((document.querySelector('[data-example-name]') as HTMLInputElement).value, 'Review twice');
+  } finally {
+    off();
+    example.cleanup();
+    await m.unmount();
+  }
+});
+
+/** A stored pipeline whose id reads `Object.prototype` from a plain object, as are its step and role. */
+function constructorPipeline(): KanbanPipelineView {
+  return {
+    id: 'constructor', name: 'Constructor', version: 4, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2,
+    steps: [
+      step('constructor', 'code', { role: 'constructor', on: { pass: 'review' } }),
+      step('review', 'review', {
+        output: { verdict: { type: 'enum', values: ['pass', 'changes_requested'], required: true } },
+        proof: [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }],
+        on: { pass: 'merge', fail: 'constructor' },
+      }),
+      step('merge', 'merge', { terminal: true }),
+    ],
+  };
+}
+
+test('a pipeline stored as "constructor" is listed, edited, marked and saved like any other', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET') {
+        return Response.json({ pipelines: [...m.builtins, userPipeline(), constructorPipeline()] });
+      }
+      if (url === '/api/ui/kanban/pipelines/constructor' && method === 'PATCH') {
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        return Response.json({ pipeline: { ...constructorPipeline(), name: sent.name, steps: sent.steps, version: 5 } });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-item="constructor"]'), 'the list');
+    assert.equal(document.querySelectorAll('[data-unsaved-dot]').length, 0, 'nothing is marked unsaved');
+    await m.click(document.querySelector('[data-pipeline-item="constructor"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="constructor"]'), 'the pipeline');
+    assert.ok(card('constructor'), 'its step named "constructor" is drawn');
+    assert.equal(document.body.textContent!.includes('native code'), false, 'no role or agent read from Object.prototype');
+    assert.equal(document.querySelector('[data-pipeline-write-error], [data-pipeline-conflict]'), null, 'no note read from Object.prototype');
+
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Constructor, renamed');
+    await m.until(() => !!document.querySelector('[data-pipeline-item="constructor"] [data-unsaved-dot]'), 'marked unsaved');
+    assert.equal(document.querySelectorAll('[data-unsaved-dot]').length, 1, 'only that one');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'saved');
+    const patch = m.sent.find((s) => s.method === 'PATCH')!;
+    assert.equal(patch.url, '/api/ui/kanban/pipelines/constructor');
+    assert.equal((patch.body as { version: number }).version, 4);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('the draft store keys drafts by id: "constructor" is a pipeline, not Object.prototype\'s', async () => {
+  const store = await import('./pipeline-draft-store');
+  store.resetKeptDraftsForTests();
+  assert.equal(store.keptDrafts('u1').get('constructor'), undefined);
+  assert.equal(store.keptDrafts('u1').has('constructor'), false);
+  const draft = constructorPipeline();
+  store.updateDrafts('u1', (all) => new Map(all).set('constructor', draft));
+  assert.equal(store.keptDrafts('u1').get('constructor'), draft);
+  assert.deepEqual([...store.keptDrafts('u1').keys()], ['constructor']);
+  store.resetKeptDraftsForTests();
+});
+
+test('while a conflict reload reads the list, Reload and editing wait, and only the draft agreed to goes', async () => {
+  let release: (() => void) | null = null;
+  let hold = false;
+  const m = await mount([], {
+    can: true,
+    respond: async ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return json(409, { error: 'pipeline "review-twice" is at version 3, not 2: reload it', code: 'kanban_pipeline_conflict' });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && hold) {
+        await new Promise<void>((r) => { release = r; });
+      }
+      return undefined;
+    },
+  });
+  const nameField = () => document.querySelector('[data-pipeline-name]') as HTMLInputElement;
+  const reloadButton = () => document.querySelector('[data-pipeline-reload]') as HTMLButtonElement;
+  const reads = () => m.sent.filter((s) => s.method === 'GET' && s.url === '/api/ui/kanban/pipelines').length;
+  try {
+    await openUserPipeline(m);
+    await type(m, nameField(), 'Review twice, strictly');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+
+    hold = true;
+    const before = reads();
+    await m.click(reloadButton());
+    await m.until(() => release !== null, 'the read pending');
+    assert.equal(reloadButton().disabled, true, 'Reload waits for the read');
+    assert.equal(nameField().disabled, true, 'the name waits for the read');
+    assert.equal(document.querySelector<HTMLButtonElement>('[data-pipeline-save]')!.textContent, 'Save', 'Save does not claim to be saving');
+    // A second Reload, and an edit, while the read runs: neither goes through.
+    reloadButton().disabled = false;
+    await m.click(reloadButton());
+    await type(m, nameField(), 'Typed during the read');
+    assert.equal(reads(), before + 1, 'one read');
+    assert.equal(nameField().value, 'Review twice, strictly', 'the edit was refused');
+
+    // A newer draft of the same pipeline, put in by another way than this
+    // editor while the read runs: it is not the one the person agreed to drop.
+    const store = await import('./pipeline-draft-store');
+    const agreed = store.keptDrafts('').get('review-twice')!;
+    const newer = { ...agreed, name: 'Newer than the reload' };
+    await m.React.act(async () => { store.updateDrafts('', (all) => new Map(all).set('review-twice', newer)); });
+    hold = false;
+    await m.React.act(async () => { release!(); });
+    await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'the conflict settled');
+    assert.equal(store.keptDrafts('').get('review-twice'), newer, 'the newer draft stays');
+    await m.until(() => nameField().value === 'Newer than the reload' && !nameField().disabled, 'editable again, the newer draft shown');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('the agreed draft alone goes after a delayed conflict reload', async () => {
+  let release: (() => void) | null = null;
+  let hold = false;
+  const m = await mount([], {
+    can: true,
+    respond: async ({ url, method }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return json(409, { error: 'changed elsewhere', code: 'kanban_pipeline_conflict' });
+      }
+      if (url === '/api/ui/kanban/pipelines' && method === 'GET' && hold) {
+        await new Promise<void>((r) => { release = r; });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Mine, conflicting');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-conflict]'), 'the conflict');
+    hold = true;
+    await m.click(document.querySelector('[data-pipeline-reload]'));
+    await m.until(() => release !== null, 'the read pending');
+    hold = false;
+    await m.React.act(async () => { release!(); });
+    await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'the conflict settled');
+    const store = await import('./pipeline-draft-store');
+    assert.equal(store.keptDrafts('').has('review-twice'), false, 'the draft agreed to is gone');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).value, 'Review twice');
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a create refused with 409 (no free id for its name) is no conflict: the draft stays, a rename saves it', async () => {
+  let posts = 0;
+  let stored: KanbanPipelineView | null = null;
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines' && method === 'POST') {
+        posts += 1;
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        if (sent.name === 'Taken') return json(409, { error: 'no free id is left for the name "Taken": choose another name' });
+        stored = { ...userPipeline(), id: 'free', name: sent.name, version: 1, steps: sent.steps };
+        return json(201, { pipeline: stored });
+      }
+      if (url === '/api/ui/kanban/pipelines' && stored) return Response.json({ pipelines: [...m.builtins, userPipeline(), stored] });
+      return undefined;
+    },
+  });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-create]'), 'the New button');
+    await m.click(document.querySelector('[data-pipeline-create]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft');
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Taken');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-write-error]'), 'the refusal');
+    assert.ok(document.querySelector('[data-pipeline-write-error]')!.textContent!.includes('no free id'));
+    assert.equal(document.querySelector('[data-pipeline-conflict]'), null, 'no conflict');
+    assert.equal(document.querySelector('[data-pipeline-reload]'), null, 'no Reload offered');
+    assert.ok(document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft stays');
+    assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).value, 'Taken');
+    assert.equal(document.querySelector<HTMLButtonElement>('[data-pipeline-save]')!.disabled, false, 'Save still possible');
+
+    await type(m, document.querySelector('[data-pipeline-name]'), 'Free');
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="free"]'), 'created under the new name');
+    assert.equal(posts, 2);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('the template shows a refused copy (POST 409) as an error, with no Reload', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method }) => (url === '/api/ui/kanban/pipelines/full/duplicate' && method === 'POST'
+      ? json(409, { error: 'no free id is left for the name' })
+      : undefined),
+  });
+  const example = await loadExample();
+  const off = example.apply({ id: 'example-pipeline-editor', slots: {
+    register: (options: { slot: string }, Component: ComponentType) => m.slots.register({ ...options, pluginId: 'example-pipeline-editor' }, Component),
+  } });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-example-pick="full"]'), 'the template\'s list');
+    await m.click(document.querySelector('[data-example-pick="full"]'));
+    await m.until(() => !!document.querySelector('[data-example-pipeline="full"] [data-example-duplicate]'), 'the built-in');
+    await m.click(document.querySelector('[data-example-duplicate]'));
+    await m.until(() => !!document.querySelector('[data-example-write-error]'), 'the refusal');
+    assert.ok(document.querySelector('[data-example-write-error]')!.textContent!.includes('no free id'));
+    const reload = Array.from(document.querySelectorAll('button')).find((b) => b.textContent === 'Reload');
+    assert.equal(reload, undefined, 'no Reload offered');
+  } finally {
+    off();
+    example.cleanup();
     await m.unmount();
   }
 });
