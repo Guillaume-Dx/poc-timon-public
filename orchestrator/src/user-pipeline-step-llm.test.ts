@@ -94,10 +94,14 @@ test('a built-in chain reads nothing from a pipeline', () => {
   assert.equal(resolveRoleSpec(task).backend, null);
 });
 
-test('the step\'s fallback stands in for a task that sets none, and gives way to one that does', () => {
+test('the step\'s fallback travels as a level of its own, beside the task\'s', () => {
   const task = root('llm.bare');
   const step = userStepLlmOf(task);
-  assert.deepEqual(taskFallbackOf(task, step), { backend: 'none', model: null });
-  assert.deepEqual(taskFallbackOf({ ...task, fallback_backend_override: 'claude', fallback_model_override: 'haiku' }, step), { backend: 'claude', model: 'haiku' });
-  assert.deepEqual(taskFallbackOf(task, null), { backend: null, model: null });
+  // Never in the task's own slot: there it would outrank the series plan.
+  assert.deepEqual(taskFallbackOf(task, step), { backend: null, model: null, step: { backend: 'none', model: null } });
+  assert.deepEqual(
+    taskFallbackOf({ ...task, fallback_backend_override: 'claude', fallback_model_override: 'haiku' }, step),
+    { backend: 'claude', model: 'haiku', step: { backend: 'none', model: null } },
+  );
+  assert.deepEqual(taskFallbackOf(task, null), { backend: null, model: null, step: null });
 });

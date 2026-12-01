@@ -8,6 +8,7 @@
  */
 import { dbApi, isTaskType, type TaskRow, type TaskType } from './db.js';
 import type { PipelineDefinition, PipelineStep } from './pipeline-definition.js';
+import type { TaskFallbackOverride } from './backend-fallback.js';
 import { definitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { partStepOf } from './pipeline-evaluator.js';
 import { isDaemonChainStep } from './pipeline-chain.js';
@@ -115,13 +116,16 @@ export function userStepLlmOf(task: TaskRow, cache?: StepLlmCache): StepLlm | nu
 }
 
 /**
- * The fallback a task's quota redirect starts from: the task's own when it
- * sets one, else its user pipeline step's (above the series rule and the
- * global setting, as a task's own is).
+ * The fallbacks a task's quota redirect reads (`fallbackFor`): the task's own,
+ * first, then, as a level of its own, its user pipeline step's. The step's
+ * sits under the series plan's rules (group, then series), which the person
+ * chose for this job, so a step's `none` never cancels the planner's choice;
+ * and over the automatic levels and the global setting.
  */
-export function taskFallbackOf(task: TaskRow, step: StepLlm | null): { backend: string | null; model: string | null } {
-  if (task.fallback_backend_override || task.fallback_model_override || !step?.fallbackBackend) {
-    return { backend: task.fallback_backend_override, model: task.fallback_model_override };
-  }
-  return { backend: step.fallbackBackend, model: step.fallbackModel ?? null };
+export function taskFallbackOf(task: TaskRow, step: StepLlm | null): TaskFallbackOverride {
+  return {
+    backend: task.fallback_backend_override,
+    model: task.fallback_model_override,
+    step: step?.fallbackBackend ? { backend: step.fallbackBackend, model: step.fallbackModel ?? null } : null,
+  };
 }
