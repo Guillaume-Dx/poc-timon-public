@@ -17,10 +17,12 @@
  * - **Plugin gone**: a kind or proof no plugin provides now, or one another
  *   plugin than the frozen copy records provides, makes the step wait
  *   (`plugin_missing`), never a built-in fallback. Its pilot and owner are
- *   told, once; the step runs as soon as the plugin is back. A proof gone
- *   while the run was awaited waits the same way, with the run's output kept:
- *   back, only the proofs are checked, the run (maybe a remote write) is not
- *   repeated.
+ *   told, once; the step runs as soon as the plugin is back. The kind and
+ *   every proof are looked up again after each awaited run or proof settles,
+ *   before its outcome is applied: one gone meanwhile (or now another plugin
+ *   or version than the one that answered) makes the step wait the same way,
+ *   with the output of a run that passed kept: back, only the proofs are
+ *   checked, the run (maybe a remote write) is not repeated.
  * - **Deadline**: an answer that comes after it is a `timeout`, discarded.
  *   Blocking work a plugin does after an `await` holds the daemon's thread
  *   and cannot be interrupted; the deadline bounds the outcome, not that work.
@@ -169,13 +171,64 @@ function extensionsPresent(def: PipelineDefinition, step: PipelineStep): boolean
     && step.proof.filter(isPluginProof).every((p) => presentProof(def, p.id) !== null);
 }
 
+type Provider = { pluginId: string; pluginVersion: string };
+
+/** Is `now` the registration that answered: the same plugin, at the same version? */
+function sameProvider(now: Provider | null, ran: Provider): boolean {
+  return now !== null && now.pluginId === ran.pluginId && now.pluginVersion === ran.pluginVersion;
+}
+
+/**
+ * After an awaited run or proof settles, before its outcome is applied: is
+ * every extension of the step still provided, by the plugin the copy records,
+ * and is the one that answered still there at the version that answered? The
+ * plugin may have been disabled, removed or updated while it was awaited.
+ */
+function stillProvided(
+  def: PipelineDefinition, step: PipelineStep, kind: Provider, proof?: { id: string; ran: Provider },
+): boolean {
+  return extensionsPresent(def, step)
+    && sameProvider(presentStepKind(def, step.kind), kind)
+    && (!proof || sameProvider(presentProof(def, proof.id) ?? null, proof.ran));
+}
+
+/**
+ * Calls the kind's `run` and reads its answer: `passed` with the validated
+ * output when the run passed (its proofs are the caller's), `failed` otherwise.
+ */
+async function runKind(
+  kind: RegisteredStepKind, step: PipelineStep, config: Record<string, PluginConfigValue>,
+  job: PluginStepJob, ownerUserId: string | null, where: string,
+): Promise<PluginStepRun> {
+  const fail = (reason: PluginStepReason, output: Record<string, unknown> | null = null): PluginStepRun => ({ status: 'failed', reason, output });
+  const controller = new AbortController();
+  let result: unknown;
+  try {
+    result = await bounded(
+      () => kind.run({ stepId: step.id, config: structuredClone(config), signal: controller.signal }, structuredClone(job), ownerUserId),
+      kind.timeoutMs, controller,
+    );
+  } catch (err) {
+    if (err instanceof StepTimeout) return fail('timeout');
+    console.error(`[plugin-steps] ${where} threw (code: crashed)`);
+    return fail('crashed');
+  }
+  if (!result || typeof result !== 'object') return fail('invalid_result');
+  const { outcome, output: raw } = result as { outcome?: unknown; output?: unknown };
+  if (outcome !== 'pass' && outcome !== 'fail') return fail('invalid_result');
+  const reading = readUserStepOutput({ output: outputContractOf(kind.outputFields), proof: [] }, { output: raw ?? {} });
+  if (!reading.ok) return fail('invalid_output');
+  if (outcome === 'fail') return fail('outcome_fail', reading.output);
+  return { status: 'passed', reason: null, output: reading.output };
+}
+
 /**
  * Runs one plugin step of a job and says how it ended; never throws. Pure of
  * storage: the caller records the result (`runPluginJobStep` tests it alone).
  *
  * `ranOutput` is the output of a run that already passed, kept on a step that
- * waits for a proof gone mid-run: the run is not repeated (it may have written
- * remotely), only the proofs are checked.
+ * waits for an extension gone mid-run: the run is not repeated (it may have
+ * written remotely), only the proofs are checked.
  */
 export async function runPluginStep(
   def: PipelineDefinition, step: PipelineStep, job: PluginStepJob, ownerUserId: string | null = null,
@@ -200,41 +253,34 @@ export async function runPluginStep(
     if (kind.writesRemote && !coveredRemoteSteps(def).includes(step.id)) return fail('remote_writes_unrecorded');
     const config = step.config ?? {};
     if (configDefect(kind, config)) return fail('config_invalid');
-
-    const controller = new AbortController();
-    let result: unknown;
-    try {
-      result = await bounded(
-        () => kind.run({ stepId: step.id, config: structuredClone(config), signal: controller.signal }, structuredClone(job), ownerUserId),
-        kind.timeoutMs, controller,
-      );
-    } catch (err) {
-      if (err instanceof StepTimeout) return fail('timeout');
-      console.error(`[plugin-steps] ${where} threw (code: crashed)`);
-      return fail('crashed');
-    }
-    if (!result || typeof result !== 'object') return fail('invalid_result');
-    const { outcome, output: raw } = result as { outcome?: unknown; output?: unknown };
-    if (outcome !== 'pass' && outcome !== 'fail') return fail('invalid_result');
-    const reading = readUserStepOutput({ output: outputContractOf(kind.outputFields), proof: [] }, { output: raw ?? {} });
-    if (!reading.ok) return fail('invalid_output');
-    if (outcome === 'fail') return fail('outcome_fail', reading.output);
-    output = reading.output;
+    const ran = await runKind(kind, step, config, job, ownerUserId, where);
+    // Gone while its run was awaited: the step waits, never a pass nor a
+    // terminal failure. A run that passed keeps its output, so the plugin
+    // back does not run it again (it may have written remotely).
+    if (!stillProvided(def, step, kind)) return missing(ran.status === 'passed' ? ran.output : null);
+    if (ran.status !== 'passed') return ran;
+    output = ran.output ?? {};
   }
 
   for (const proof of step.proof) {
     if (!isPluginProof(proof)) continue;
     // Looked up again before each check: the run and the earlier proofs were
-    // awaited, and the plugin may have gone meanwhile. The step then waits
-    // with what its run handed over, never a terminal failure.
+    // awaited, and the plugin may have gone meanwhile.
     const registered = presentProof(def, proof.id);
     if (!registered) return missing(output);
     let held: unknown;
+    let error: 'timeout' | 'threw' | null = null;
     try {
       held = await bounded(() => registered.check(structuredClone(output[proof.field]), structuredClone(proof.settings ?? {})), registered.timeoutMs);
     } catch (err) {
-      // A proof that misses its deadline had no answer in time, like a run.
-      if (err instanceof StepTimeout) return fail('timeout', output);
+      error = err instanceof StepTimeout ? 'timeout' : 'threw';
+    }
+    // The same after the proof settles: an extension gone while it was
+    // awaited makes the step wait, whatever the proof answered.
+    if (!stillProvided(def, step, kind, { id: proof.id, ran: registered })) return missing(output);
+    // A proof that misses its deadline had no answer in time, like a run.
+    if (error === 'timeout') return fail('timeout', output);
+    if (error === 'threw') {
       console.error(`[plugin-steps] proof ${proof.id} (plugin ${registered.pluginId}) of ${where} threw (code: proof_failed)`);
       return fail('proof_failed', output);
     }
@@ -337,7 +383,7 @@ export async function advancePluginJob(job: PluginJob): Promise<'idle' | 'reopen
       const kind = registeredStepKind(step.kind);
       const startedAt = Date.now();
       // Output kept on a step that is not finished is a run that already
-      // passed and waits for its proofs (a proof gone mid-run): it is kept
+      // passed and waits for its proofs (an extension gone mid-run): it is kept
       // through this attempt, so a stopped daemon resumes the proofs too.
       const ranOutput = row && (row.status === 'waiting' || row.status === 'running') ? parsedOutput(row) : null;
       dbApi.putPluginJobStep({

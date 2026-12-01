@@ -250,6 +250,87 @@ test('a proof gone while the run was awaited makes the step wait, and back, only
   kind.dispose();
 });
 
+test('a proof gone while it is pending makes the step wait, whatever it answers, and back, the run is not repeated', async () => {
+  for (const answer of ['true', 'false', 'rejected'] as const) {
+    reset();
+    let runs = 0;
+    let checks = 0;
+    let proof: { dispose: () => void } | null = null;
+    const kind = registerPluginStepKind('acme-notes', '1.0.0', {
+      id: 'post_summary', label: 'Post a summary', scope: 'job',
+      configFields: { title: { type: 'text' } }, outputFields: { posted: { type: 'boolean' } },
+    }, async () => { runs++; return { outcome: 'pass', output: { posted: true } }; });
+    // The plugin drops its proof while the check is in flight, then answers.
+    const pending = (): Promise<unknown> => {
+      checks++;
+      proof?.dispose();
+      return new Promise((resolve, reject) => setTimeout(() => {
+        if (answer === 'rejected') reject(new Error('gone'));
+        else resolve(answer === 'true');
+      }, 1));
+    };
+    proof = registerPluginProof('acme-notes', '1.0.0', { id: 'is_true', label: 'Is true', fieldType: 'boolean' }, pending);
+    const { root, dependent } = job();
+    assert.equal(await advancePluginJob(pluginJobOf(root)), 'waiting', answer);
+    const [row] = dbApi.listPluginJobSteps(root.id);
+    assert.equal(row?.status, 'waiting', answer);
+    assert.equal(row?.reason, 'plugin_missing', answer);
+    assert.deepEqual(JSON.parse(row!.output!), { posted: true });
+    assert.equal(taskDepsGate(dependent).ok, false);
+    assert.equal(checks, 1);
+    // Back: only the proof runs, on the kept output.
+    proof = null;
+    const back = registerPluginProof('acme-notes', '1.0.0', { id: 'is_true', label: 'Is true', fieldType: 'boolean' }, (v: unknown) => v === true);
+    assert.equal(await advancePluginJob(pluginJobOf(root)), 'passed', answer);
+    assert.equal(runs, 1, answer);
+    assert.equal(taskDepsGate(dependent).ok, true);
+    back.dispose();
+    kind.dispose();
+  }
+});
+
+test('a kind gone during a run that passed makes the step wait with its output, and back, it resumes without running again', async () => {
+  db.exec('DELETE FROM plugin_job_steps');
+  resetStepRegistryForTests();
+  let runs = 0;
+  let kind: { dispose: () => void } | null = null;
+  const addKind = (run: () => Promise<unknown>) => registerPluginStepKind('acme-notes', '1.0.0', {
+    id: 'post_summary', label: 'Post a summary', scope: 'job', outputFields: { posted: { type: 'boolean' } },
+  }, run);
+  const dropping = async () => {
+    runs++;
+    // The plugin goes away while its run is awaited, then answers a pass.
+    kind?.dispose();
+    await new Promise((r) => setTimeout(r, 1));
+    return { outcome: 'pass', output: { posted: true } };
+  };
+  kind = addKind(dropping);
+  // A pipeline whose plugin step has no proof.
+  pipelineId = createKanbanPipeline({
+    name: `No proof ${randomUUID().slice(0, 6)}`,
+    steps: [
+      { id: 'code', kind: 'code', role: 'code', terminal: true },
+      { id: 'summary', kind: 'acme-notes:post_summary', scope: 'job', output: { posted: { type: 'boolean' } } },
+    ],
+  }, null, { checkModels: () => [] }).definition.id;
+  const { root, dependent } = job();
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'waiting');
+  const [row] = dbApi.listPluginJobSteps(root.id);
+  assert.equal(row?.status, 'waiting');
+  assert.equal(row?.reason, 'plugin_missing');
+  assert.deepEqual(JSON.parse(row!.output!), { posted: true });
+  assert.equal(taskDepsGate(dependent).ok, false);
+  assert.equal(runs, 1);
+  // Back: the kept output passes the step, the run (maybe a remote write) is not repeated.
+  kind = null;
+  const back = addKind(async () => { runs++; return { outcome: 'pass', output: { posted: true } }; });
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'passed');
+  assert.equal(runs, 1);
+  assert.equal(dbApi.listPluginJobSteps(root.id)[0]?.status, 'passed');
+  assert.equal(taskDepsGate(dependent).ok, true);
+  back.dispose();
+});
+
 test('a run or a proof that holds the daemon\'s thread is interrupted at its deadline and fails', async () => {
   reset();
   let aborted = false;
