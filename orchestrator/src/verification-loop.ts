@@ -614,6 +614,26 @@ async function handleReviewDone(task: TaskRow, resolved?: ChainDefinition): Prom
     return;
   }
 
+  spawnRepairIteration(task, root, chain, {
+    heading: `## Reviewer feedback (iter ${task.iteration} → ${nextIter})`,
+    body: parsed.feedback ?? '(the reviewer provided no suggested_fixes — read their done_comment)',
+  });
+}
+
+/**
+ * Iteration N+1 of a chain's code step, created after `task` (the review that
+ * requested changes): the root's brief with `feedback` under it, on the same
+ * branch and worktree, with the LLM and lineage of the job. The caller has
+ * checked the loop's bound and that the iteration does not exist yet.
+ */
+export function spawnRepairIteration(
+  task: TaskRow,
+  root: TaskRow,
+  chain: ChainDefinition,
+  feedback: { heading: string; body: string },
+): string {
+  const rootId = root.id;
+  const nextIter = task.iteration + 1;
   // The code iteration this review judged, not the root: a pilot that re-routed
   // iter:N by hand (kanban_update) means iter:N+1 to keep that choice.
   let reviewDeps: string[] = [];
@@ -628,8 +648,8 @@ async function handleReviewDone(task: TaskRow, resolved?: ChainDefinition): Prom
     root.description ?? '',
     ``,
     `---`,
-    `## Reviewer feedback (iter ${task.iteration} → ${nextIter})`,
-    parsed.feedback ?? '(the reviewer provided no suggested_fixes — read their done_comment)',
+    feedback.heading,
+    feedback.body,
     ``,
     `You are working on the same branch \`${root.branch_name ?? '?'}\` and the same worktree as the previous version. Amend or extend the existing commits to answer the points raised.`,
   ].join('\n');
@@ -673,6 +693,7 @@ async function handleReviewDone(task: TaskRow, resolved?: ChainDefinition): Prom
   console.log(
     `[verification] review ${task.id} changes_requested → code ${codeId} (iter ${nextIter})`,
   );
+  return codeId;
 }
 
 /**
