@@ -510,3 +510,19 @@ test('backend and model refusals name the field but never echo the value', () =>
   }
   assert.equal(dbApi.getKanbanPipeline('leak'), undefined);
 });
+
+test('a step a person approves may fail back: their request for changes takes it; without the approval it never fails', () => {
+  const opts = { checkModels: anyModel };
+  const approved = steps() as Record<string, unknown>[];
+  approved[2]!.proof = [...(approved[2]!.proof as unknown[]), { id: 'approved_by_human' }];
+  approved[2]!.on = { fail: 'code' };
+  const created = createKanbanPipeline({ id: 'approved-merge', name: 'Approved merge', steps: approved }, alice, opts);
+  assert.deepEqual(created.definition.steps[2]!.on, { fail: 'code' });
+  assert.deepEqual(created.definition.steps[2]!.proof.at(-1), { id: 'approved_by_human' });
+
+  const plain = steps() as Record<string, unknown>[];
+  plain[2]!.on = { fail: 'code' };
+  refused(() => createKanbanPipeline({ id: 'failing-merge', name: 'Failing merge', steps: plain }, alice, opts), 'invalid',
+    /steps\.2\.on\.fail: a merge step never fails: only a review step, or a step a person approves, has a fail transition/);
+  deleteKanbanPipeline('approved-merge', alice);
+});

@@ -25,7 +25,7 @@ import { dbApi, TASK_TYPES, viewerSeesAll, type DbViewer, type KanbanPipelineRow
 import { catalogBackend, catalogClaimsModel } from './backends/catalog.js';
 import { installedProfiles } from './backends/registry.js';
 import { baseBackendId } from './backends/instance-id.js';
-import { pipelineDefinitionSchema, pipelineStepSchema, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
+import { pipelineDefinitionSchema, pipelineStepSchema, requiresApproval, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { BUILTIN_PIPELINES, isBuiltinPipelineId, PIPELINES } from './pipeline-modes.js';
 import { readPipelineCopy } from './pipeline-chain.js';
 
@@ -252,7 +252,8 @@ const KIND_ORDER: Readonly<Record<string, number>> = { code: 0, review: 1, merge
  *  - a review hands over a verdict its `review_verdict` proof reads, the only
  *    outcome a review can fail on, and a merge proves its `merged_sha`, which
  *    the merge guard refuses a DONE without;
- *  - only a review can fail, so only a review carries a `fail` transition.
+ *  - only a review can fail, so only a review carries a `fail` transition,
+ *    and a step a person approves: their request for changes takes it.
  * Each message names the faulty step and field, never a value the caller sent.
  */
 function runIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
@@ -276,8 +277,11 @@ function runIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
     if (step.kind === 'merge' && !step.proof.some((p) => p.id === 'merged_sha')) {
       issues.push({ path: ['steps', index, 'proof'], message: 'a merge step needs a merged_sha proof: the merge guard refuses a merge closed without its sha' });
     }
-    if (step.kind !== 'review' && step.on.fail !== undefined) {
-      issues.push({ path: ['steps', index, 'on', 'fail'], message: `a ${step.kind} step never fails: only a review step has a fail transition` });
+    if (step.kind !== 'review' && !requiresApproval(step) && step.on.fail !== undefined) {
+      issues.push({
+        path: ['steps', index, 'on', 'fail'],
+        message: `a ${step.kind} step never fails: only a review step, or a step a person approves, has a fail transition`,
+      });
     }
   });
   return issues;

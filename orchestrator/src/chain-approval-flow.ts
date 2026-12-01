@@ -48,10 +48,22 @@ export function holdChainForApproval(task: TaskRow): boolean {
   return true;
 }
 
+/**
+ * The round of the chain a step closed in. A code step and a review carry it
+ * (`setTaskVerificationMeta`); a merge or a doc does not, so theirs is the
+ * latest code iteration of the chain, the work they stand on.
+ */
+function chainIterationOf(task: TaskRow, rootId: string): number {
+  if (task.type === 'code' || task.type === 'review') return task.iteration;
+  const codes = dbApi.listTasksByVerificationRoot(rootId).filter((t) => t.type === 'code').map((t) => t.iteration);
+  return Math.max(1, task.iteration, ...codes);
+}
+
 function requestApproval(task: TaskRow, gate: ApprovalGate): void {
   const id = randomUUID();
+  const iteration = chainIterationOf(task, gate.rootId);
   // Once per closing: a replay of the chain finds the row and asks nothing.
-  if (!dbApi.createChainApproval({ id, rootTaskId: gate.rootId, taskId: task.id, stepId: gate.step.id, iteration: task.iteration })) return;
+  if (!dbApi.createChainApproval({ id, rootTaskId: gate.rootId, taskId: task.id, stepId: gate.step.id, iteration })) return;
   const root = dbApi.getTask(gate.rootId) ?? task;
   console.log(`[approval] ${task.type} ${task.id} (step ${gate.step.id}) waits for a person's approval (${id})`);
   bus.publish({
@@ -93,16 +105,19 @@ function commentBlock(step: string, comment: string | null): string {
  * Idempotent: the iteration it created is found again on a replay.
  */
 function applyChangesRequested(task: TaskRow, gate: ApprovalGate, approval: ChainApprovalRow): void {
-  const next = nextStep(gate.definition, { taskType: task.type, outcome: 'pass', iteration: task.iteration, approval: 'changes_requested' });
+  // The step as of the chain's round, so the loop counts rounds of the work
+  // whatever kind of step sent it back.
+  const step: TaskRow = { ...task, iteration: chainIterationOf(task, gate.rootId) };
+  const next = nextStep(gate.definition, { taskType: task.type, outcome: 'pass', iteration: step.iteration, approval: 'changes_requested' });
   const root = dbApi.getTask(gate.rootId);
   if (!root) {
     console.warn(`[approval] ${task.id} sent back, but its chain root ${gate.rootId} no longer exists`);
     return;
   }
   if (next.kind === 'spawned' && next.step.kind === 'code') {
-    if (findIterationChild(task, root.id)) return;
-    spawnRepairIteration(task, root, dbApi.chainDefinitionOf(task), {
-      heading: `## Changes requested by a person (iter ${task.iteration} → ${task.iteration + 1})`,
+    if (findIterationChild(step, root.id)) return;
+    spawnRepairIteration(step, root, dbApi.chainDefinitionOf(task), {
+      heading: `## Changes requested by a person (iter ${step.iteration} → ${step.iteration + 1})`,
       body: commentBlock(gate.step.id, approval.comment),
     });
     return;

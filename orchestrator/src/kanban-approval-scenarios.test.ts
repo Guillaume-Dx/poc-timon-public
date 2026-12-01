@@ -116,6 +116,19 @@ const APPROVED_MERGE = createKanbanPipeline({
   ],
 }, null, noCatalogue).definition.id;
 
+// code → merge (terminal, a person approves it, sent back to code, 2 rounds).
+const MERGE_BACK = createKanbanPipeline({
+  id: 'merge-back',
+  name: 'Merge sent back by a person',
+  steps: [
+    { id: 'code', kind: 'code', role: 'code', on: { pass: 'merge' } },
+    {
+      id: 'merge', kind: 'merge', role: 'merge', terminal: true, maxIterations: 2, output: merged,
+      proof: [...mergedProof, approval], on: { fail: 'code' },
+    },
+  ],
+}, null, noCatalogue).definition.id;
+
 // The agents' side: the daemon's own auth, a daemon token.
 const agentApp = express();
 agentApp.use((_req, res, next) => { res.setHeader('connection', 'close'); next(); });
@@ -417,4 +430,28 @@ test('the board and the task detail carry the approval; the pilot reads that the
   const digest = formatInboxDigest([{ from_agent: 'desk.reviewer', payload: JSON.stringify(payload), created_at: Date.now() }]);
   assert.match(digest, /waits for a person's approval/);
   assert.match(digest, /do not try to approve it/);
+});
+
+test('a merge a person sends back loops to the code step, round after round, up to its cap', async () => {
+  const root = mkCode('Add the export', MERGE_BACK);
+  commitWork(root.wt, 'export');
+  await close(root.id, { comment: 'export done' });
+  const merge = only(childrenOf(root.id, 'merge'), 'merge');
+  await close(merge.id, { comment: 'merged', merged_sha: landOnMain(root.branch) });
+  const first = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal(first.iteration, 1);
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${first.id}/request-changes`, { comment: 'Export as CSV too.' })).status, 200);
+  const iteration = only(childrenOf(merge.id, 'code'), 'iteration 2');
+  assert.equal(iteration.iteration, 2);
+  assert.match(iteration.description ?? '', /Export as CSV too\./);
+
+  commitWork(root.wt, 'export csv');
+  await close(iteration.id, { comment: 'csv added' });
+  const merge2 = only(childrenOf(iteration.id, 'merge'), 'merge of round 2');
+  await close(merge2.id, { comment: 'merged again', merged_sha: landOnMain(root.branch) });
+  const second = dbApi.chainApprovalOfTask(merge2.id)!;
+  assert.equal(second.iteration, 2, 'the round of the work, not the merge task\'s own');
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${second.id}/request-changes`, { comment: 'And JSON.' })).status, 200);
+  assert.equal(childrenOf(merge2.id, 'code').length, 0, 'no third round');
+  assert.equal(dbApi.getTask(root.id)?.status, 'BLOCKED');
 });
