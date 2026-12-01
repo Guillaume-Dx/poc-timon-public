@@ -366,3 +366,29 @@ test('a short key the caller chose never travels back, even when it reads as a f
   assert.equal(idIssue.step, undefined, r.text);
   assert.doesNotMatch(idIssue.message, /review/);
 });
+
+test('pipeline-extensions: anonymous 401, an account without kanban:read 403, a reader gets the declarations only', async () => {
+  const { registerPluginStepKind, registerPluginProof } = await import('../../kanban-step-registry.js');
+  const kind = registerPluginStepKind('acme-notes', '1.0.0', {
+    id: 'post_summary', label: 'Post a summary', scope: 'job',
+    configFields: { title: { type: 'text' } }, outputFields: { posted: { type: 'boolean' } },
+  }, () => ({ outcome: 'pass' }));
+  const proof = registerPluginProof('acme-notes', '1.0.0', { id: 'is_true', label: 'Is true', fieldType: 'boolean' }, () => true);
+  try {
+    assert.equal((await call('GET', '/api/kanban/pipeline-extensions', 'anonymous')).status, 401);
+    assert.equal((await call('GET', '/api/kanban/pipeline-extensions', 'stranger')).status, 403);
+    const r = await call('GET', '/api/kanban/pipeline-extensions', 'reader');
+    assert.equal(r.status, 200, r.text);
+    const body = r.json as unknown as {
+      kinds: { kind: string; label: string; config_fields: object; writes_remote: boolean; run?: unknown }[];
+      proofs: { proof: string; field_type: string }[];
+    };
+    assert.deepEqual(body.kinds.map((k) => [k.kind, k.label, k.writes_remote]), [['acme-notes:post_summary', 'Post a summary', false]]);
+    assert.deepEqual(body.kinds[0]!.config_fields, { title: { type: 'text', required: true } });
+    assert.equal('run' in body.kinds[0]!, false);
+    assert.deepEqual(body.proofs.map((p) => [p.proof, p.field_type]), [['acme-notes:is_true', 'boolean']]);
+  } finally {
+    kind.dispose();
+    proof.dispose();
+  }
+});

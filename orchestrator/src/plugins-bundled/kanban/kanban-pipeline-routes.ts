@@ -32,6 +32,7 @@ import {
   listKanbanPipelines, updateKanbanPipeline, type KanbanPipeline, type KanbanPipelineIssue,
 } from '../../kanban-pipelines.js';
 import { emitKanbanPipelineEvent } from '../../kanban-pipeline-events.js';
+import { listRegisteredProofs, listRegisteredStepKinds } from '../../kanban-step-registry.js';
 import { auditRequest } from '../../users/audit-actor.js';
 import { writeOriginFromRequest } from '../../write-origin.js';
 import { isPrivilegedCaller, overrideAuthority, pipelineLlmRefusal, rejectOverride } from '../../users/privileged-overrides.js';
@@ -158,7 +159,34 @@ function idParam(req: Request): string {
   return String(req.params.id ?? '');
 }
 
+/**
+ * The step kinds and proofs plugins provide now (`kanban-step-registry.ts`),
+ * for the editor: their declarations only, never their functions. A field's
+ * vocabulary is the closed one of the definitions, so the editor draws it
+ * itself, never from plugin HTML.
+ */
+function extensionsView() {
+  return {
+    kinds: listRegisteredStepKinds().map((k) => ({
+      kind: k.kind, plugin_id: k.pluginId, plugin_version: k.pluginVersion, label: k.label,
+      description: k.description ?? null, scope: k.scope, config_fields: k.configFields,
+      output_fields: k.outputFields, proofs: k.proofs, writes_remote: k.writesRemote,
+    })),
+    proofs: listRegisteredProofs().map((p) => ({
+      proof: p.proof, plugin_id: p.pluginId, plugin_version: p.pluginVersion, label: p.label,
+      description: p.description ?? null, field_type: p.fieldType, settings_fields: p.settingsFields,
+    })),
+  };
+}
+
 export function registerKanbanPipelineRoutes(app: Router): void {
+  // Auth: identity and `kanban:read`, as reading a pipeline. A path of its
+  // own, never under `/api/kanban/pipelines/`, where it would shadow an id.
+  app.get('/api/kanban/pipeline-extensions', (req, res) => {
+    if (!readable(req, res)) return;
+    res.json(extensionsView());
+  });
+
   app.get('/api/kanban/pipelines', (req, res) => {
     if (!readable(req, res)) return;
     res.json({ pipelines: listKanbanPipelines(viewerFromRequest(req)).map(view) });
