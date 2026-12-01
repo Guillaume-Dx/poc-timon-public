@@ -1041,11 +1041,24 @@ async function markIntegrationMerged(
   });
 }
 
+/** Where the `/api/pipelines*` deprecation points: Kanban pipelines replace them. */
+export const LEGACY_PIPELINES_SUCCESSOR_DOCS = 'https://docs.timon-ai.com/usage/kanban#custom-pipelines';
+
 export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
   // The writer of every task write below, for the `origin` that the lifecycle
   // events carry: without it a change made from the board would read as the
   // daemon's, and a sync plugin could not tell it from its own echo.
   app.use('/api/tasks', (req, _res, next) => withTaskOrigin(taskOriginFromRequest(req), next));
+
+  // The legacy templates answer as before; the headers only tell a client that
+  // Kanban pipelines replace them (RFC 9745 `Deprecation`, RFC 8288 `Link`).
+  // Set before any handler runs, so a refusal carries them too, and no access
+  // check moves.
+  app.use('/api/pipelines', (_req, res, next) => {
+    res.setHeader('Deprecation', 'true');
+    res.setHeader('Link', `<${LEGACY_PIPELINES_SUCCESSOR_DOCS}>; rel="deprecation"; type="text/html"`);
+    next();
+  });
 
   app.get('/api/pipelines', (req, res) => {
     const viewer = viewerFromRequest(req);

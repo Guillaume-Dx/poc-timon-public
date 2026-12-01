@@ -16,7 +16,7 @@ export {
   type PluginHttpDecl,
   type PluginHttpHostDecl,
 } from '../../../orchestrator/src/plugins/contract/manifest.js';
-export type { PluginPermission } from '../../../orchestrator/src/plugins/contract/permissions.js';
+export type { PluginLegacyPipelinePermission, PluginPermission } from '../../../orchestrator/src/plugins/contract/permissions.js';
 /** A route error the webview translates: `res.status(404).json(apiError('not_found', 'not found'))` (client API 15). */
 export {
   apiError,
@@ -122,9 +122,14 @@ export type {
  * four (`ctx.events.on`, with `events:subscribe` + a read permission), each with
  * its `origin`. What a plugin creates is owned by `plugin:<id>`. Errors carry a
  * `PluginAutomationErrorCode`.
+ *
+ * The pipelines part (`ctx.pipelines`, the `pipelines:*` permissions and the
+ * `pipeline_*` events) is deprecated: it keeps working, and Kanban pipelines
+ * (`ctx.kanban.pipelines`) replace it.
  */
 export type {
   PluginAutomationErrorCode, PluginAutomationEvent, PluginAutomationEventKind, PluginAutomationEventMap,
+  PluginLegacyPipelineEventKind,
   PluginOwnPipeline, PluginPipeline, PluginPipelineEvent, PluginPipelineInput, PluginPipelineRun,
   PluginPipelineRunStartedEvent, PluginPipelineRunStatus, PluginPipelineStep, PluginRoutine,
   PluginRoutineEvent, PluginRoutineInput, PluginRoutinePatch, PluginTriggerEvent, PluginWorkflow,
