@@ -31,6 +31,7 @@ import { readRoles, type RoleSpec, type TaskRole } from '../../projects.js';
 import { isTemplateBackend, llmOfMission, previewRoleAgent, roleForTaskType } from '../../agent-seed.js';
 import { taskProjectSlug } from '../../task-project.js';
 import { codeAwaitsMerge } from '../../merge-gate.js';
+import { approvalDetail, approvalView, pendingApprovalsByTask, type ApprovalView } from './approval-routes.js';
 import { integrationTargetLabel, usesIntegrationBranch } from '../../git-integration.js';
 import { chainLanding, integrationOfTask } from '../../chain-landing.js';
 import { concludeMerged, type Notify } from '../../integration-poller.js';
@@ -1251,6 +1252,12 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
     // `listed`, not `all`: a todo_id filter must not hide a task's dependents.
     const rows = withDependents(tasks, listed);
     const pending = readablePendingPermissions(rows, scope);
+    // A chain waiting for a person's approval: the card's pill, read once.
+    const approvals = pendingApprovalsByTask();
+    const approvalOf = (id: string): { awaiting_approval?: ApprovalView } => {
+      const row = approvals.get(id);
+      return row ? { awaiting_approval: approvalView(req, row) } : {};
+    };
     const withLlm = rows.map((t) => {
       const { backend, model, runner } = taskExecution(t, cache);
       const row = full ? t : boardTaskRow(t);
@@ -1262,6 +1269,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         ...(runner ? { run_by: runner } : {}),
         ...withPendingPermission(t, pending),
         ...(codeAwaitsMerge(t, listChain, (dep) => dbApi.gateDefinitionOf(dep)) ? { awaiting_merge: true } : {}),
+        ...approvalOf(t.id),
         // Only on a chain merged into an integration branch: 'integrated'
         // until that branch lands, then 'landed' (or 'closed').
         ...(usesIntegrationBranch(t.integration_mode) ? { landing: chainLanding(t) } : {}),
@@ -1631,6 +1639,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       ...task, effective_backend: backend, effective_model: model, attachments,
       ...(runner ? { run_by: runner } : {}),
       ...withPendingPermission(task, readablePendingPermissions([task], scope)),
+      ...approvalDetail(req, task.id),
     } });
   });
 
