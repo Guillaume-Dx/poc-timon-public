@@ -57,8 +57,9 @@ export type PipelineEditorValue = {
   /** Drops the selected pipeline's unsaved changes. */
   discard: () => void;
   /** Settles the selected pipeline's conflict: reads the list again, and
-   *  only once it was read drops the draft that conflicted. False when the
-   *  read failed: the draft and the conflict stay, `writeError` says why. */
+   *  only once it was read drops the draft that conflicted, that one only.
+   *  `saving` holds while it reads. False when the read failed: the draft
+   *  and the conflict stay, `writeError` says why. */
   resolveConflict: () => Promise<boolean>;
   /** Starts a new pipeline (one code step), not saved until `save`. */
   create: (name: string) => void;
@@ -66,10 +67,12 @@ export type PipelineEditorValue = {
   duplicate: (id: string, name?: string) => Promise<boolean>;
   /** Deletes one of the account's pipelines. The caller confirms first. */
   remove: (id: string) => Promise<boolean>;
-  /** A write is running: `edit` is refused until it ends, so what was sent
-   *  is what stays once it is stored. */
+  /** A write or a conflict reload is running: `edit` is refused until it
+   *  ends, so what was sent is what stays once it is stored. */
   saving: boolean;
-  /** The last save found the pipeline changed elsewhere: `resolveConflict` to go on. */
+  /** The last save of a stored pipeline found it changed elsewhere:
+   *  `resolveConflict` to go on. A refused create (409: no free id for its
+   *  name) is only a `writeError`: the draft stays, a rename saves it. */
   conflict: boolean;
   /** Why the last write of the selected pipeline was refused; null when none was. */
   writeError: string | null;

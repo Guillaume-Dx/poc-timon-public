@@ -1861,7 +1861,7 @@ Permissions: none. Read the [related guide](slots.md).
 
 `timon plugin add ./examples/plugin-pipeline-editor` installs this package on the target instance.
 
-From `examples/plugin-pipeline-editor/lib/client.js`, line 51 (excerpt):
+From `examples/plugin-pipeline-editor/lib/client.js`, line 52 (excerpt):
 
 ```js
 function PlainPipelineEditor() {
@@ -1900,7 +1900,10 @@ function PlainPipelineEditor() {
           : React.createElement('h2', { className: 'm-0 text-base font-semibold' }, pipeline.name),
         !host.canEdit ? React.createElement('p', { className: 'm-0 text-xs text-muted-foreground' }, t('readOnly')) : null,
         host.conflict ? React.createElement('p', { role: 'alert', className: 'm-0 text-sm' }, t('conflict'), ' ',
-          React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', onClick: () => { host.discard(); void host.reload() } }, t('reload'))) : null,
+          React.createElement(Button, { type: 'button', size: 'sm', variant: 'ghost', disabled: host.saving, onClick: () => void host.resolveConflict() }, t('reload')),
+          host.writeError ? React.createElement('span', { className: 'block text-xs text-muted-foreground' }, host.writeError) : null)
+          // A refusal that is no conflict (a create whose name is taken): the draft stays, rename and save again.
+          : host.writeError ? React.createElement('p', { role: 'alert', 'data-example-write-error': '', className: 'm-0 text-sm text-destructive' }, host.writeError) : null,
         React.createElement('ol', { className: 'm-0 flex list-none flex-col gap-2 p-0' }, pipeline.steps.map((step) => React.createElement(React.Fragment, { key: step.id },
           React.createElement(StepLine, { step, editable, onInstructions: (text) => setInstructions(step.id, text) }),
           issuesOf(step.id).map((issue, i) => React.createElement('li', { key: i, role: 'alert', 'data-example-issue': step.id, className: 'text-xs text-destructive' }, issue.message))))),

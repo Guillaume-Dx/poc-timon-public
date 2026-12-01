@@ -33,7 +33,12 @@ function firstStep(pipeline: KanbanPipelineView | null): string | null {
 /** What the last write of one pipeline left to say. */
 type WriteNote = { error: string | null; conflict: boolean; issues: PipelineIssue[] };
 const NO_NOTE: WriteNote = { error: null, conflict: false, issues: [] };
-const NO_DRAFTS: Drafts = {};
+const NO_DRAFTS: Drafts = new Map();
+// What the editor knows per pipeline is keyed by its id in a `Map`: an id
+// comes from a name the person chose, and a plain object would answer
+// `constructor` with `Object.prototype`'s.
+const NO_NOTES: ReadonlyMap<string, WriteNote> = new Map();
+const NO_AGENTS: Readonly<Record<string, string>> = Object.freeze(Object.create(null) as Record<string, string>);
 
 /** `all` with `stored` in place of its earlier version, in the editor's order. */
 function listWith(all: KanbanPipelineView[], stored: KanbanPipelineView): KanbanPipelineView[] {
@@ -41,11 +46,17 @@ function listWith(all: KanbanPipelineView[], stored: KanbanPipelineView): Kanban
   return [...builtin, ...mine];
 }
 
-/** `all` without the draft of `id`; the same object when there is none. */
+/** `all` without the draft of `id`; the same map when there is none. */
 function withoutDraft(all: Drafts, id: string): Drafts {
-  if (!(id in all)) return all;
-  const { [id]: _gone, ...rest } = all;
+  if (!all.has(id)) return all;
+  const rest = new Map(all);
+  rest.delete(id);
   return rest;
+}
+
+/** `all` with `draft` as the draft of `id`. */
+function withDraft(all: Drafts, id: string, draft: KanbanPipelineView): Drafts {
+  return new Map(all).set(id, draft);
 }
 
 /**
@@ -71,8 +82,12 @@ function withoutDraft(all: Drafts, id: string): Drafts {
  * only dropped when it is still the one that was sent.
  *
  * A conflict is settled by `resolveConflict`: the list is read again first,
- * and only once it was read is the draft that conflicted dropped. A failed
- * read keeps the draft and the conflict, says why, and can be tried again.
+ * and only once it was read is the draft that conflicted dropped — that very
+ * draft, never a newer one. The read holds the write lock, so Reload and
+ * editing wait for it. A failed read keeps the draft and the conflict, says
+ * why, and can be tried again. Only a save of a stored pipeline (PATCH) can
+ * conflict: a create refused with 409 (no free id for its name) is a plain
+ * error, the draft stays, and a rename lets it be saved.
  */
 export function PipelineEditorHost(): ReactElement {
   const occupant = useSlotEntries(PIPELINE_EDITOR_SLOT)[0];
@@ -86,8 +101,8 @@ export function PipelineEditorHost(): ReactElement {
   const [error, setError] = useState<string | null>(null);
   const [selectedId, setSelectedId] = useState<string | null>(query.pipeline);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
-  const [agents, setAgents] = useState<Record<string, string>>({});
-  const [notes, setNotes] = useState<Record<string, WriteNote>>({});
+  const [agents, setAgents] = useState<Readonly<Record<string, string>>>(NO_AGENTS);
+  const [notes, setNotes] = useState<ReadonlyMap<string, WriteNote>>(NO_NOTES);
   // The account's drafts and whether one of its writes runs, as the store
   // keeps them: an editor mounted again finds both.
   const drafts = useSyncExternalStore(
@@ -116,9 +131,14 @@ export function PipelineEditorHost(): ReactElement {
 
   // A write that ends — this editor's, or one an earlier mount of the page
   // started — has changed the list: read it again.
+  // A conflict reload holds the same lock but changed nothing, and read the
+  // list itself: its end reads nothing more (a failed read would otherwise
+  // be read again as the page's error, taking the conflict off the screen).
   const wasSaving = useRef(saving);
+  const lockWasReload = useRef(false);
   useEffect(() => {
-    if (wasSaving.current && !saving) void reload();
+    if (wasSaving.current && !saving && !lockWasReload.current) void reload();
+    if (!saving) lockWasReload.current = false;
     wasSaving.current = saving;
   }, [saving, reload]);
 
@@ -132,14 +152,15 @@ export function PipelineEditorHost(): ReactElement {
   const savedById = useMemo(() => new Map(pipelines.map((p) => [p.id, p])), [pipelines]);
   const dirtyIds = useMemo(
     // A draft of a pipeline no longer listed (deleted elsewhere) is nothing to save.
-    () => Object.keys(drafts).filter((id) => id === NEW_PIPELINE_ID || (savedById.has(id) && hasChanges(savedById.get(id), drafts[id]!))),
+    () => [...drafts].filter(([id, draft]) => id === NEW_PIPELINE_ID || (savedById.has(id) && hasChanges(savedById.get(id), draft)))
+      .map(([id]) => id),
     [drafts, savedById],
   );
 
   // The list as the person sees it: each pipeline with its draft, then the new one.
   const shown = useMemo(() => {
-    const listed = pipelines.map((p) => drafts[p.id] ?? p);
-    const fresh = drafts[NEW_PIPELINE_ID];
+    const listed = pipelines.map((p) => drafts.get(p.id) ?? p);
+    const fresh = drafts.get(NEW_PIPELINE_ID);
     return fresh ? [...listed, fresh] : listed;
   }, [pipelines, drafts]);
 
@@ -150,7 +171,7 @@ export function PipelineEditorHost(): ReactElement {
   );
   const stepId = selected?.steps.some((s) => s.id === selectedStepId) ? selectedStepId : firstStep(selected);
   const readOnly = !canEdit || !selected || selected.builtin;
-  const note = (selected && notes[selected.id]) || NO_NOTE;
+  const note = (selected && notes.get(selected.id)) || NO_NOTE;
 
   useLeaveGuard(dirtyIds.length > 0);
 
@@ -161,8 +182,11 @@ export function PipelineEditorHost(): ReactElement {
 
   const setNote = useCallback((id: string, next: WriteNote | null) => {
     setNotes((all) => {
-      const { [id]: _old, ...rest } = all;
-      return next ? { ...rest, [id]: next } : rest;
+      if (!next && !all.has(id)) return all;
+      const rest = new Map(all);
+      if (next) rest.set(id, next);
+      else rest.delete(id);
+      return rest;
     });
   }, []);
 
@@ -174,7 +198,7 @@ export function PipelineEditorHost(): ReactElement {
     // The store is read, not `saving`: a change in the same frame as a save sees it.
     if (readOnly || !selected || owner === null || isWriting(owner)) return;
     const id = selected.id;
-    setDrafts((all) => ({ ...all, [id]: { ...(all[id] ?? selected), name: next.name, steps: next.steps } }));
+    setDrafts((all) => withDraft(all, id, { ...(all.get(id) ?? selected), name: next.name, steps: next.steps }));
   }, [readOnly, selected, owner, setDrafts]);
 
   /** Starts a write of the account, whose it is; null while one is in
@@ -204,10 +228,11 @@ export function PipelineEditorHost(): ReactElement {
       // Through the store, for the account that saved: this editor may be
       // gone, and the one mounted since must not offer the draft again.
       updateDrafts(who, (all) => {
-        if (!(id in all)) return all;
-        const { [id]: current, ...rest } = all;
-        if (!current || current === sent || !hasChanges(stored, current)) return rest;
-        return { ...rest, [stored.id]: { ...current, id: stored.id, version: stored.version, owner_user_id: stored.owner_user_id } };
+        const current = all.get(id);
+        if (!current) return all;
+        const rest = withoutDraft(all, id);
+        if (current === sent || !hasChanges(stored, current)) return rest;
+        return withDraft(rest, stored.id, { ...current, id: stored.id, version: stored.version, owner_user_id: stored.owner_user_id });
       });
       // The stored pipeline at once; the end of the write reads the list again.
       setPipelines((all) => listWith(all, stored));
@@ -226,26 +251,39 @@ export function PipelineEditorHost(): ReactElement {
 
   const resolveConflict = useCallback(async (): Promise<boolean> => {
     if (!selected) return false;
-    // The pipeline that conflicted, whatever is selected once the list is read.
+    // The read holds the account's write: while it runs, `saving` disables
+    // Reload and every edit, so a second click cannot start another read and
+    // nothing is typed into a draft about to go.
+    const who = begin();
+    if (who === null) return false;
+    // The pipeline that conflicted, whatever is selected once the list is read,
+    // and the draft the person agreed to give up.
     const id = selected.id;
-    const listed = await listKanbanPipelines();
-    if (!listed.ok) {
-      // Said on the conflict, not as the page's error: the page keeps the
-      // draft on screen, and the conflict its way to try again.
-      setNote(id, { error: listed.error, conflict: true, issues: [] });
-      return false;
+    const agreed = keptDrafts(who).get(id);
+    try {
+      const listed = await listKanbanPipelines();
+      if (!listed.ok) {
+        // Said on the conflict, not as the page's error: the page keeps the
+        // draft on screen, and the conflict its way to try again.
+        setNote(id, { error: listed.error, conflict: true, issues: [] });
+        return false;
+      }
+      const { builtin, mine } = orderPipelines(listed.value);
+      setPipelines([...builtin, ...mine]);
+      setError(null);
+      // Only that draft: one that changed meanwhile is not what was agreed to.
+      updateDrafts(who, (all) => (all.get(id) === agreed ? withoutDraft(all, id) : all));
+      setNote(id, null);
+      return true;
+    } finally {
+      lockWasReload.current = true;
+      endWrite(who);
     }
-    const { builtin, mine } = orderPipelines(listed.value);
-    setPipelines([...builtin, ...mine]);
-    setError(null);
-    dropDraft(id);
-    setNote(id, null);
-    return true;
-  }, [selected, dropDraft, setNote]);
+  }, [selected, begin, setNote]);
 
   const create = useCallback((name: string) => {
     if (!canEdit) return;
-    setDrafts((all) => (all[NEW_PIPELINE_ID] ? all : { ...all, [NEW_PIPELINE_ID]: newPipelineDraft(name) }));
+    setDrafts((all) => (all.has(NEW_PIPELINE_ID) ? all : withDraft(all, NEW_PIPELINE_ID, newPipelineDraft(name))));
     setSelectedId(NEW_PIPELINE_ID);
     setSelectedStepId(null);
   }, [canEdit, setDrafts]);

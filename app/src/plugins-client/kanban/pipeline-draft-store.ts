@@ -17,12 +17,15 @@
  *
  * They belong to one account: an editor mounted for another one starts empty,
  * and a write that ends for an account no longer kept changes nothing.
+ *
+ * Keyed by pipeline id in a `Map`, never a plain object: an id comes from a
+ * name the person chose, and `constructor` would read `Object.prototype`.
  */
 import type { KanbanPipelineView } from './pipeline-types';
 
-export type Drafts = Record<string, KanbanPipelineView>;
+export type Drafts = ReadonlyMap<string, KanbanPipelineView>;
 
-const NONE: Drafts = Object.freeze({}) as Drafts;
+const NONE: Drafts = new Map();
 
 let owner: string | null = null;
 let drafts: Drafts = NONE;
@@ -48,9 +51,9 @@ export function keptDrafts(who: string): Drafts {
 export function updateDrafts(who: string, change: (all: Drafts) => Drafts): void {
   const next = change(keptDrafts(who));
   if (owner === who && next === drafts) return;
-  if (owner !== who && Object.keys(next).length === 0) return;
+  if (owner !== who && next.size === 0) return;
   owner = who;
-  drafts = Object.keys(next).length ? next : NONE;
+  drafts = next.size ? next : NONE;
   changed();
 }
 

@@ -229,7 +229,7 @@ const ARC_LABEL: Partial<Record<CanvasArrowKind, string>> = { fail: 'kanbanPipel
  * from the cards' measured boxes; each arc keeps its own lane so two loops do
  * not overlap. The labels are always in the drawing, measured or not.
  */
-function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, Box> }): ReactElement {
+function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: ReadonlyMap<string, Box> }): ReactElement {
   let left = 0;
   let right = 0;
   return (
@@ -242,8 +242,8 @@ function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, 
         ))}
       </defs>
       {arrows.map((arrow) => {
-        const a = boxes[arrow.from];
-        const b = boxes[arrow.to];
+        const a = boxes.get(arrow.from);
+        const b = boxes.get(arrow.to);
         const ay = a ? (a.top + a.bottom) / 2 : 0;
         const by = b ? (b.top + b.bottom) / 2 : 0;
         // A step has one transition per outcome, and each outcome its own
@@ -293,16 +293,17 @@ function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: Pi
   const arrows = canvasArrows(pipeline);
   const arcs = arrows.filter((a) => !a.adjacent);
   const area = useRef<HTMLDivElement>(null);
-  const [boxes, setBoxes] = useState<Record<string, Box>>({});
+  // By step id in a `Map`: a step named `constructor` must not read `Object.prototype`.
+  const [boxes, setBoxes] = useState<ReadonlyMap<string, Box>>(() => new Map());
 
   const measure = useCallback(() => {
     const root = area.current;
     if (!root) return;
     const origin = root.getBoundingClientRect();
-    const next: Record<string, Box> = {};
+    const next = new Map<string, Box>();
     root.querySelectorAll<HTMLElement>('[data-step-card]').forEach((el) => {
       const r = el.getBoundingClientRect();
-      next[el.dataset.stepCard!] = { top: r.top - origin.top, bottom: r.bottom - origin.top, left: r.left - origin.left, right: r.right - origin.left };
+      next.set(el.dataset.stepCard!, { top: r.top - origin.top, bottom: r.bottom - origin.top, left: r.left - origin.left, right: r.right - origin.left });
     });
     setBoxes(next);
   }, []);
@@ -654,8 +655,16 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
   };
   // A reload that could not read the list keeps the draft and says why.
   const [reloadFailed, setReloadFailed] = useState(false);
+  // While it reads, `saving` holds: Reload and the fields wait, and Save does
+  // not claim to be saving.
+  const [reloading, setReloading] = useState(false);
   const reloadAfterConflict = async () => {
-    setReloadFailed(!(await editor.resolveConflict()));
+    setReloading(true);
+    try {
+      setReloadFailed(!(await editor.resolveConflict()));
+    } finally {
+      setReloading(false);
+    }
   };
   return (
     <div className="flex flex-col gap-2 px-5 pt-4">
@@ -698,7 +707,7 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
           {editing && (
             <Button type="button" size="sm" data-pipeline-save disabled={!editor.dirty || editor.saving || editor.conflict}
               onClick={() => void editor.save()}>
-              {t(editor.saving ? 'kanbanPipelines.edit.saving' : 'kanbanPipelines.edit.save')}
+              {t(editor.saving && !reloading ? 'kanbanPipelines.edit.saving' : 'kanbanPipelines.edit.save')}
             </Button>
           )}
         </span>
@@ -707,7 +716,8 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
       {editor.canEdit && pipeline.builtin && <Banner tone="muted">{t('kanbanPipelines.edit.builtinNote')}</Banner>}
       {editor.conflict ? (
         <Banner tone="warning" action={(
-          <Button type="button" size="sm" variant="ghost" data-pipeline-reload onClick={() => void reloadAfterConflict()}>
+          <Button type="button" size="sm" variant="ghost" data-pipeline-reload disabled={editor.saving}
+            onClick={() => void reloadAfterConflict()}>
             {t('kanbanPipelines.edit.reload')}
           </Button>
         )}>

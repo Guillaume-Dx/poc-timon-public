@@ -34,7 +34,9 @@ export async function readProjectRoleAgents(project: string): Promise<Record<str
     const res = await fetch(`/api/ui/projects/${encodeURIComponent(project)}/roles`, { cache: 'no-store' });
     if (!res.ok) return {};
     const body = (await res.json()) as { resolved?: Record<string, { agent?: unknown } | undefined> };
-    const out: Record<string, string> = {};
+    // No prototype: a role is a name the person chose, and the editor looks
+    // it up here (`constructor` must not read `Object.prototype`).
+    const out: Record<string, string> = Object.create(null) as Record<string, string>;
     for (const [role, preview] of Object.entries(body.resolved ?? {})) {
       if (typeof preview?.agent === 'string' && preview.agent) out[role] = preview.agent;
     }
@@ -46,7 +48,9 @@ export async function readProjectRoleAgents(project: string): Promise<Record<str
 
 /**
  * What a write answers: the pipeline as stored, or why not. `conflict`: the
- * pipeline changed elsewhere since it was read (409). `issues`: a refused
+ * pipeline changed elsewhere since it was read (a PATCH answering 409); a
+ * POST's 409 (no free id left for the name) is a plain refusal the person
+ * fixes by renaming, never a stale version to reload. `issues`: a refused
  * definition (400), each issue naming its step and field.
  */
 export type Write =
@@ -70,7 +74,7 @@ async function write(url: string, method: 'POST' | 'PATCH', body: unknown): Prom
       ok: false,
       error: apiErrorMessage(json, { status: res.status }),
       status: res.status,
-      conflict: res.status === 409,
+      conflict: method === 'PATCH' && res.status === 409,
       issues: res.status === 400 ? readIssues(json) : [],
     };
   } catch (err) {

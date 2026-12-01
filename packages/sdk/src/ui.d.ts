@@ -2454,7 +2454,7 @@ declare module '@timon/ui' {
     save(): Promise<boolean>;
     /** Drops the selected pipeline's unsaved changes. */
     discard(): void;
-    /** Settles a conflict: reads the list again, then drops the draft that conflicted; false (draft and conflict kept, `writeError` says why) when the read failed. */
+    /** Settles a conflict: reads the list again, then drops the draft that conflicted (that one only); `saving` is true while it reads, so disable Reload too; false (draft and conflict kept, `writeError` says why) when the read failed. */
     resolveConflict(): Promise<boolean>;
     /** Starts a new pipeline, one code step, version 0 until saved. */
     create(name: string): void;
@@ -2462,9 +2462,9 @@ declare module '@timon/ui' {
     duplicate(id: string, name?: string): Promise<boolean>;
     /** Deletes one of the account's pipelines: confirm it with the person first. */
     remove(id: string): Promise<boolean>;
-    /** A write is running: `edit` changes nothing until it ends, disable your fields. */
+    /** A write or a conflict reload is running: `edit` changes nothing until it ends, disable your fields. */
     saving: boolean;
-    /** The last save found the pipeline changed elsewhere: offer `resolveConflict()`. */
+    /** The last save of a stored pipeline found it changed elsewhere: offer `resolveConflict()`. A refused create is only a `writeError`: the draft stays, rename and save again. */
     conflict: boolean;
     /** Why the last write of the selected pipeline was refused, in the reader's language. */
     writeError: string | null;
