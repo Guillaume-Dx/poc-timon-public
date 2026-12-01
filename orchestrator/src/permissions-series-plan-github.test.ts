@@ -216,3 +216,47 @@ test('a push URL that names no GitHub repository refuses the plan now, and the p
   dbApi.createMission('gh-form-path', 'gh-path.main', 'job');
   assert.match(planLandingForm('gh-path.main', 'Forge job', null, 'gh-form-path')?.pull_request?.refusal ?? '', /names no GitHub repository/);
 });
+
+/** A part of the series' job that started on `branch` and is not finished: the job under way. */
+function underWay(mission: string, branch: string): void {
+  dbApi.createTask(`${mission}-part`, 'Front', 'gh-ready.main', {
+    type: 'code', project: 'gh-ready', baseBranch: branch, integrationMode: 'pr', baseRef: 'origin/main', seriesId: mission,
+  });
+}
+
+test('a plan that goes on with a job of a project that merges locally carries its pull request forward, with no GitHub step of its own', async () => {
+  assert.equal((await answer('gh-12', 'gh-ready.main', { pipeline: 'to-forge' }, 'Carried job')).behavior, 'allow');
+  underWay('gh-12', 'feat/carried-job');
+  const frozenBefore = dbApi.getJobPullRequestPlan('gh-ready', repo, 'feat/carried-job')?.github_steps;
+  // A pipeline without GitHub steps, then a built-in: the job keeps landing through its pull request.
+  for (const pipeline of ['stays-here', undefined]) {
+    const decision = await answer('gh-12', 'gh-ready.main', pipeline ? { pipeline } : {}, 'Carried job');
+    assert.equal(decision.behavior, 'allow', String(pipeline));
+    const out = (decision.behavior === 'allow' ? decision.updatedInput : {}) as Allowed;
+    assert.deepEqual(out.integration && { mode: out.integration.mode, branch: out.integration.branch, base_ref: out.integration.base_ref }, {
+      mode: 'pr', branch: 'feat/carried-job', base_ref: 'origin/main',
+    }, String(pipeline));
+    assert.match(out.commands.at(-1)!, /^timon task create --type merge --landing pr --base feat\/carried-job /, String(pipeline));
+    assert.ok(out.commands.filter((c) => c.includes('--type code')).every((c) => c.includes('--base feat/carried-job')), String(pipeline));
+    const recorded = dbApi.getSeriesPlanLanding('gh-12');
+    assert.deepEqual(recorded && { mode: recorded.mode, branch: recorded.branch, base_ref: recorded.base_ref }, {
+      mode: 'pr', branch: 'feat/carried-job', base_ref: 'origin/main',
+    });
+    const frozen = dbApi.getJobPullRequestPlan('gh-ready', repo, 'feat/carried-job');
+    assert.equal(frozen?.forced, 1);
+    assert.equal(frozen?.github_steps, frozenBefore, 'the steps it was planned with');
+  }
+});
+
+test('a plan that goes on with a job under way with other GitHub steps is refused before anything is recorded', async () => {
+  assert.equal((await answer('gh-13', 'gh-ready.main', { pipeline: 'to-forge' }, 'Guarded job')).behavior, 'allow');
+  underWay('gh-13', 'feat/guarded-job');
+  const landingBefore = dbApi.getSeriesPlanLanding('gh-13');
+  const frozenBefore = dbApi.getJobPullRequestPlan('gh-ready', repo, 'feat/guarded-job');
+  const decision = await answer('gh-13', 'gh-ready.main', { pipeline: 'opens-only' }, 'Another name');
+  assert.equal(decision.behavior, 'deny');
+  assert.match(decision.behavior === 'deny' ? decision.message : '',
+    /The job on feat\/guarded-job was planned to end with open_pr, wait_remote_merge, and the pipeline chosen now ends it with open_pr\b/);
+  assert.deepEqual(dbApi.getSeriesPlanLanding('gh-13'), landingBefore);
+  assert.deepEqual(dbApi.getJobPullRequestPlan('gh-ready', repo, 'feat/guarded-job'), frozenBefore);
+});
