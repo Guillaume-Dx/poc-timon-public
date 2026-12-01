@@ -251,6 +251,8 @@ export const PLUGIN_PERMISSIONS = [
   'triggers:execute',
   'routines:read',
   'routines:write',
+  // Deprecated with the legacy ctx.pipelines (Kanban pipelines replace it), still
+  // accepted so a plugin that declares them installs as before.
   'pipelines:read',
   'pipelines:write',
   'pipelines:run',

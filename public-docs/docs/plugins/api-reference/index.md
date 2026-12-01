@@ -195,6 +195,8 @@ contexts are distinct; import these contracts as types in plugin code.
 - [PluginLayoutSnapshot](type-aliases/PluginLayoutSnapshot.md)
 - [PluginLayoutTarget](type-aliases/PluginLayoutTarget.md)
 - [PluginLegacyAccountTable](type-aliases/PluginLegacyAccountTable.md)
+- [PluginLegacyPipelineEventKind](type-aliases/PluginLegacyPipelineEventKind.md)
+- [PluginLegacyPipelinePermission](type-aliases/PluginLegacyPipelinePermission.md)
 - [PluginLog](type-aliases/PluginLog.md)
 - [PluginLogKind](type-aliases/PluginLogKind.md)
 - [PluginLogsOptions](type-aliases/PluginLogsOptions.md)
