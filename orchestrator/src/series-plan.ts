@@ -215,6 +215,66 @@ function roleFallbackScopes(role: SeriesPlanRole, steps: readonly PlanPipelineSt
   return binding ? binding.steps.map((s) => s.kind) : [fallbackScopeForRole(role)];
 }
 
+/** Each fallback scope a plan writes, and the role whose row writes it: the
+ *  last one wins, as the rule written last does. */
+function scopeRoles(roles: readonly SeriesPlanRole[], steps: readonly PlanPipelineStep[] | null): Map<FallbackScope, SeriesPlanRole> {
+  const map = new Map<FallbackScope, SeriesPlanRole>();
+  for (const role of roles) for (const scope of roleFallbackScopes(role, steps)) map.set(scope, role);
+  return map;
+}
+
+type PlanFallback = Pick<SeriesPlanRoleConfig, 'fallbackBackend' | 'fallbackModel'>;
+
+function fallbackOf(cfg: PlanFallback | undefined): PlanFallback | undefined {
+  return cfg?.fallbackBackend ? { fallbackBackend: cfg.fallbackBackend, fallbackModel: cfg.fallbackModel } : undefined;
+}
+
+function sameFallback(a: PlanFallback | undefined, b: PlanFallback | undefined): boolean {
+  return a?.fallbackBackend === b?.fallbackBackend && (a?.fallbackModel ?? '') === (b?.fallbackModel ?? '');
+}
+
+/**
+ * The fallbacks a group must set for itself so that what runs is what its
+ * card shows. A fallback rule is read by task kind, the card shows a group's
+ * rows by role: when the group's pipeline runs a kind on another role than
+ * the series pipeline does, the series rule of that kind was written for the
+ * wrong role. For each such kind with no fallback of the group's own, the
+ * group gets the one its card shows (the series pick of its role, else its
+ * step's fallback) as a rule of its own. `unsure`: kinds where the card shows
+ * nothing chosen but a series rule of another role would apply, which no rule
+ * can undo. A group whose kinds map as the series' gets nothing: it inherits
+ * as before, and a built-in plan's commands do not move.
+ */
+export function groupKindFallbacks(
+  seriesRoles: readonly SeriesPlanRole[],
+  seriesSteps: readonly PlanPipelineStep[] | null,
+  seriesPicks: Partial<Record<SeriesPlanRole, PlanFallback>>,
+  groupRoles: readonly SeriesPlanRole[],
+  groupSteps: readonly PlanPipelineStep[] | null,
+  groupPicks: Partial<Record<SeriesPlanRole, PlanFallback>>,
+): { set: { scope: FallbackScope; cfg: PlanFallback }[]; unsure: FallbackScope[] } {
+  const seriesKinds = scopeRoles(seriesRoles, seriesSteps);
+  const stepFallbacks = new Map<FallbackScope, PlanFallback>();
+  for (const binding of groupSteps ? pipelineRoleBindings(groupSteps) : []) {
+    for (const step of binding.steps) {
+      const fb = fallbackOf(step);
+      if (fb) stepFallbacks.set(step.kind, fb);
+    }
+  }
+  const set: { scope: FallbackScope; cfg: PlanFallback }[] = [];
+  const unsure: FallbackScope[] = [];
+  for (const [scope, role] of scopeRoles(groupRoles, groupSteps)) {
+    const seriesRole = seriesKinds.get(scope);
+    if (seriesRole === role || fallbackOf(groupPicks[role])) continue;
+    const applied = seriesRole ? fallbackOf(seriesPicks[seriesRole]) : undefined;
+    const shown = (seriesRoles.includes(role) ? fallbackOf(seriesPicks[role]) : undefined) ?? stepFallbacks.get(scope);
+    if (sameFallback(shown, applied)) continue;
+    if (shown) set.push({ scope, cfg: shown });
+    else unsure.push(scope);
+  }
+  return { set, unsure };
+}
+
 /** Series modes whose parts may follow another pipeline per group: each part
  *  is a chain of its own there. The grouped merge of `code-group` gathers
  *  every part of the job, so its groups keep the series pipeline. */
@@ -703,6 +763,15 @@ export function seriesPlanCommands(
       const cfg = cfgs[role];
       if (!cfg?.fallbackBackend) continue;
       for (const scope of roleFallbackScopes(role, groupSteps)) cmds.push(fallbackSetCommand(scope, cfg, name));
+    }
+    // A group on another pipeline: the kinds it runs on another role than
+    // the series get the fallback its card shows (see `groupKindFallbacks`).
+    if (cfgs.pipeline !== undefined) {
+      const own = groupKindFallbacks(
+        seriesRoles, seriesSteps, answer.roles,
+        groupRoles, groupSteps, Object.fromEntries(groupRoles.map((role) => [role, cfgs[role]])),
+      );
+      for (const { scope, cfg } of own.set) cmds.push(fallbackSetCommand(scope, cfg, name));
     }
     for (const role of groupRoles) {
       const cfg = cfgs[role];

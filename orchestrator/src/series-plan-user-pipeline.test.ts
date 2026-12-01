@@ -83,7 +83,7 @@ test('the planner refuses a pipeline the account answering does not see, and acc
   }
 });
 
-const { planRoles, planGroupRoles, pipelineRoleBindings, validateSeriesPlanForm, usableFormPipelines } = await import('./series-plan.js');
+const { planRoles, planGroupRoles, pipelineRoleBindings, validateSeriesPlanForm, usableFormPipelines, groupKindFallbacks } = await import('./series-plan.js');
 const { BUILTIN_PIPELINES } = await import('./pipeline-modes.js');
 
 /** A lookup as the planner builds one: the built-ins, then pipelines of the
@@ -366,4 +366,68 @@ test('the card opens on the pipelines the agent proposed, only those the account
   assert.equal('pipeline' in other, false);
   assert.deepEqual(other.group_pipelines, { ui: 'code-self' });
   assert.ok(!JSON.stringify(other).includes('erin-flow'), 'the card never names a pipeline the account does not see');
+});
+
+test('a group whose pipeline runs a kind on another role gets the fallback its card shows for that kind', () => {
+  // Series `full`: review on `review`, merge on `merge`. The group's
+  // `review-on-merge` runs its review on `merge`: the series rule of scope
+  // `review` was written for the review role, so the group gets the merge
+  // fallback its Merger row shows. Its code and merge map as the series': no rule.
+  const remapped = seriesPlanCommands(
+    {
+      mode: 'kanban-full',
+      roles: { review: { fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' }, merge: { fallbackBackend: 'claude', fallbackModel: 'opus' } },
+      groups: { ui: { pipeline: 'review-on-merge' } },
+    },
+    [{ title: 'Front', group: 'ui' }], null, lookup,
+  );
+  assert.deepEqual(remapped.filter((c) => c.startsWith('timon series')), [
+    'timon series fallback set --scope review --backend codex --model gpt-5.5',
+    'timon series fallback set --scope merge --backend claude --model opus',
+    'timon series fallback set --scope review --group ui --backend claude --model opus',
+  ]);
+
+  // A fallback of the group's own for the role: its kinds, nothing more.
+  const overridden = seriesPlanCommands(
+    {
+      mode: 'kanban-full',
+      roles: { review: { fallbackBackend: 'codex', fallbackModel: 'gpt-5.5' }, merge: { fallbackBackend: 'claude', fallbackModel: 'opus' } },
+      groups: { ui: { pipeline: 'review-on-merge', merge: { fallbackBackend: 'grok' } } },
+    },
+    [{ title: 'Front', group: 'ui' }], null, lookup,
+  );
+  assert.deepEqual(overridden.filter((c) => c.includes('--group')), [
+    'timon series fallback set --scope review --group ui --backend grok',
+    'timon series fallback set --scope merge --group ui --backend grok',
+  ]);
+
+  // The other way: a series on `review-on-merge` writes its merge fallback on
+  // scope review; a group on `full` shows no review fallback (the series has
+  // no Reviewer row), which no rule can say: the card is told, no command.
+  const series = seriesPlanCommands(
+    { mode: 'kanban-full', pipeline: 'review-on-merge', roles: { merge: { fallbackBackend: 'codex' } }, groups: { simple: { pipeline: 'full' } } },
+    [{ title: 'Labels', group: 'simple' }], null, lookup,
+  );
+  assert.deepEqual(series.filter((c) => c.includes('--group')), []);
+  const steps = lookup('review-on-merge')!.steps;
+  assert.deepEqual(
+    groupKindFallbacks(['orchestrator', 'code', 'merge'], steps, { merge: { fallbackBackend: 'codex' } }, ['code', 'review', 'merge', 'doc'], null, {}),
+    { set: [], unsure: ['review'] },
+  );
+  // A group pick for its Reviewer settles it.
+  assert.deepEqual(
+    groupKindFallbacks(['orchestrator', 'code', 'merge'], steps, { merge: { fallbackBackend: 'codex' } }, ['code', 'review', 'merge', 'doc'], null, { review: { fallbackBackend: 'claude' } }),
+    { set: [], unsure: [] },
+  );
+});
+
+test('built-in groups under a built-in series add no fallback command', () => {
+  const answer = {
+    mode: 'kanban-code-self' as const,
+    roles: { code: { fallbackBackend: 'codex' } },
+    groups: { simple: { pipeline: 'full', review: { model: 'opus' } } },
+  };
+  assert.deepEqual(seriesPlanCommands(answer, [{ title: 'A', group: 'simple' }], null, lookup).filter((c) => c.startsWith('timon series fallback')), [
+    'timon series fallback set --scope code --backend codex',
+  ]);
 });
