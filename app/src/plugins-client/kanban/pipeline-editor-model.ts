@@ -5,7 +5,7 @@
  * built-ins is tested without a DOM.
  */
 import type { KanbanPipelineView, PipelineStepKind, PipelineStepProof, PipelineStepView } from './pipeline-types';
-import { STEP_KIND_BEHAVIOURS } from './pipeline-types';
+import { isDaemonRunKind, STEP_KIND_BEHAVIOURS } from './pipeline-types';
 
 /**
  * The canvas, top to bottom. The chain of one part is drawn once, as a stack
@@ -156,7 +156,8 @@ export function passTarget(pipeline: Pick<KanbanPipelineView, 'steps'>, step: Pi
  *  the wait of a step run once per job. Read-only, from the daemon's code. */
 export function stepBehaviours(step: PipelineStepView): string[] {
   const own = [...(STEP_KIND_BEHAVIOURS[step.kind] ?? [])];
-  return step.scope === 'job' ? ['waits_for_every_part', ...own] : own;
+  // A wait step follows the pull request, not the parts.
+  return step.scope === 'job' && !isDaemonRunKind(step.kind) ? ['waits_for_every_part', ...own] : own;
 }
 
 /** A proof in plain words: the dictionary key and its arguments. */
@@ -165,7 +166,27 @@ export function proofText(proof: PipelineStepProof): { key: string; vars: Record
     case 'review_verdict': return { key: 'kanbanPipelines.proof.review_verdict', vars: { field: proof.field, value: proof.equals } };
     case 'merged_sha': return { key: 'kanbanPipelines.proof.merged_sha', vars: { field: proof.field } };
     case 'approved_by_human': return { key: 'kanbanPipelines.proof.approved_by_human', vars: {} };
+    case 'checks_green': return { key: 'kanbanPipelines.proof.checks_green', vars: {} };
+    case 'pr_merged': return { key: 'kanbanPipelines.proof.pr_merged', vars: {} };
   }
+}
+
+/**
+ * What the "Leaves when" band of a step says: its proofs in plain words, and
+ * for a GitHub step the exit its kind has whatever it names (the pull request
+ * opened, its checks green, approved on the forge, merged), once.
+ */
+export function leavesWhen(step: PipelineStepView): { key: string; vars: Record<string, string> }[] {
+  const lines = step.proof.map(proofText);
+  const own: Partial<Record<PipelineStepKind, string>> = {
+    open_pr: 'kanbanPipelines.proof.pr_opened',
+    wait_checks: 'kanbanPipelines.proof.checks_green',
+    wait_remote_review: 'kanbanPipelines.proof.remote_review_approved',
+    wait_remote_merge: 'kanbanPipelines.proof.pr_merged',
+  };
+  const key = own[step.kind];
+  if (key && !lines.some((l) => l.key === key)) lines.push({ key, vars: {} });
+  return lines;
 }
 
 /** The steps' chain in words for the list: `code → review → merge → doc`,

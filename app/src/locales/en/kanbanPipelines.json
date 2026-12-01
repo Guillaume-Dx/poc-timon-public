@@ -19,7 +19,11 @@
       "code": "Code",
       "review": "Review",
       "merge": "Merge",
-      "doc": "Doc"
+      "doc": "Doc",
+      "open_pr": "Pull request",
+      "wait_checks": "Wait for checks",
+      "wait_remote_review": "Wait for review",
+      "wait_remote_merge": "Wait for merge"
     },
     "badge": {
       "builtin": "built-in",
@@ -64,7 +68,11 @@
     "proof": {
       "review_verdict": "{field} is {value}",
       "merged_sha": "the merged sha ({field}) is a real commit",
-      "approved_by_human": "approved by you"
+      "approved_by_human": "approved by you",
+      "pr_opened": "the pull request is open",
+      "checks_green": "every check of the pull request passed",
+      "remote_review_approved": "the pull request is approved on GitHub",
+      "pr_merged": "the pull request is merged"
     },
     "behaviour": {
       "ends_chain_without_changes": "Without changes on the branch, the chain ends here",
@@ -72,7 +80,13 @@
       "git_only": "Only in a Git project",
       "unreadable_verdict_blocks": "An unreadable verdict blocks the review",
       "only_with_librarian": "Only when an agent holds the librarian role",
-      "waits_for_every_part": "Waits for every part of the group; the pilot creates it"
+      "waits_for_every_part": "Waits for every part of the group; the pilot creates it",
+      "lands_through_pull_request": "The job lands through this pull request, even in a project that merges locally",
+      "daemon_pushes": "The daemon pushes and opens it, never an agent",
+      "github_only": "GitHub only for now",
+      "run_by_daemon": "Run by the daemon: no agent, no model, no instructions",
+      "leaves_on_remote_approval": "Leaves when a reviewer approves on GitHub",
+      "holds_dependents_until_merged": "The job’s dependents wait for the merge"
     },
     "fieldType": {
       "enumOf": "Choice: {values}",
@@ -156,7 +170,9 @@
       "terminalNote": "Reaching the end of this step releases the tasks that wait on the chain.",
       "approvalBack": "If changes are requested: back to {step} with their comment, at most {max} rounds, then the chain's first code task is blocked",
       "approvalForward": "If changes are requested: on to {step} with their comment",
-      "approvalWaits": "If changes are requested: the chain waits and its pilot is told, since the step has no way back to a code or review step"
+      "approvalWaits": "If changes are requested: the chain waits and its pilot is told, since the step has no way back to a code or review step",
+      "runs": "Runs",
+      "runByDaemon": "The daemon, with no agent"
     },
     "proofKind": {
       "review_verdict": "Verdict",
@@ -226,7 +242,37 @@
       "proofAdd": "Add a proof: {proof}",
       "approvalWho": "Who can approve",
       "approvalWhoText": "The task's owner, or an administrator, from the task on the board. Never an agent: a step cannot approve its own work.",
-      "approvalOtherwise": "If changes are requested"
+      "approvalOtherwise": "If changes are requested",
+      "addJobStep": "Add a step run once per job",
+      "addJobStepHint": "Run once per job, after every part"
+    },
+    "runnerDaemon": "run by the daemon",
+    "kindHelp": {
+      "open_pr": "The job’s last task: the daemon pushes the job’s branch and opens its pull request, after its own checks.",
+      "wait_checks": "Watches the checks of the pull request on GitHub.",
+      "wait_remote_review": "Waits for a reviewer to approve the pull request on GitHub.",
+      "wait_remote_merge": "Waits until the pull request is merged on GitHub. Without it, the job ends once the steps before are met."
+    },
+    "remoteWrites": {
+      "title": "Writes on GitHub",
+      "by": "Allowed by {name} on {date}",
+      "byOperator": "Allowed by the operator on {date}",
+      "pending": "Not allowed yet: saving asks you to confirm.",
+      "banner": "Pushes branches and opens pull requests on GitHub. {who}.",
+      "confirmTitle": "This pipeline pushes and opens pull requests on GitHub",
+      "confirmDescription": "Every job that follows it pushes its branch and opens a pull request on GitHub, with the account of its project. You are recorded as the person who allowed it.",
+      "confirm": "Allow"
+    },
+    "githubOtherwise": {
+      "open_pr": "Otherwise: the pull request task is blocked with the check that failed, and nothing is pushed",
+      "ask": "Otherwise: a person asks for a repair from the board",
+      "repair": "Otherwise: the daemon asks for a repair on its own, at most {max} per job; past that, the job is yours to take over",
+      "wait_remote_merge": "Closed without a merge: nothing lands, and the pilot decides what comes next"
+    },
+    "onFail": {
+      "label": "On failure",
+      "ask": "Ask a person",
+      "repair": "Repair automatically"
     }
   }
 }

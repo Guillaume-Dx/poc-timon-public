@@ -153,9 +153,12 @@ export function planRoleBindings(option: PlanPipelineOption): PlanRoleBinding[] 
   if (option.steps.length === 0) {
     // A built-in the daemon's list did not give: its chain, each on its kind.
     const chain = planChain(option);
-    for (const { kind } of [...chain.part, ...chain.job]) add(kind, { kind, step: null });
+    for (const { kind } of [...chain.part, ...chain.job]) if (isTaskRole(kind)) add(kind, { kind, step: null });
   }
   for (const step of option.steps) {
+    // A GitHub step has no task of a role: the pull request task runs on the
+    // merge role as any last task, the wait steps on none.
+    if (!isTaskRole(step.kind)) continue;
     const chained = option.steps.find((s) => s.kind === step.kind && s.scope === 'part' && s.createdBy === 'daemon') === step;
     add(chained && isTaskRole(step.role) ? step.role : step.kind, { kind: step.kind, step: chained ? step : null });
   }

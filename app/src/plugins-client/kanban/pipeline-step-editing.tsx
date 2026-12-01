@@ -20,13 +20,15 @@ import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { PipelineEditorValue } from './pipeline-editor-context';
 import {
-  APPROVAL_PROOF, canAddApproval, ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableKinds, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS,
+  APPROVAL_PROOF, canAddApproval, ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableGithubKinds, insertableKinds, insertGithubStep, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS,
   MAX_OUTPUT_FIELDS, MAX_PROOFS, newProof, parseEnumValues, PROOF_FIELD_TYPE, proofFields, removeOutputField, removeProof,
-  rolesFor, setOutputField, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
+  rolesFor, setOnFail, setOutputField, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
   type PipelineIssue, type ProofId,
 } from './pipeline-edit-model';
 import { hasApproval } from './pipeline-editor-model';
-import type { KanbanPipelineView, PipelineFieldType, PipelineOutputField, PipelineStepKind, PipelineStepProof, PipelineStepView } from './pipeline-types';
+import type {
+  GithubStepKind, KanbanPipelineView, PipelineFieldType, PipelineOutputField, PipelineStepKind, PipelineStepProof, PipelineStepView,
+} from './pipeline-types';
 
 const SELECT = 'h-8 min-w-0 rounded-md border border-input bg-muted/40 px-2 text-[12.5px]';
 
@@ -142,17 +144,19 @@ export function AgentFields({
     ? { backend: step.fallbackBackend as ModelPick['backend'], model: step.fallbackModel ?? '' }
     : null;
   const never = step.fallbackBackend === 'none';
-  const agent = editor.agents[step.role];
+  // Every step this edits names its role (the daemon runs the others).
+  const role = step.role ?? '';
+  const agent = editor.agents[role];
   const inherit = t('kanbanPipelines.inspector.modelFromAgent');
   return (
     <div data-edit-agent className="flex flex-col gap-2">
       <Labelled label={t('kanbanPipelines.edit.role')}>
         <span className="flex min-w-0 items-center gap-2">
           {agent && <span className="truncate text-[11.5px] text-muted-foreground">{agent}</span>}
-          <select data-edit-role value={step.role} disabled={step.kind === 'doc'}
+          <select data-edit-role value={role} disabled={step.kind === 'doc'}
             onChange={(e) => patch(step.id, (s) => ({ ...s, role: e.target.value }))}
             className={cn(SELECT, roleIssues.length && 'ring-1 ring-destructive')}>
-            {!rolesFor(step.kind).includes(step.role) && <option value={step.role}>{step.role}</option>}
+            {!rolesFor(step.kind).includes(role) && <option value={role}>{role}</option>}
             {rolesFor(step.kind).map((role) => <option key={role} value={role}>{role}</option>)}
           </select>
         </span>
@@ -364,7 +368,7 @@ function ProofPopover({
           <span className="font-medium">{t(`kanbanPipelines.proofKind.${draft.id}`)}</span>
           <span className="text-[11.5px] text-muted-foreground">{t(`kanbanPipelines.proofHelp.${draft.id}`)}</span>
         </div>
-        {draft.id === 'approved_by_human' ? (
+        {!('field' in draft) ? (
           <div data-proof-approvers className="flex flex-col gap-0.5">
             <span className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('kanbanPipelines.edit.approvalWho')}</span>
             <span className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.edit.approvalWhoText')}</span>
@@ -404,7 +408,7 @@ function ProofFieldSelect({
   step, draft, enumValues, onChange,
 }: {
   step: PipelineStepView;
-  draft: Exclude<PipelineStepProof, { id: 'approved_by_human' }>;
+  draft: Extract<PipelineStepProof, { field: string }>;
   enumValues: (field: string) => string[];
   onChange: (proof: PipelineStepProof) => void;
 }): ReactElement {
@@ -543,6 +547,81 @@ export function TransitionFields({
       )}
       <IssueLines issues={timeoutIssues} />
       <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.edit.lineNote')}</p>
+    </div>
+  );
+}
+
+// ─── GitHub steps ────────────────────────────────────────────────────────
+
+/** The "+" after the part stack: the GitHub steps the job still lacks, in
+ *  their order (`open_pr` first). Absent when none is missing. */
+export function AddGithubStepButton({
+  editor, pipeline, kindLabel,
+}: {
+  editor: PipelineEditorValue;
+  pipeline: KanbanPipelineView;
+  kindLabel: (kind: PipelineStepKind) => string;
+}): ReactElement | null {
+  const [open, setOpen] = useState(false);
+  const anchor = useRef<HTMLButtonElement>(null);
+  const kinds = insertableGithubKinds(pipeline.steps);
+  if (editor.readOnly || !kinds.length) return null;
+  const insert = (kind: GithubStepKind) => {
+    const next = insertGithubStep(pipeline.steps, kind);
+    editor.edit({ name: pipeline.name, steps: next.steps });
+    editor.selectStep(next.id);
+    setOpen(false);
+  };
+  return (
+    <>
+      <button
+        ref={anchor}
+        type="button"
+        data-insert-github
+        aria-label={t('kanbanPipelines.edit.addJobStep')}
+        title={t('kanbanPipelines.edit.addJobStep')}
+        aria-expanded={open}
+        disabled={editor.saving}
+        onClick={() => setOpen((o) => !o)}
+        className="grid size-6 place-items-center rounded-full bg-card text-muted-foreground shadow-sm ring-1 ring-muted-foreground/40 transition-colors hover:bg-primary hover:text-primary-foreground"
+      >
+        <Plus className="size-3.5" aria-hidden />
+      </button>
+      <AnchoredPopover open={open} onClose={() => setOpen(false)} anchorRef={anchor} align="start" width={260}
+        label={t('kanbanPipelines.edit.addJobStep')}>
+        <div className="flex flex-col gap-1 p-2">
+          <p className="m-0 px-2 pb-1 text-[11.5px] text-muted-foreground">{t('kanbanPipelines.edit.addJobStepHint')}</p>
+          {kinds.map((kind) => (
+            <button key={kind} type="button" data-insert-kind={kind} onClick={() => insert(kind)}
+              className="flex flex-col rounded-md px-2 py-1.5 text-left hover:bg-muted">
+              <span className="text-[13px]">{kindLabel(kind)}</span>
+              <span className="text-[11.5px] text-muted-foreground">{t(`kanbanPipelines.kindHelp.${kind}`)}</span>
+            </button>
+          ))}
+        </div>
+      </AnchoredPopover>
+    </>
+  );
+}
+
+/** What a wait step does when the forge reports a failure: ask a person
+ *  (the default) or repair automatically, within the landing's cap. */
+export function OnFailField({
+  editor, pipeline, step,
+}: { editor: PipelineEditorValue; pipeline: KanbanPipelineView; step: PipelineStepView }): ReactElement {
+  const patch = useStepPatch(editor, pipeline);
+  const mode = step.onFail ?? 'ask';
+  const issues = stepIssues(editor.issues, pipeline.steps, step.id, ['onFail']);
+  return (
+    <div data-edit-onfail className="flex flex-col gap-1">
+      <Labelled label={t('kanbanPipelines.onFail.label')}>
+        <select data-onfail value={mode} className={cn(SELECT, issues.length && 'ring-1 ring-destructive')}
+          onChange={(e) => patch(step.id, (s) => setOnFail(s, e.target.value === 'repair' ? 'repair' : 'ask'))}>
+          <option value="ask">{t('kanbanPipelines.onFail.ask')}</option>
+          <option value="repair">{t('kanbanPipelines.onFail.repair')}</option>
+        </select>
+      </Labelled>
+      <IssueLines issues={issues} />
     </div>
   );
 }

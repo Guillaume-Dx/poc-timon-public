@@ -1551,3 +1551,115 @@ test('the template shows a refused copy (POST 409) as an error, with no Reload',
     await m.unmount();
   }
 });
+
+// ── GitHub steps ───────────────────────────────────────────────────────────
+
+/** The user pipeline, then a job that opens its pull request, waits for its
+ *  checks (repaired automatically) and for its merge, as the daemon stores it. */
+function forgePipeline(): KanbanPipelineView {
+  const base = userPipeline();
+  const job = (id: string, kind: PipelineStepKind, extra: Partial<KanbanPipelineView['steps'][number]> = {}) => {
+    const { role: _role, ...rest } = step(id, kind, { scope: 'job', ...extra });
+    return rest;
+  };
+  return {
+    ...base, id: 'to-forge', name: 'To the forge',
+    remoteWrites: { userId: 'u1', name: 'Ada Lovelace', at: Date.UTC(2026, 11, 1) },
+    steps: [
+      ...base.steps,
+      { ...job('pr', 'open_pr'), role: 'merge', createdBy: 'pilot' },
+      job('checks', 'wait_checks', { proof: [{ id: 'checks_green' }], onFail: 'repair' }),
+      job('merged', 'wait_remote_merge', { proof: [{ id: 'pr_merged' }] }),
+    ],
+  };
+}
+
+test('the GitHub steps are drawn after the stack, in order, with what they leave on and who allowed them', async () => {
+  const m = await mount([], { can: false, respond: ({ url }) => (url === '/api/ui/kanban/pipelines' ? Response.json({ pipelines: [...m.builtins, forgePipeline()] }) : undefined) });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-item="to-forge"]'), 'the list');
+    await m.click(document.querySelector('[data-pipeline-item="to-forge"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="to-forge"]'), 'the pipeline');
+    assert.deepEqual(stackCards(), ['code', 'review', 'merge']);
+    assert.deepEqual(allCards(), ['code', 'review', 'merge', 'pr', 'checks', 'merged'], 'after the stack, in order');
+    assert.match(card('pr')?.textContent ?? '', /Pull request.*role merge.*once per job.*the pull request is open/);
+    assert.match(card('checks')?.textContent ?? '', /Wait for checks.*run by the daemon.*every check of the pull request passed/);
+    assert.match(card('merged')?.querySelector('[data-leaves-when]')?.textContent ?? '', /the pull request is merged/);
+    assert.match(document.querySelector('[data-pipeline-remote-writes]')?.textContent ?? '', /Pushes branches and opens pull requests on GitHub\. Allowed by Ada Lovelace on/);
+
+    await m.click(card('checks'));
+    const inspector = document.querySelector('[data-pipeline-inspector="checks"]')!;
+    assert.match(inspector.textContent ?? '', /The daemon, with no agent/);
+    assert.ok(!inspector.querySelector('[data-edit-agent]'), 'no agent, model or instructions');
+    assert.equal(inspector.querySelector('[data-proof="checks_green"]')?.getAttribute('data-otherwise'), 'repair');
+    assert.match(inspector.textContent ?? '', /the daemon asks for a repair on its own, at most 3 per job/);
+    assert.match(inspector.textContent ?? '', /On failure.*Repair automatically/);
+
+    await m.click(card('pr'));
+    const pr = document.querySelector('[data-pipeline-inspector="pr"]')!;
+    assert.equal(pr.querySelector('[data-remote-writes]')?.getAttribute('data-remote-writes'), 'allowed');
+    assert.match(pr.textContent ?? '', /role merge/);
+    assert.match(pr.textContent ?? '', /The job lands through this pull request, even in a project that merges locally/);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('the "+" after the stack adds the GitHub steps still missing; saving one asks to allow the remote writes', async () => {
+  const { answerConfirmsForTests } = await import('@/components/confirm-dialog/confirm-dialog-context');
+  let answer = false;
+  const asked: string[] = [];
+  answerConfirmsForTests((request) => { asked.push(request.title); return answer; });
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        const sent = body as { name: string; steps: KanbanPipelineView['steps'] };
+        return Response.json({ pipeline: { ...userPipeline(), ...sent, version: 3, remoteWrites: { userId: 'u1', name: 'Ada', at: 1 } } });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    const offered = async () => {
+      await m.click(document.querySelector('[data-insert-github]'));
+      await m.until(() => !!document.querySelector('[data-insert-kind]'), 'the GitHub kinds');
+      return Array.from(document.querySelectorAll('[data-insert-kind]')).map((b) => b.getAttribute('data-insert-kind'));
+    };
+    assert.deepEqual(await offered(), ['open_pr'], 'the pull request first');
+    await m.click(document.querySelector('[data-insert-kind="open_pr"]'));
+    await m.until(() => !!card('open-pr'), 'the pull request step');
+    assert.deepEqual(await offered(), ['wait_checks', 'wait_remote_review', 'wait_remote_merge']);
+    await m.click(document.querySelector('[data-insert-kind="wait_remote_merge"]'));
+    await m.until(() => !!card('wait-remote-merge'), 'the merge wait');
+    assert.deepEqual(await offered(), ['wait_checks', 'wait_remote_review']);
+    await m.click(document.querySelector('[data-insert-kind="wait_checks"]'));
+    await m.until(() => !!card('wait-checks'), 'the checks wait');
+    assert.deepEqual(allCards().slice(3), ['open-pr', 'wait-checks', 'wait-remote-merge'], 'each at its place');
+
+    const inspector = () => document.querySelector('[data-pipeline-inspector="wait-checks"]')!;
+    assert.equal((inspector().querySelector('[data-onfail]') as HTMLSelectElement).value, 'ask', 'a person by default');
+    await type(m, inspector().querySelector('[data-onfail]'), 'repair');
+    await m.until(() => inspector().querySelector('[data-proof="checks_green"]')?.getAttribute('data-otherwise') === 'repair', 'repair');
+    assert.ok(!document.querySelector('[data-remote-writes]'), 'shown on the pull request step only');
+
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => asked.length === 1, 'the question');
+    assert.equal(asked[0], 'This pipeline pushes and opens pull requests on GitHub');
+    assert.equal(patches(m).length, 0, 'not allowed, not saved');
+    answer = true;
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    const body = patches(m)[0]!.body as { steps: KanbanPipelineView['steps'] } & Record<string, unknown>;
+    assert.equal('remoteWrites' in body, false, 'who allowed it is the daemon\'s to record');
+    assert.deepEqual(body.steps.slice(3).map((s) => [s.kind, s.scope, s.createdBy, s.role ?? null, s.onFail ?? null]), [
+      ['open_pr', 'job', 'pilot', 'merge', null], ['wait_checks', 'job', 'daemon', null, 'repair'], ['wait_remote_merge', 'job', 'daemon', null, null],
+    ]);
+    await m.until(() => !document.querySelector('[data-unsaved-dot]'), 'saved');
+  } finally {
+    answerConfirmsForTests(null);
+    await m.unmount();
+  }
+});

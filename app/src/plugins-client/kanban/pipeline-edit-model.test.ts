@@ -246,3 +246,27 @@ test('a step a person approves offers only code and review steps to send changes
   assert.equal(approvalOtherwise(pipeline, approvedMerge), 'loop');
   accepted(schema, pipeline.steps);
 });
+
+test('the GitHub steps: offered in order, placed at their rank, removed with open_pr, and the remote-write question', async () => {
+  const model = await import('./pipeline-edit-model');
+  const line = model.newPipelineDraft('Mine').steps;
+  assert.deepEqual(model.insertableGithubKinds(line), ['open_pr']);
+  const withPr = model.insertGithubStep(line, 'open_pr').steps;
+  assert.deepEqual(model.insertableGithubKinds(withPr), ['wait_checks', 'wait_remote_review', 'wait_remote_merge']);
+  const merged = model.insertGithubStep(withPr, 'wait_remote_merge').steps;
+  const both = model.insertGithubStep(merged, 'wait_checks').steps;
+  assert.deepEqual(both.map((s) => s.kind), ['code', 'open_pr', 'wait_checks', 'wait_remote_merge']);
+  const pr = both[1]!;
+  assert.deepEqual([pr.role, pr.scope, pr.createdBy], ['merge', 'job', 'pilot']);
+  assert.equal('role' in both[2]!, false, 'the daemon runs a wait step: no role');
+  assert.deepEqual(both[2]!.proof, [{ id: 'checks_green' }]);
+  assert.deepEqual(model.removeStep(both, pr.id).map((s) => s.kind), ['code'], 'the waits go with the pull request');
+  assert.deepEqual(model.removeStep(both, both[2]!.id).map((s) => s.kind), ['code', 'open_pr', 'wait_remote_merge']);
+
+  assert.equal(model.setOnFail(both[2]!, 'repair').onFail, 'repair');
+  assert.equal('onFail' in model.setOnFail({ ...both[2]!, onFail: 'repair' }, 'ask'), false, 'ask is the default: stored as absent');
+
+  assert.equal(model.needsRemoteWriteConfirmation(null, { steps: line }), false, 'nothing written on the forge');
+  assert.equal(model.needsRemoteWriteConfirmation(null, { steps: both }), true, 'a new pipeline that opens pull requests');
+  assert.equal(model.needsRemoteWriteConfirmation({ steps: both, remoteWrites: { userId: 'u', name: 'U', at: 1 } }, { steps: both }), false, 'already allowed');
+});
