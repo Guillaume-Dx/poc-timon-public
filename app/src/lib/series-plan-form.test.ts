@@ -33,6 +33,9 @@ const CATALOG = {
 /** What the daemon's branch check answers, and what it was asked. */
 let branchRoute: (branch: string, kind?: string) => Response = () => new Response(null, { status: 404 });
 const branchChecks: Array<{ url: string; branch: string; kind?: string }> = [];
+/** What the daemon's list of Kanban pipelines answers; none by default, so
+ *  the card lists the built-ins it always knows. */
+let pipelinesRoute: () => Response = () => new Response(null, { status: 404 });
 
 // Catalog bodies read so far. The store caches the catalog for the whole
 // process: only the first mount fetches it, later ones paint it at once.
@@ -71,6 +74,7 @@ async function mount(form: SeriesPlanFormPayload, opts: MountOptions = {}) {
   install('IS_REACT_ACT_ENVIRONMENT', true);
   install('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/ui/prefs/model-favorites') return Response.json({ favorites: [] });
+    if (url === '/api/ui/kanban/pipelines') return pipelinesRoute();
     if (url.endsWith('/integration/branch')) {
       const { branch, kind } = JSON.parse(String(init?.body ?? '{}')) as { branch: string; kind?: string };
       branchChecks.push({ url, branch, kind });
@@ -153,7 +157,7 @@ async function mount(form: SeriesPlanFormPayload, opts: MountOptions = {}) {
     });
   };
   const unmount = async () => { await React.act(async () => { root.unmount(); }); dom.window.close(); };
-  return { answers, click, key, type, options, optionLabel, rail, openMenu, closeMenu, choose, headers, panel, pickersIn, modeButton, launch, unmount, window: dom.window };
+  return { answers, until, click, key, type, options, optionLabel, rail, openMenu, closeMenu, choose, headers, panel, pickersIn, modeButton, launch, unmount, window: dom.window };
 }
 
 const grouped: SeriesPlanFormPayload = {
@@ -316,15 +320,19 @@ test('opening a group closes the other one; the open group drops its fill for a 
   } finally { await r.unmount(); }
 });
 
-test('the pipeline choice comes first, above the groups and the general settings', async () => {
+test('the card follows the mockup: where it runs, the pipeline, the parts, then the general models and the groups', async () => {
   const r = await mount(grouped);
   try {
     const tile = document.querySelector('button[aria-pressed][title]')!;
+    const pipelines = document.querySelector('[data-testid="plan-pipelines"]')!;
+    const parts = document.querySelector('[data-testid="plan-parts"]')!;
     const groups = document.querySelector('[data-testid="plan-groups"]')!;
     const general = Array.from(document.querySelectorAll('div')).find((d) => d.textContent?.startsWith('General settings'))!;
     const before = (a: Element, b: Element) => Boolean(a.compareDocumentPosition(b) & 4); // b follows a
-    assert.ok(before(tile, groups));
-    assert.ok(before(groups, general));
+    assert.ok(before(tile, pipelines));
+    assert.ok(before(pipelines, parts));
+    assert.ok(before(parts, general));
+    assert.ok(before(general, groups));
   } finally { await r.unmount(); }
 });
 
@@ -812,5 +820,166 @@ test('the session draft keeps the kind of branch, the pick and the destination',
     await r.launch();
     assert.deepEqual(r.answers[0]!.branch, { kind: 'existing', name: 'feat/kanban-pr-landing' });
     assert.equal(r.answers[0]!.finish, 'keep');
+  } finally { await r.unmount(); }
+});
+
+/* ── Pipelines: the series pipeline, a group's own, and what the card says ── */
+
+const step = (s: Record<string, unknown>) => ({
+  instructions: '', output: {}, proof: [], on: {}, maxIterations: 3, terminal: false, scope: 'part', createdBy: 'daemon', ...s,
+});
+/** Built-ins as the daemon lists them, then a pipeline of the person's own:
+ *  code then review, the review on its own model. */
+const LISTED = [
+  { id: 'full', name: 'Code, review, merge, doc', version: 1, builtin: true, owner_user_id: null, created_at: null, updated_at: null, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } }),
+    step({ id: 'review', kind: 'review', role: 'review', on: { pass: 'merge', fail: 'code' } }),
+    step({ id: 'merge', kind: 'merge', role: 'merge', on: { pass: 'doc' }, terminal: true }),
+    step({ id: 'doc', kind: 'doc', role: 'doc' }),
+  ] },
+  { id: 'ui-flow', name: 'UI change', version: 2, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } }),
+    step({ id: 'review', kind: 'review', role: 'review', on: { fail: 'code' }, maxIterations: 2, terminal: true, backend: 'claude', model: 'opus' }),
+  ] },
+];
+
+async function withPipelines<T>(run: () => Promise<T>): Promise<T> {
+  pipelinesRoute = () => Response.json({ pipelines: LISTED });
+  try { return await run(); } finally { pipelinesRoute = () => new Response(null, { status: 404 }); }
+}
+
+const pipelineRow = (id: string) => document.querySelector<HTMLElement>(`[data-pipeline="${id}"]`);
+const pipelineButton = (id: string) => pipelineRow(id)!.querySelector<HTMLButtonElement>('button')!;
+const whatHappens = () => Array.from(document.querySelectorAll('[data-testid="plan-summary"] li')).map((li) => li.textContent);
+
+async function selectValue(r: Awaited<ReturnType<typeof mount>>, select: HTMLSelectElement, value: string) {
+  const React = await import('react');
+  await React.act(async () => {
+    const setter = Object.getOwnPropertyDescriptor(r.window.HTMLSelectElement.prototype, 'value')!.set!;
+    setter.call(select, value);
+    select.dispatchEvent(new r.window.Event('change', { bubbles: true }));
+  });
+}
+
+test('the pipeline list shows the built-ins then the person\'s own; picking one sends it, and its roles replace the mode\'s', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }, { title: 'B' }] });
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      const ids = Array.from(document.querySelectorAll('[data-pipeline]')).map((el) => el.getAttribute('data-pipeline'));
+      assert.deepEqual(ids, ['full', 'code-self', 'code-group', 'ui-flow']);
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
+      assert.equal(pipelineRow('full')!.querySelector('[data-testid="pipeline-chain"]')!.textContent, 'Code → Review ≤3 → Merge → Doc');
+      assert.equal(pipelineRow('ui-flow')!.querySelector('[data-testid="pipeline-chain"]')!.textContent, 'Code → Review ≤2');
+      // Rows: Orchestrator, Coder, Reviewer, Merger, Docs for `full`.
+      assert.equal(r.pickersIn(document.querySelector('[data-testid="plan-models"]')!).length, 9);
+
+      await r.click(pipelineButton('ui-flow'));
+      assert.match(document.querySelector('[data-testid="plan-models"]')!.textContent!, /roles come from the steps of “UI change”/);
+      // Orchestrator (fallback only), Coder, Reviewer: no Merger, no Docs.
+      assert.equal(r.pickersIn(document.querySelector('[data-testid="plan-models"]')!).length, 5);
+      assert.ok(whatHappens().includes('Each part follows UI change: Code → Review ≤2.'));
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, pipeline: 'ui-flow', note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+test('a step that sets its model pre-fills its row, and the answer stays untouched until the person picks', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }], defaults: { review: { model: 'codex / gpt-5.5' } } });
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      const reviewMain = () => r.pickersIn(document.querySelector('[data-testid="plan-models"]')!).filter((p) => p.title === 'Primary model')[1]!;
+      assert.equal(reviewMain().textContent, 'GPT-5.5');
+      await r.click(pipelineButton('ui-flow'));
+      assert.equal(reviewMain().textContent, 'Opus');
+      await r.openMenu(reviewMain());
+      assert.equal(r.options()[0]!.textContent, 'claude / opus (from the pipeline)');
+      await r.closeMenu();
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.roles, {});
+    } finally { await r.unmount(); }
+  });
+});
+
+test('built-ins send the answer they always sent: a mode, no pipeline field', async () => {
+  const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }] });
+  try {
+    for (const [id, mode] of [['code-self', 'kanban-code-self'], ['code-group', 'kanban-code-group'], ['full', 'kanban-full']] as const) {
+      await r.click(pipelineButton(id));
+      await r.launch();
+      assert.deepEqual(r.answers.at(-1), { mode, roles: {}, note: undefined });
+    }
+    // Outside the Kanban, no pipeline list at all.
+    await r.click(Array.from(document.querySelectorAll<HTMLButtonElement>('button[data-where]')).find((b) => b.dataset.where === 'new')!);
+    assert.equal(document.querySelector('[data-testid="plan-pipelines"]'), null);
+    assert.ok(whatHappens().some((line) => line?.startsWith('A new mission does the part')));
+  } finally { await r.unmount(); }
+});
+
+test('a group may follow another pipeline: its rows follow it, it reads as its own settings, and only that group carries it', async () => {
+  await withPipelines(async () => {
+    const r = await mount(grouped);
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      const header = r.headers()[1]!; // complex
+      await r.click(header);
+      const select = r.panel(header)!.querySelector<HTMLSelectElement>('select')!;
+      assert.deepEqual(Array.from(select.options).map((o) => o.value), ['', 'code-self', 'ui-flow']);
+      await selectValue(r, select, 'ui-flow');
+      assert.equal(header.closest('section')!.getAttribute('data-group-state'), 'custom');
+      assert.match(header.textContent!, /follows UI change/);
+      await r.click(r.modeButton(header, 'override'));
+      assert.equal(r.pickersIn(r.panel(header)!).length, 4); // code, review
+      assert.deepEqual(whatHappens().slice(1, 3), [
+        'complex (1 part) follows UI change: Code → Review ≤2.',
+        'The other 3 parts follow Code, review, merge, doc: Code → Review ≤3 → Merge → Doc.',
+      ]);
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.groups, { complex: { pipeline: 'ui-flow' } });
+      assert.equal('pipeline' in r.answers[0]!, false);
+
+      // Back to the general settings: the group drops its pipeline.
+      await r.click(r.modeButton(header, 'sync'));
+      await r.launch();
+      assert.equal('groups' in r.answers[1]!, false);
+
+      // Under code-group, a group cannot follow another pipeline.
+      await r.click(pipelineButton('code-group'));
+      assert.equal(r.panel(r.headers()[1]!)!.querySelector('select'), null);
+    } finally { await r.unmount(); }
+  });
+});
+
+test('a draft naming a pipeline deleted since falls back to full, and says so', async () => {
+  await withPipelines(async () => {
+    const storage = tabStorage();
+    const form = { kind: 'series_plan' as const, chantier: 'Job', volets: [{ title: 'A' }] };
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m9', form), JSON.stringify({
+      mode: 'kanban-full', picks: {}, groupPicks: {}, groupCustom: {}, note: '', pipeline: 'gone-flow',
+    }));
+    const r = await mount(form, { missionId: 'm9', storage });
+    try {
+      await r.until(() => document.querySelector('[data-testid="plan-pipeline-missing"]') !== null, 'the missing pipeline to be said');
+      assert.match(document.querySelector('[data-testid="plan-pipeline-missing"]')!.textContent!, /“gone-flow” is no longer available: the parts follow “full” instead/);
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+test('"View cycle" opens the editor on the pipeline, in the project of the job', async () => {
+  const r = await mount({
+    kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }],
+    landing: { project: 'acme', mode: 'local', prefix: 'feat/', branch: 'feat/job', base_ref: 'main' },
+  });
+  try {
+    const link = pipelineRow('code-group')!.querySelector<HTMLAnchorElement>('[data-testid="pipeline-view"]')!;
+    assert.equal(link.getAttribute('href'), '/kanban/pipelines?pipeline=code-group&project=acme');
+    assert.equal(link.getAttribute('target'), '_blank');
+    assert.ok(whatHappens().includes('The pilot wraps up when every part has ended, and merges the job into main.'));
   } finally { await r.unmount(); }
 });

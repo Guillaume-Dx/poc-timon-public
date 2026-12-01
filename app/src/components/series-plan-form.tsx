@@ -25,7 +25,7 @@
  */
 
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react';
-import { ChevronDown, ChevronRight, CircleCheck, GitBranch, GitMerge, ShieldCheck, Sparkles, Zap } from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, CircleCheck, GitBranch, KanbanSquare, Sparkles, Zap } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ModelPickerPopover, type ModelPick } from '@/components/model-picker';
@@ -36,12 +36,19 @@ import {
   backendLabel, backendLimits, modelLabel, useBackendCatalog, vendorLabel,
   type BackendCatalog,
 } from '@/lib/backends';
-import { t } from '@/lib/i18n';
+import { hasKey, t } from '@/lib/i18n';
 import { apiErrorMessage } from '@/lib/api-error';
 import { sessionDraftStorage } from '@/lib/ask-user-draft';
 import {
   clearSeriesPlanDraft, DEFAULT_SERIES_PLAN_MODE, loadSeriesPlanDraft, saveSeriesPlanDraft,
 } from '@/lib/series-plan-draft';
+import {
+  answerPipelines, DEFAULT_PLAN_PIPELINE, groupPipelineChoices, isBuiltinPlanPipeline, groupPipelinesAllowed, planChain, planGroupRoles,
+  planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepModels, whereOfMode,
+  type PlanPipelineOption, type PlanWhere,
+} from '@/lib/series-plan-pipelines';
+import { listKanbanPipelines } from '@/plugins-client/kanban/pipeline-api';
+import type { KanbanPipelineView } from '@/plugins-client/kanban/pipeline-types';
 
 /* ── Contract shared with the orchestrator ───────────────────────────────────
  * Mirror of `orchestrator/src/series-plan.ts`. The two packages are separate
@@ -123,7 +130,9 @@ export type SeriesPlanRoleConfig = {
   fallbackModel?: string;
 };
 
-export type SeriesPlanGroupConfig = Partial<Record<SeriesPlanGroupRole, SeriesPlanRoleConfig>>;
+/** `pipeline`: the Kanban pipeline the group's parts follow instead of the
+ *  series one; its roles are the ones the group sets. */
+export type SeriesPlanGroupConfig = Partial<Record<SeriesPlanGroupRole, SeriesPlanRoleConfig>> & { pipeline?: string };
 
 export type SeriesPlanAnswer = {
   mode: SeriesPlanMode;
@@ -140,6 +149,9 @@ export type SeriesPlanAnswer = {
   /** The job resolves its ideas' issues entirely: its pull request closes
    *  them (`Fixes`) even when other jobs carry the same idea. Sent when ticked. */
   resolves_issues?: boolean;
+  /** A Kanban pipeline of the person's own for the parts (with
+   *  `kanban-full`); absent for a built-in, which the mode says. */
+  pipeline?: string;
 };
 
 /** The branch a planned job works on (`SeriesPlanAnswer.branch`). */
@@ -157,16 +169,14 @@ export function planGroupNames(volets: ReadonlyArray<{ group?: string | null }>)
   return names;
 }
 
-/** A tile of the mode grid.
+/** A tile of "Where does it run?".
  *
- * TWO lines, not one. A single word ("In line", "Grouped") says nothing to
- * someone without the pipeline in mind: they have to click to understand what
- * they pick, so explore all five tiles before they can decide. `head` gives
- * the family, `sub` what sets it apart from its neighbour: the comparison
- * then happens by reading, without a click. `detail` stays for the
- * explanation line. */
-type ModeTile = {
-  mode: SeriesPlanMode;
+ * TWO lines, not one. A single word says nothing to someone without the
+ * pipeline in mind: `head` gives the place, `sub` what sets it apart from its
+ * neighbour, so the comparison happens by reading, without a click. `title`
+ * and `detail` say it in full. */
+type WhereTile = {
+  where: PlanWhere;
   Icon: LucideIcon;
   headKey: string;
   subKey: string;
@@ -174,56 +184,62 @@ type ModeTile = {
   detailKey: string;
 };
 
-const MODE_TILES: ModeTile[] = [
+const WHERE_TILES: WhereTile[] = [
   {
-    mode: 'sequential-here',
+    where: 'here',
     Icon: Zap,
-    headKey: 'taskForm.seriesPlan.modes.sequential.head',
-    subKey: 'taskForm.seriesPlan.modes.sequentialHere.sub',
+    headKey: 'taskForm.seriesPlan.where.here.head',
+    subKey: 'taskForm.seriesPlan.where.here.sub',
     titleKey: 'taskForm.seriesPlan.modes.sequentialHere.title',
     detailKey: 'taskForm.seriesPlan.modes.sequentialHere.detail',
   },
   {
-    mode: 'sequential-new-mission',
+    where: 'new',
     Icon: Sparkles,
-    headKey: 'taskForm.seriesPlan.modes.sequential.head',
-    subKey: 'taskForm.seriesPlan.modes.sequentialNewMission.sub',
+    headKey: 'taskForm.seriesPlan.where.new.head',
+    subKey: 'taskForm.seriesPlan.where.new.sub',
     titleKey: 'taskForm.seriesPlan.modes.sequentialNewMission.title',
     detailKey: 'taskForm.seriesPlan.modes.sequentialNewMission.detail',
   },
   {
-    mode: 'kanban-full',
-    Icon: ShieldCheck,
-    headKey: 'taskForm.seriesPlan.modes.full.head',
-    subKey: 'taskForm.seriesPlan.modes.full.sub',
-    titleKey: 'taskForm.seriesPlan.modes.full.title',
-    detailKey: 'taskForm.seriesPlan.modes.full.detail',
-  },
-  {
-    mode: 'kanban-code-self',
-    Icon: GitBranch,
-    headKey: 'taskForm.seriesPlan.modes.codeSelf.head',
-    subKey: 'taskForm.seriesPlan.modes.codeSelf.sub',
-    titleKey: 'taskForm.seriesPlan.modes.codeSelf.title',
-    detailKey: 'taskForm.seriesPlan.modes.codeSelf.detail',
-  },
-  {
-    mode: 'kanban-code-group',
-    Icon: GitMerge,
-    headKey: 'taskForm.seriesPlan.modes.codeGroup.head',
-    subKey: 'taskForm.seriesPlan.modes.codeGroup.sub',
-    titleKey: 'taskForm.seriesPlan.modes.codeGroup.title',
-    detailKey: 'taskForm.seriesPlan.modes.codeGroup.detail',
+    where: 'kanban',
+    Icon: KanbanSquare,
+    headKey: 'taskForm.seriesPlan.where.kanban.head',
+    subKey: 'taskForm.seriesPlan.where.kanban.sub',
+    titleKey: 'taskForm.seriesPlan.where.kanban.title',
+    detailKey: 'taskForm.seriesPlan.where.kanban.detail',
   },
 ];
 
-const ROLES_BY_MODE: Record<SeriesPlanMode, SeriesPlanRole[]> = {
-  'sequential-here': ['orchestrator'],
-  'sequential-new-mission': ['orchestrator', 'mission'],
-  'kanban-full': ['orchestrator', 'code', 'review', 'merge', 'doc'],
-  'kanban-code-self': ['orchestrator', 'code', 'doc'],
-  'kanban-code-group': ['orchestrator', 'code', 'merge', 'doc'],
-};
+/** The keys of a built-in's line in the list: the earlier mode tiles' words. */
+const BUILTIN_KEYS: Record<string, string> = { full: 'full', 'code-self': 'codeSelf', 'code-group': 'codeGroup' };
+
+/** A pipeline's name: a built-in's translated, a person's as they wrote it. */
+function pipelineName(option: Pick<PlanPipelineOption, 'id' | 'name' | 'builtin'>): string {
+  const key = `kanbanPipelines.builtinName.${option.id}`;
+  return option.builtin && hasKey(key) ? t(key) : option.name;
+}
+
+/** The chain of one part in words: `Code → Review ≤3 → Merge → Doc`, the
+ *  steps run once per job after it. */
+function chainText(option: PlanPipelineOption): string {
+  const { part, job } = planChain(option);
+  const word = (step: { kind: string; loopMax: number | null }) => {
+    const kind = t(`kanbanPipelines.kind.${step.kind}`);
+    return step.loopMax !== null ? t('taskForm.seriesPlan.pipeline.loop', { kind, max: step.loopMax }) : kind;
+  };
+  const parts = part.map(word).join(' → ');
+  return job.length > 0
+    ? t('taskForm.seriesPlan.pipeline.withJob', { part: parts, job: job.map(word).join(' → ') })
+    : parts;
+}
+
+/** The editor page on a pipeline, in the project of the job when there is one. */
+function editorHref(id: string, project: string | undefined): string {
+  const params = new URLSearchParams({ pipeline: id });
+  if (project) params.set('project', project);
+  return `/kanban/pipelines?${params.toString()}`;
+}
 
 const ROLE_LABEL: Record<SeriesPlanRole, string> = {
   orchestrator: 'taskForm.seriesPlan.roles.orchestrator',
@@ -508,7 +524,12 @@ function RowsHeader({ save }: { save?: (column: PresetColumn) => ReactNode }) {
   );
 }
 
-function VoletList({ volets, numbers }: { volets: ReadonlyArray<{ volet: SeriesPlanVolet; index: number }>; numbers?: boolean }) {
+function VoletList({ volets, numbers, tags }: {
+  volets: ReadonlyArray<{ volet: SeriesPlanVolet; index: number }>;
+  numbers?: boolean;
+  /** Shows each part's group beside it. */
+  tags?: boolean;
+}) {
   return (
     <ol className="flex flex-col gap-2">
       {volets.map(({ volet: v, index: i }) => (
@@ -520,6 +541,11 @@ function VoletList({ volets, numbers }: { volets: ReadonlyArray<{ volet: SeriesP
           )}
           <span className="font-medium">{v.title}</span>
           {v.description && <span className="text-muted-foreground"> — {v.description}</span>}
+          {tags && v.group && (
+            <span className="ml-1.5 rounded bg-foreground/[0.06] px-1.5 py-px text-[10px] text-muted-foreground dark:bg-foreground/10" data-testid="part-group">
+              {v.group}
+            </span>
+          )}
         </li>
       ))}
     </ol>
@@ -583,6 +609,9 @@ function GroupSection({
   onOverride,
   onSync,
   onApplyPreset,
+  pipelineControl,
+  pipelineName: followed,
+  stepPair,
   disabled,
 }: {
   name: string;
@@ -601,6 +630,12 @@ function GroupSection({
   onSync: () => void;
   /** A preset applied to one of the group's columns: the group switches to its own models. */
   onApplyPreset: (column: PresetColumn, pairs: Partial<Record<SeriesPlanRole, Pair>>) => void;
+  /** The group's own pipeline picker, when the series allows one. */
+  pipelineControl?: ReactNode;
+  /** The pipeline the group follows when it is not the series one. */
+  pipelineName?: string;
+  /** The model the step of the group's pipeline sets for a role, if any. */
+  stepPair: (role: SeriesPlanGroupRole, column: PresetColumn) => Pair | undefined;
   disabled: boolean;
 }) {
   const panelId = useId();
@@ -644,6 +679,11 @@ function GroupSection({
             <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
               {t('taskForm.seriesPlan.groups.count', { count: volets.length })}
             </span>
+            {followed && (
+              <span className="truncate text-[10.5px] text-primary" data-testid="group-pipeline">
+                {t('taskForm.seriesPlan.groups.follows', { name: followed })}
+              </span>
+            )}
           </span>
           <span
             data-testid="group-summary"
@@ -667,6 +707,7 @@ function GroupSection({
           <div className={cn('rounded-md px-3 py-2.5', VEIL)} data-testid="group-volets">
             <VoletList volets={volets} />
           </div>
+          {pipelineControl}
           {roles.length > 0 ? (
             <>
               <GroupModeToggle custom={custom} disabled={disabled} onOverride={onOverride} onSync={onSync} />
@@ -684,7 +725,9 @@ function GroupSection({
                       column={column}
                       roles={roles}
                       picks={shownPicks(roles, picks, (role, col) =>
-                        generalPicks[`${role}:${col}`] ?? parsePair(col === 'main' ? defaults?.[role]?.model : defaults?.[role]?.fallback))}
+                        generalPicks[`${role}:${col}`]
+                        ?? (isGroupRole(role) ? stepPair(role, col) : undefined)
+                        ?? parsePair(col === 'main' ? defaults?.[role]?.model : defaults?.[role]?.fallback))}
                       disabled={disabled}
                     />
                   )}
@@ -692,10 +735,14 @@ function GroupSection({
                 {roles.map((role) => {
                   // The inherit option says what will REALLY apply to this
                   // group: the general setting chosen below if there is one,
-                  // otherwise the default resolved by the orchestrator.
+                  // then the model the step of its pipeline sets, otherwise
+                  // the default resolved by the orchestrator (the dispatcher's
+                  // order: series setting, step, project role).
                   const def = defaults?.[role];
                   const generalMain = pairLabel(generalPicks[`${role}:main`]);
                   const generalFb = pairLabel(generalPicks[`${role}:fallback`]);
+                  const stepMain = stepPair(role, 'main');
+                  const stepFb = stepPair(role, 'fallback');
                   return (
                     <RoleRow
                       key={role}
@@ -708,19 +755,23 @@ function GroupSection({
                       inheritMain={
                         generalMain
                           ? t('taskForm.seriesPlan.groups.inheritGeneral', { value: generalMain })
-                          : def?.model
-                            ? t('taskForm.seriesPlan.current', { value: def.model })
-                            : t('taskForm.seriesPlan.inheritRole')
+                          : stepMain
+                            ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepMain)! })
+                            : def?.model
+                              ? t('taskForm.seriesPlan.current', { value: def.model })
+                              : t('taskForm.seriesPlan.inheritRole')
                       }
                       inheritFallback={
                         generalFb
                           ? t('taskForm.seriesPlan.groups.inheritGeneral', { value: generalFb })
-                          : def?.fallback
-                            ? t('taskForm.seriesPlan.current', { value: def.fallback })
-                            : t('taskForm.seriesPlan.noFallback')
+                          : stepFb
+                            ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepFb)! })
+                            : def?.fallback
+                              ? t('taskForm.seriesPlan.current', { value: def.fallback })
+                              : t('taskForm.seriesPlan.noFallback')
                       }
-                      inheritMainPair={generalPicks[`${role}:main`] ?? parsePair(def?.model)}
-                      inheritFallbackPair={generalPicks[`${role}:fallback`] ?? parsePair(def?.fallback)}
+                      inheritMainPair={generalPicks[`${role}:main`] ?? stepMain ?? parsePair(def?.model)}
+                      inheritFallbackPair={generalPicks[`${role}:fallback`] ?? stepFb ?? parsePair(def?.fallback)}
                       readOnly={!custom}
                       disabled={disabled}
                     />
@@ -1159,6 +1210,184 @@ function BranchField({
   );
 }
 
+/** A numbered section title of the card, with a muted hint after it. */
+function SectionTitle({ n, title, hint }: { n: number; title: string; hint?: string }) {
+  return (
+    <div className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+      <span className="grid size-4 shrink-0 place-items-center self-center rounded-full bg-primary/15 text-[10px] font-semibold tabular-nums text-primary">
+        {n}
+      </span>
+      <span className="text-[12.5px] font-semibold">{title}</span>
+      {hint && <span className="text-[11px] text-muted-foreground">{hint}</span>}
+    </div>
+  );
+}
+
+/** One pipeline of the list: a radio-like row with its name, whether it is a
+ *  built-in or the person's own, what it does, its chain, and a link to the
+ *  editor beside it (never inside the button). */
+function PipelineRow({
+  option, active, disabled, onPick, href,
+}: {
+  option: PlanPipelineOption;
+  active: boolean;
+  disabled: boolean;
+  onPick: () => void;
+  href: string;
+}) {
+  const key = BUILTIN_KEYS[option.id];
+  const builtin = option.builtin && key !== undefined;
+  return (
+    <div className={cn('flex items-stretch gap-1 rounded-md', active ? 'ring-1 ring-inset ring-primary' : VEIL)} data-pipeline={option.id}>
+      <button
+        type="button"
+        role="radio"
+        aria-checked={active}
+        aria-pressed={active}
+        title={builtin ? t(`taskForm.seriesPlan.modes.${key}.title`) : pipelineName(option)}
+        disabled={disabled}
+        onClick={onPick}
+        className={cn(
+          'flex min-w-0 flex-1 items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors',
+          FOCUS_RING,
+          !active && VEIL_HOVER,
+          disabled && 'cursor-default opacity-70',
+        )}
+      >
+        <span
+          aria-hidden
+          className={cn(
+            'mt-0.5 grid size-3.5 shrink-0 place-items-center rounded-full',
+            active ? 'bg-primary' : 'bg-foreground/[0.12]',
+          )}
+        >
+          {active && <span className="size-1.5 rounded-full bg-primary-foreground" />}
+        </span>
+        <span className="min-w-0 flex-1 leading-tight">
+          <span className="flex flex-wrap items-baseline gap-1.5">
+            <span className="text-[12px] font-medium">{pipelineName(option)}</span>
+            <span
+              className={cn(
+                'rounded px-1.5 py-px text-[9.5px] font-medium',
+                option.builtin ? 'bg-foreground/[0.06] text-muted-foreground dark:bg-foreground/10' : 'bg-primary/15 text-primary dark:bg-primary/25',
+              )}
+            >
+              {t(option.builtin ? 'kanbanPipelines.badge.builtin' : 'kanbanPipelines.badge.mine')}
+            </span>
+          </span>
+          {builtin && (
+            <span className="mt-0.5 block text-[10.5px] text-muted-foreground">{t(`taskForm.seriesPlan.modes.${key}.detail`)}</span>
+          )}
+          <span className="mt-0.5 block text-[10.5px] text-foreground/70" data-testid="pipeline-chain">{chainText(option)}</span>
+        </span>
+      </button>
+      {/* A new tab: the card stays where the person left it. */}
+      <a
+        href={href}
+        target="_blank"
+        rel="noreferrer"
+        className={cn('flex shrink-0 items-center gap-0.5 self-center rounded px-2 py-1 text-[10.5px] text-muted-foreground transition-colors hover:text-primary', FOCUS_RING)}
+        data-testid="pipeline-view"
+      >
+        {t('taskForm.seriesPlan.pipeline.view')}
+        <ArrowUpRight aria-hidden className="size-3" />
+      </a>
+    </div>
+  );
+}
+
+/** The pipeline a group follows: the series one by default, any other but
+ *  `code-group`, whose grouped merge gathers the whole job. */
+function GroupPipelineSelect({
+  group, series, value, options, onChange, roles, disabled,
+}: {
+  group: string;
+  series: PlanPipelineOption;
+  value: string;
+  options: readonly PlanPipelineOption[];
+  onChange: (id: string) => void;
+  roles: readonly SeriesPlanGroupRole[];
+  disabled: boolean;
+}) {
+  const id = useId();
+  return (
+    <div className="flex flex-col gap-1" data-testid="group-pipeline-select">
+      <div className="flex items-center gap-2">
+        <label htmlFor={id} className="w-[76px] shrink-0 text-[12px] font-medium sm:w-[92px]">{t('taskForm.seriesPlan.pipeline.label')}</label>
+        <select
+          id={id}
+          value={value}
+          disabled={disabled}
+          onChange={(e) => onChange(e.target.value)}
+          aria-label={t('taskForm.seriesPlan.pipeline.groupLabel', { group })}
+          className={cn('h-8 min-w-0 flex-1 rounded px-2 text-[11.5px]', INSET, FOCUS_RING)}
+        >
+          <option value="">{t('taskForm.seriesPlan.pipeline.sameAsSeries', { name: pipelineName(series) })}</option>
+          {options.filter((o) => o.id !== series.id).map((o) => (
+            <option key={o.id} value={o.id}>{pipelineName(o)}</option>
+          ))}
+        </select>
+      </div>
+      {value !== '' && (
+        <div className="text-[10.5px] text-muted-foreground sm:pl-[100px]">
+          {t('taskForm.seriesPlan.pipeline.groupRoles', {
+            roles: roles.map((role) => t(ROLE_LABEL[role])).join(', '),
+          })}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** "What will happen", in plain words: where the parts run, the chain each
+ *  follows (per group when a group has its own pipeline), and how the job
+ *  lands. */
+function PlanSummary({
+  where, count, series, groups, landing, finish, branch,
+}: {
+  where: PlanWhere;
+  count: number;
+  series: PlanPipelineOption;
+  groups: ReadonlyArray<{ name: string; count: number; pipeline: PlanPipelineOption | null }>;
+  landing: SeriesPlanLanding | undefined;
+  finish: SeriesPlanFinish;
+  branch: string | undefined;
+}) {
+  const lines: string[] = [];
+  if (where === 'kanban') {
+    lines.push(t('taskForm.seriesPlan.summary.tasks', { count }));
+    const own = groups.filter((g) => g.pipeline !== null);
+    if (own.length === 0) {
+      lines.push(t('taskForm.seriesPlan.summary.follows', { name: pipelineName(series), chain: chainText(series) }));
+    } else {
+      for (const g of own) {
+        lines.push(t('taskForm.seriesPlan.summary.groupFollows', {
+          group: g.name, count: g.count, name: pipelineName(g.pipeline!), chain: chainText(g.pipeline!),
+        }));
+      }
+      const rest = count - own.reduce((sum, g) => sum + g.count, 0);
+      if (rest > 0) {
+        lines.push(t('taskForm.seriesPlan.summary.othersFollow', { count: rest, name: pipelineName(series), chain: chainText(series) }));
+      }
+    }
+    if (!landing) lines.push(t('taskForm.seriesPlan.summary.wrapUp'));
+    else if (finish === 'keep') lines.push(t('taskForm.seriesPlan.summary.wrapUpKeep', { branch: branch ?? landing.branch }));
+    else if (landsThroughPr(landing)) lines.push(t('taskForm.seriesPlan.summary.wrapUpPr', { target: landingTarget(landing) }));
+    else lines.push(t('taskForm.seriesPlan.summary.wrapUpMerge', { target: landingTarget(landing) }));
+  } else {
+    lines.push(t(where === 'here' ? 'taskForm.seriesPlan.summary.here' : 'taskForm.seriesPlan.summary.newMission', { count }));
+    lines.push(t('taskForm.seriesPlan.summary.noKanban'));
+  }
+  return (
+    <section className={cn('rounded-md px-3 py-2.5', VEIL)} data-testid="plan-summary">
+      <div className="text-[12px] font-semibold">{t('taskForm.seriesPlan.summary.title')}</div>
+      <ul className="mt-1 flex list-disc flex-col gap-0.5 pl-4 text-[11.5px] leading-snug text-foreground/80">
+        {lines.map((line) => <li key={line}>{line}</li>)}
+      </ul>
+    </section>
+  );
+}
+
 export function SeriesPlanForm({
   form,
   pending,
@@ -1181,7 +1410,24 @@ export function SeriesPlanForm({
   // had already chosen. An answered card never reads it: it would show choices
   // that were not the ones sent.
   const [draft] = useState(() => (pending ? loadSeriesPlanDraft(sessionDraftStorage(), missionId, form) : null));
-  const [mode, setMode] = useState<SeriesPlanMode>(() => draft?.mode ?? DEFAULT_SERIES_PLAN_MODE);
+  const [where, setWhere] = useState<PlanWhere>(() => whereOfMode(draft?.mode ?? DEFAULT_SERIES_PLAN_MODE).where);
+  /** The series pipeline, kept when the place changes: going back to the
+   *  Kanban finds it again. */
+  const [pipelineId, setPipelineId] = useState<string>(
+    () => draft?.pipeline ?? whereOfMode(draft?.mode ?? DEFAULT_SERIES_PLAN_MODE).pipeline,
+  );
+  /** The pipeline a group follows instead of the series one. */
+  const [groupPipelineIds, setGroupPipelineIds] = useState<Record<string, string>>(() => draft?.groupPipelines ?? {});
+  /** The account's pipelines, read once: the built-ins show before (and
+   *  without) them. */
+  const [listed, setListed] = useState<{ loaded: boolean; pipelines: KanbanPipelineView[] }>({ loaded: false, pipelines: [] });
+  useEffect(() => {
+    let live = true;
+    void listKanbanPipelines().then((read) => {
+      if (live) setListed({ loaded: true, pipelines: read.ok ? read.value : [] });
+    });
+    return () => { live = false; };
+  }, []);
   /** Raw selections, keyed `${role}:main` / `${role}:fallback`. Kept flat and
    *  NEVER purged on a mode change: going back to a mode already visited must
    *  find its settings again. Filtering by mode happens on send, where only
@@ -1244,18 +1490,47 @@ export function SeriesPlanForm({
     const existing = landing && picked !== '' && picked !== (landing.continues ? landing.branch : '') ? { existing: picked } : {};
     const changedFinish = landing && finish !== (landing.finish ?? 'merge') ? { finish } : {};
     const resolves = resolvesIssues ? { resolvesIssues: true as const } : {};
+    const ownPipeline = !isBuiltinPlanPipeline(pipelineId) ? { pipeline: pipelineId } : {};
+    const groupPipelines = Object.keys(groupPipelineIds).length > 0 ? { groupPipelines: groupPipelineIds } : {};
     saveSeriesPlanDraft(sessionDraftStorage(), missionId, form, {
-      mode, picks, groupPicks, groupCustom, note, ...branch, ...kind, ...existing, ...changedFinish, ...resolves,
+      mode: planMode(where, pipelineId), picks, groupPicks, groupCustom, note,
+      ...branch, ...kind, ...existing, ...changedFinish, ...resolves, ...ownPipeline, ...groupPipelines,
     });
     // `form` is a new object on every render of the card; the draft follows what the user changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, picks, groupPicks, groupCustom, note, topic, branchKind, picked, finish, resolvesIssues]);
+  }, [where, pipelineId, groupPipelineIds, picks, groupPicks, groupCustom, note, topic, branchKind, picked, finish, resolvesIssues]);
 
-  const roles = ROLES_BY_MODE[mode];
+  const options = useMemo(() => planPipelineOptions(listed.pipelines), [listed.pipelines]);
+  // A pipeline deleted since the draft (or the plan) named it: `full`, said.
+  const seriesResolved = resolvePlanPipeline(pipelineId, options, listed.loaded);
+  const series = seriesResolved.option ?? options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!;
+  const mode = planMode(where, series.id);
+  const kanban = where === 'kanban';
+  const roles = planRoles(where, series);
   const presetRoles: Record<PresetColumn, readonly SeriesPlanRole[]> = { main: roles.filter((role) => MAIN_EDITABLE[role]), fallback: roles };
-  const groupRoles = roles.filter(isGroupRole);
-  const tile = useMemo(() => MODE_TILES.find((t) => t.mode === mode)!, [mode]);
+  const groupsAllowed = groupPipelinesAllowed(where, series);
+  /** The pipeline a group follows when it is not the series one, and the
+   *  id a group named that the list no longer has. */
+  function groupPipelineOf(name: string): { option: PlanPipelineOption | null; missing: string | null } {
+    if (!groupsAllowed) return { option: null, missing: null };
+    const resolved = resolvePlanPipeline(groupPipelineIds[name], options, listed.loaded);
+    return resolved.option?.id === series.id || resolved.option?.id === 'code-group' ? { option: null, missing: null } : resolved;
+  }
+  const rolesOfGroup = (name: string) => planGroupRoles(where, series, groupPipelineOf(name).option);
+  const tile = WHERE_TILES.find((w) => w.where === where)!;
   const disabled = !pending || busy;
+  /** The backend a step model without one rides on: the role's own today. */
+  const roleBackend = (role: SeriesPlanRole) => parsePair(form.defaults?.[role]?.model)?.backend;
+  const stepPairOf = (option: PlanPipelineOption | null) => (role: SeriesPlanRole, column: PresetColumn) =>
+    (kanban ? stepModels(option, role, roleBackend(role))[column] : undefined);
+  const seriesStepPair = stepPairOf(series);
+  const missing = [
+    ...(seriesResolved.missing ? [t('taskForm.seriesPlan.pipeline.missing', { id: seriesResolved.missing })] : []),
+    ...planGroupNames(form.volets).flatMap((name) => {
+      const id = groupPipelineOf(name).missing;
+      return id ? [t('taskForm.seriesPlan.pipeline.missingGroup', { id, group: name })] : [];
+    }),
+  ];
   // Every mode and every project: a sequential job lands the same way.
   const showsBranch = landing !== undefined;
   const branchRefused = showsBranch && branchCheck.state === 'refused';
@@ -1271,7 +1546,8 @@ export function SeriesPlanForm({
     setGroupPicks((prev) => ({ ...prev, [name]: withPick(prev[name] ?? {}, key, value) }));
   }
   function groupHasSettings(name: string): boolean {
-    return Object.keys(collectRoles(groupPicks[name] ?? {}, groupRoles)).length > 0;
+    return Object.keys(collectRoles(groupPicks[name] ?? {}, rolesOfGroup(name))).length > 0
+      || groupPipelineOf(name).option !== null;
   }
   const groupIsCustom = (name: string) => groupCustom[name] === true || groupHasSettings(name);
   /** Going back to the general settings clears the group's: "follow" only
@@ -1279,13 +1555,29 @@ export function SeriesPlanForm({
   function syncGroup(name: string) {
     setGroupPicks((prev) => ({ ...prev, [name]: {} }));
     setGroupCustom((prev) => ({ ...prev, [name]: false }));
+    setGroupPipelineIds((prev) => {
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  }
+  function setGroupPipeline(name: string, id: string) {
+    setGroupPipelineIds((prev) => {
+      const next = { ...prev };
+      if (id === '' || id === series.id) delete next[name];
+      else next[name] = id;
+      return next;
+    });
+    if (id !== '' && id !== series.id) setGroupCustom((prev) => ({ ...prev, [name]: true }));
   }
 
   async function submit() {
     const out = collectRoles(picks, roles);
+    const pipelines = answerPipelines(where, series, Object.fromEntries(groupNames.map((name) => [name, groupPipelineOf(name).option])));
     const groups: Record<string, SeriesPlanGroupConfig> = {};
     for (const name of groupNames) {
-      const cfg = collectRoles(groupPicks[name] ?? {}, groupRoles);
+      const cfg: SeriesPlanGroupConfig = collectRoles(groupPicks[name] ?? {}, rolesOfGroup(name));
+      if (pipelines.groups[name]) cfg.pipeline = pipelines.groups[name];
       if (Object.keys(cfg).length > 0) groups[name] = cfg;
     }
     const trimmed = note.trim();
@@ -1293,12 +1585,69 @@ export function SeriesPlanForm({
       mode,
       roles: out,
       ...(Object.keys(groups).length > 0 ? { groups } : {}),
+      ...(pipelines.pipeline ? { pipeline: pipelines.pipeline } : {}),
       note: trimmed || undefined,
       ...(showsBranch ? { branch: answerBranch(landing, branchKind, topic, picked), finish } : {}),
       ...(showsBranch && landsThroughPr(landing) && finish === 'merge' && resolvesIssues ? { resolves_issues: true } : {}),
     });
     if (sent !== false) clearSeriesPlanDraft(sessionDraftStorage(), missionId, form);
   }
+
+  const voletCount = form.volets.length;
+  const general = (
+    <div className="flex flex-col gap-2.5">
+      {groupNames.length > 0 && (
+        <div className="text-[12px] font-medium">{t('taskForm.seriesPlan.groups.general')}</div>
+      )}
+      <PlanPresetBar
+        catalog={catalog}
+        roles={presetRoles}
+        onApply={(column, pairs) => setPicks((prev) => withPairs(prev, column, pairs))}
+        disabled={disabled}
+      />
+      <RowsHeader
+        save={(column) => presetRoles[column].length > 0 && (
+          <PresetSaveButton
+            catalog={catalog}
+            column={column}
+            roles={presetRoles[column]}
+            picks={shownPicks(roles, picks, (role, col) =>
+              seriesStepPair(role, col) ?? parsePair(col === 'main' ? form.defaults?.[role]?.model : form.defaults?.[role]?.fallback))}
+            disabled={disabled}
+          />
+        )}
+      />
+      {roles.map((role) => {
+        // What applies today, named rather than implied: the model the step
+        // of the chosen pipeline sets, else the one resolved by the
+        // orchestrator; the generic label when nothing can be resolved.
+        const def = form.defaults?.[role];
+        const stepMain = seriesStepPair(role, 'main');
+        const stepFb = seriesStepPair(role, 'fallback');
+        return (
+          <RoleRow
+            key={role}
+            role={role}
+            catalog={catalog}
+            main={picks[`${role}:main`]}
+            fallback={picks[`${role}:fallback`]}
+            onMain={(v) => set(`${role}:main`, v)}
+            onFallback={(v) => set(`${role}:fallback`, v)}
+            inheritMain={stepMain
+              ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepMain)! })
+              : def?.model ? t('taskForm.seriesPlan.current', { value: def.model }) : t('taskForm.seriesPlan.inheritRole')}
+            inheritFallback={stepFb
+              ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepFb)! })
+              : def?.fallback ? t('taskForm.seriesPlan.current', { value: def.fallback }) : t('taskForm.seriesPlan.noFallback')}
+            inheritMainPair={stepMain ?? parsePair(def?.model)}
+            inheritFallbackPair={stepFb ?? parsePair(def?.fallback)}
+            runningModel={def?.model}
+            disabled={disabled}
+          />
+        );
+      })}
+    </div>
+  );
 
   return (
     <div className="flex flex-col gap-3">
@@ -1309,149 +1658,159 @@ export function SeriesPlanForm({
         <div className="mt-0.5 text-[13.5px] font-medium leading-snug">{form.chantier}</div>
       </div>
 
-      <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
-        {MODE_TILES.map(({ mode: m, Icon, headKey, subKey, titleKey }) => {
-          const active = m === mode;
-          return (
-            <button
-              key={m}
-              type="button"
-              title={t(titleKey)}
-              aria-pressed={active}
-              disabled={disabled}
-              onClick={() => setMode(m)}
-              className={cn(
-                'flex items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors',
-                FOCUS_RING,
-                active ? ACTIVE : cn(VEIL, VEIL_HOVER),
-                disabled && 'cursor-default opacity-60',
-              )}
-            >
-              <Icon
+      <section className="flex flex-col gap-2" data-testid="plan-where">
+        <SectionTitle n={1} title={t('taskForm.seriesPlan.sections.where')} />
+        <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-3">
+          {WHERE_TILES.map(({ where: w, Icon, headKey, subKey, titleKey }) => {
+            const active = w === where;
+            return (
+              <button
+                key={w}
+                type="button"
+                title={t(titleKey)}
+                aria-pressed={active}
+                disabled={disabled}
+                onClick={() => setWhere(w)}
+                data-where={w}
                 className={cn(
-                  'mt-0.5 h-4 w-4 shrink-0',
-                  active ? 'text-primary-foreground dark:text-[hsl(var(--primary))]' : 'text-muted-foreground',
+                  'flex items-start gap-2 rounded-md px-2.5 py-2 text-left transition-colors',
+                  FOCUS_RING,
+                  active ? ACTIVE : cn(VEIL, VEIL_HOVER),
+                  disabled && 'cursor-default opacity-60',
                 )}
-              />
-              <span className="min-w-0 leading-tight">
-                <span
+              >
+                <Icon
                   className={cn(
-                    'block truncate text-[12px] font-medium',
-                    active ? 'text-primary-foreground dark:text-foreground' : 'text-foreground/80',
+                    'mt-0.5 h-4 w-4 shrink-0',
+                    active ? 'text-primary-foreground dark:text-[hsl(var(--primary))]' : 'text-muted-foreground',
                   )}
-                >
-                  {t(headKey)}
+                />
+                <span className="min-w-0 leading-tight">
+                  <span
+                    className={cn(
+                      'block truncate text-[12px] font-medium',
+                      active ? 'text-primary-foreground dark:text-foreground' : 'text-foreground/80',
+                    )}
+                  >
+                    {t(headKey)}
+                  </span>
+                  <span className={cn('block text-[10.5px]', active ? 'text-primary-foreground/80 dark:text-muted-foreground' : 'text-muted-foreground')}>{t(subKey)}</span>
                 </span>
-                <span className={cn('block text-[10.5px]', active ? 'text-primary-foreground/80 dark:text-muted-foreground' : 'text-muted-foreground')}>{t(subKey)}</span>
-              </span>
-            </button>
-          );
-        })}
-      </div>
+              </button>
+            );
+          })}
+        </div>
+        {/* The explanation line of the selected place. Tinted with the primary
+            colour: without a visual mark, it read as a caption of the grid
+            rather than as the consequence of the click just made. */}
+        <div className="rounded-md bg-primary/[0.08] px-2.5 py-2 text-[11.5px] leading-snug text-foreground/75 dark:bg-primary/[0.14]">
+          <span className="font-medium text-foreground">{t(tile.titleKey)}</span> — {t(tile.detailKey)}
+        </div>
+      </section>
 
-      {/* The explanation line of the selected mode. Tinted with the primary
-          colour: without a visual mark, it read as a caption of the grid
-          rather than as the consequence of the click just made. */}
-      <div className="rounded-md bg-primary/[0.08] px-2.5 py-2 text-[11.5px] leading-snug text-foreground/75 dark:bg-primary/[0.14]">
-        <span className="font-medium text-foreground">{t(tile.titleKey)}</span> — {t(tile.detailKey)}
-      </div>
+      {kanban && (
+        <section className="flex flex-col gap-2" data-testid="plan-pipelines">
+          <SectionTitle n={2} title={t('taskForm.seriesPlan.sections.pipeline')} hint={t('taskForm.seriesPlan.sections.pipelineHint')} />
+          {missing.map((line) => (
+            <div key={line} role="status" className="rounded-md bg-amber-500/10 px-2.5 py-1.5 text-[11.5px] text-foreground/80" data-testid="plan-pipeline-missing">
+              {line}
+            </div>
+          ))}
+          <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={t('taskForm.seriesPlan.sections.pipeline')}>
+            {options.map((option) => (
+              <PipelineRow
+                key={option.id}
+                option={option}
+                active={option.id === series.id}
+                disabled={disabled}
+                onPick={() => setPipelineId(option.id)}
+                href={editorHref(option.id, landing?.project)}
+              />
+            ))}
+          </div>
+          {groupNames.length > 0 && groupsAllowed && (
+            <div className="text-[11px] text-muted-foreground">{t('taskForm.seriesPlan.pipeline.groupHint')}</div>
+          )}
+        </section>
+      )}
 
       {/* The parts as the agent split them: their size is what justifies (or
           not) going to the Kanban. Hiding them would force scrolling back up
-          the conversation to decide. Grouped by the agent, they become
-          collapsibles with settings; without a group, the plain list. */}
-      {groupNames.length === 0 ? (
-        form.volets.length > 0 && (
+          the conversation to decide. */}
+      {voletCount > 0 && (
+        <section className="flex flex-col gap-2" data-testid="plan-parts">
+          <SectionTitle n={kanban ? 3 : 2} title={t('taskForm.seriesPlan.sections.parts')} hint={t('taskForm.seriesPlan.sections.partsHint')} />
           <div className={cn('rounded-md px-2.5 py-2', VEIL)}>
-            <VoletList volets={indexed} />
+            <VoletList volets={indexed} tags />
           </div>
-        )
-      ) : (
-        <div className="flex flex-col gap-2" data-testid="plan-groups">
-          {groupNames.map((name) => (
-            <GroupSection
-              key={name}
-              name={name}
-              volets={indexed.filter(({ volet }) => volet.group === name)}
-              roles={groupRoles}
-              catalog={catalog}
-              picks={groupPicks[name] ?? {}}
-              generalPicks={picks}
-              defaults={form.defaults}
-              open={openGroup === name}
-              custom={groupIsCustom(name)}
-              onToggle={() => setOpenGroup((prev) => (prev === name ? null : name))}
-              onPick={(key, value) => setGroup(name, key, value)}
-              onOverride={() => setGroupCustom((prev) => ({ ...prev, [name]: true }))}
-              onSync={() => syncGroup(name)}
-              onApplyPreset={(column, pairs) => {
-                setGroupPicks((prev) => ({ ...prev, [name]: withPairs(prev[name] ?? {}, column, pairs) }));
-                setGroupCustom((prev) => ({ ...prev, [name]: true }));
-              }}
-              disabled={disabled}
-            />
-          ))}
-          {ungrouped.length > 0 && (
-            <div className={cn('rounded-md px-2.5 py-2', VEIL)} data-testid="plan-ungrouped">
-              <div className="mb-1 flex items-baseline gap-1.5">
-                <span className="text-[12px] font-medium">{t('taskForm.seriesPlan.groups.other')}</span>
-                <span className="text-[10.5px] text-muted-foreground">{t('taskForm.seriesPlan.groups.inherits')}</span>
-              </div>
-              <VoletList volets={ungrouped} />
-            </div>
-          )}
-        </div>
+        </section>
       )}
 
-      {/* General settings: they apply to any group that sets nothing, and lay
-          the same model everywhere in one gesture. */}
-      <div className="flex flex-col gap-2.5">
+      <section className="flex flex-col gap-2.5" data-testid="plan-models">
+        <SectionTitle
+          n={(kanban ? 3 : 2) + (voletCount > 0 ? 1 : 0)}
+          title={t('taskForm.seriesPlan.sections.models')}
+          hint={kanban
+            ? t('taskForm.seriesPlan.sections.modelsFromPipeline', { name: pipelineName(series) })
+            : t('taskForm.seriesPlan.sections.modelsWho')}
+        />
+        {general}
+        {/* Groups of parts: collapsibles with their own settings, after the
+            general ones they inherit from. */}
         {groupNames.length > 0 && (
-          <div className="text-[12px] font-medium">{t('taskForm.seriesPlan.groups.general')}</div>
+          <div className="flex flex-col gap-2" data-testid="plan-groups">
+            {groupNames.map((name) => {
+              const own = groupPipelineOf(name).option;
+              const groupStep = stepPairOf(own ?? series);
+              return (
+                <GroupSection
+                  key={name}
+                  name={name}
+                  volets={indexed.filter(({ volet }) => volet.group === name)}
+                  roles={rolesOfGroup(name)}
+                  catalog={catalog}
+                  picks={groupPicks[name] ?? {}}
+                  generalPicks={picks}
+                  defaults={form.defaults}
+                  open={openGroup === name}
+                  custom={groupIsCustom(name)}
+                  onToggle={() => setOpenGroup((prev) => (prev === name ? null : name))}
+                  onPick={(key, value) => setGroup(name, key, value)}
+                  onOverride={() => setGroupCustom((prev) => ({ ...prev, [name]: true }))}
+                  onSync={() => syncGroup(name)}
+                  onApplyPreset={(column, pairs) => {
+                    setGroupPicks((prev) => ({ ...prev, [name]: withPairs(prev[name] ?? {}, column, pairs) }));
+                    setGroupCustom((prev) => ({ ...prev, [name]: true }));
+                  }}
+                  pipelineName={own ? pipelineName(own) : undefined}
+                  pipelineControl={groupsAllowed && (
+                    <GroupPipelineSelect
+                      group={name}
+                      series={series}
+                      value={own?.id ?? ''}
+                      options={groupPipelineChoices(options)}
+                      onChange={(id) => setGroupPipeline(name, id)}
+                      roles={rolesOfGroup(name)}
+                      disabled={disabled}
+                    />
+                  )}
+                  stepPair={(role, column) => groupStep(role, column)}
+                  disabled={disabled}
+                />
+              );
+            })}
+            {ungrouped.length > 0 && (
+              <div className={cn('rounded-md px-2.5 py-2', VEIL)} data-testid="plan-ungrouped">
+                <div className="mb-1 flex items-baseline gap-1.5">
+                  <span className="text-[12px] font-medium">{t('taskForm.seriesPlan.groups.other')}</span>
+                  <span className="text-[10.5px] text-muted-foreground">{t('taskForm.seriesPlan.groups.inherits')}</span>
+                </div>
+                <VoletList volets={ungrouped} />
+              </div>
+            )}
+          </div>
         )}
-        <PlanPresetBar
-          catalog={catalog}
-          roles={presetRoles}
-          onApply={(column, pairs) => setPicks((prev) => withPairs(prev, column, pairs))}
-          disabled={disabled}
-        />
-        <RowsHeader
-          save={(column) => presetRoles[column].length > 0 && (
-            <PresetSaveButton
-              catalog={catalog}
-              column={column}
-              roles={presetRoles[column]}
-              picks={shownPicks(roles, picks, (role, col) =>
-                parsePair(col === 'main' ? form.defaults?.[role]?.model : form.defaults?.[role]?.fallback))}
-              disabled={disabled}
-            />
-          )}
-        />
-        {roles.map((role) => {
-          // What applies today, named rather than implied: "TIMON global
-          // fallback" does not help decide if you do not remember what it is.
-          // The inherit option therefore carries the real pair, and falls
-          // back on the generic label when nothing can be resolved.
-          const def = form.defaults?.[role];
-          return (
-            <RoleRow
-              key={role}
-              role={role}
-              catalog={catalog}
-              main={picks[`${role}:main`]}
-              fallback={picks[`${role}:fallback`]}
-              onMain={(v) => set(`${role}:main`, v)}
-              onFallback={(v) => set(`${role}:fallback`, v)}
-              inheritMain={def?.model ? t('taskForm.seriesPlan.current', { value: def.model }) : t('taskForm.seriesPlan.inheritRole')}
-              inheritFallback={def?.fallback ? t('taskForm.seriesPlan.current', { value: def.fallback }) : t('taskForm.seriesPlan.noFallback')}
-              inheritMainPair={parsePair(def?.model)}
-              inheritFallbackPair={parsePair(def?.fallback)}
-              runningModel={def?.model}
-              disabled={disabled}
-            />
-          );
-        })}
-      </div>
+      </section>
 
       {showsBranch && (
         <BranchField
@@ -1470,6 +1829,20 @@ export function SeriesPlanForm({
           disabled={disabled}
         />
       )}
+
+      <PlanSummary
+        where={where}
+        count={voletCount}
+        series={series}
+        groups={groupNames.map((name) => ({
+          name,
+          count: indexed.filter(({ volet }) => volet.group === name).length,
+          pipeline: groupPipelineOf(name).option,
+        }))}
+        landing={landing}
+        finish={finish}
+        branch={branchCheck.state === 'ok' ? branchCheck.branch : landing?.branch}
+      />
 
       <textarea
         value={note}
@@ -1498,6 +1871,11 @@ export function SeriesPlanForm({
           >
             {t('taskForm.cancel')}
           </Button>
+          {kanban && (
+            <span className="ml-auto text-[10.5px] text-muted-foreground" data-testid="plan-models-only">
+              {t('taskForm.seriesPlan.modelsOnly')}
+            </span>
+          )}
         </div>
       ) : (
         <span className={cn('w-fit rounded px-2 py-0.5 text-[10.5px] text-muted-foreground', VEIL)}>
