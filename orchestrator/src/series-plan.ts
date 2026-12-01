@@ -31,6 +31,7 @@ import type {
   SeriesPlanAnswer, SeriesPlanBranch, SeriesPlanFinish, SeriesPlanGroupRole as ContractGroupRole,
   SeriesPlanMode as ContractMode, SeriesPlanRole as ContractRole, SeriesPlanRoleConfig,
 } from './plugins/contract/questions.js';
+import type { TaskType as ContractTaskType } from './plugins/contract/tasks.js';
 import type { Assert, Equals } from './type-equality.js';
 export type {
   SeriesPlanAnswer, SeriesPlanBranch, SeriesPlanFinish, SeriesPlanGroupConfig, SeriesPlanRoleConfig,
@@ -101,8 +102,9 @@ export type SeriesPlanGroupRole = (typeof SERIES_PLAN_GROUP_ROLES)[number];
 type _SeriesPlanGroupRolesMatchContract = Assert<Equals<SeriesPlanGroupRole, ContractGroupRole>>;
 /** Every task type is a group role: the dispatcher reads a series choice by
  *  the role a task runs on, so a role the plan could not set would be a step
- *  whose model the person cannot choose. */
-type _GroupRolesAreTaskTypes = Assert<Equals<SeriesPlanGroupRole, TaskType>>;
+ *  whose model the person cannot choose. Stated against the contract's
+ *  `TaskType`, which `db.ts` already pins to its own. */
+type _GroupRolesAreTaskTypes = Assert<Equals<SeriesPlanGroupRole, ContractTaskType>>;
 
 /** What the plan needs of a pipeline's steps (`pipeline-definition.ts`): its
  *  kind, the project role it declares, whether the daemon chains it, and the

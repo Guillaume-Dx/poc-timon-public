@@ -55,12 +55,17 @@ function PlainPipelineEditor() {
   if (host.error) return React.createElement('p', { role: 'alert', className: 'p-4 text-sm text-destructive' }, host.error)
   const pipeline = host.selected
   const editable = !host.readOnly && pipeline !== null
-  const setInstructions = (id, instructions) => host.edit({
-    name: pipeline.name,
-    steps: pipeline.steps.map((s) => (s.id === id ? { ...s, instructions } : s)),
-  })
+  // The closures only run from the selected pipeline's form, but the type
+  // check cannot carry the null test into them: they test it again.
+  const setInstructions = (id, instructions) => {
+    if (pipeline === null) return
+    host.edit({
+      name: pipeline.name,
+      steps: pipeline.steps.map((s) => (s.id === id ? { ...s, instructions } : s)),
+    })
+  }
   // A refused save's issues, on their step: by id, else by the index of the steps sent.
-  const issuesOf = (id) => host.issues.filter((i) => i.path[0] === 'steps' && (i.step ?? pipeline.steps[i.path[1]]?.id) === id)
+  const issuesOf = (id) => host.issues.filter((i) => i.path[0] === 'steps' && (i.step ?? pipeline?.steps[i.path[1]]?.id) === id)
 
   return React.createElement('div', { 'data-example-pipelines': '', className: 'flex min-h-0 flex-1 gap-4 overflow-auto p-4' },
     React.createElement('ul', { className: 'flex w-56 flex-none flex-col gap-1' }, host.pipelines.map((p) => React.createElement('li', { key: p.id },

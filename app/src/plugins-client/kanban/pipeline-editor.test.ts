@@ -319,7 +319,7 @@ test('the page lists the built-ins then the account\'s own, and draws each built
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="code-group"]'), 'code-group');
     assert.deepEqual(stackCards(), ['code']);
     assert.deepEqual(allCards(), ['code', 'group-merge']);
-    assert.equal(document.querySelector('[data-part-stack] [data-step-card="group-merge"]'), null);
+    assert.ok(!document.querySelector('[data-part-stack] [data-step-card="group-merge"]'));
     assert.ok(card('group-merge')!.textContent?.includes('once per job'));
     assert.equal(document.querySelectorAll('g[data-arrow="loop"]').length, 0);
   } finally {
@@ -347,7 +347,7 @@ test('clicking a step shows it in the read-only inspector, a user pipeline inclu
     assert.ok(text.includes('max 3 rounds'));
     assert.equal(inspector.querySelector('[data-then="loop"]')?.textContent, 'back');
     assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'loop');
-    assert.equal(inspector.querySelector('textarea, input'), null, 'nothing to edit');
+    assert.ok(!inspector.querySelector('textarea, input'), 'nothing to edit');
     assert.equal(card('review')!.getAttribute('aria-pressed'), 'true');
 
     await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
@@ -399,7 +399,7 @@ test('a forward fail and a timeout to the same step are two declared outcomes, n
     await m.until(() => !!document.querySelector('[data-pipeline-inspector="review"]'), 'the review in the inspector');
     const inspector = document.querySelector<HTMLElement>('[data-pipeline-inspector="review"]')!;
     assert.equal(inspector.querySelector('[data-then="fail"]')?.textContent, 'fail');
-    assert.equal(inspector.querySelector('[data-then="loop"]'), null);
+    assert.ok(!inspector.querySelector('[data-then="loop"]'));
     assert.equal(inspector.querySelector('[data-then="timeout"]')?.textContent, 'timeout');
     const text = inspector.textContent ?? '';
     assert.equal(text.includes('rounds'), false, 'a forward fail has no round limit');
@@ -434,7 +434,7 @@ test('a review with no fail ends the chain on changes requested, and blocks only
     assert.ok(text.includes('Otherwise: no repair round, the verification ends after this review (a doc step can still follow when the pipeline has one)'));
     assert.equal(text.includes('Otherwise: the task is blocked'), false, 'a readable changes_requested blocks nothing');
     assert.equal(proof.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
-    assert.equal(inspector.querySelector('[data-then="fail"], [data-then="loop"]'), null);
+    assert.ok(!inspector.querySelector('[data-then="fail"], [data-then="loop"]'));
 
     // A merge without a real sha is blocked by the merge's own guard.
     await m.click(document.querySelector('[data-pipeline-item="full"]'));
@@ -444,7 +444,7 @@ test('a review with no fail ends the chain on changes requested, and blocks only
     const merge = document.querySelector('[data-pipeline-inspector="merge"] [data-proof]')!;
     assert.equal(merge.getAttribute('data-otherwise'), 'block');
     assert.ok(merge.textContent?.includes('Otherwise: the task is blocked'));
-    assert.equal(merge.querySelector('[data-unreadable]'), null);
+    assert.ok(!merge.querySelector('[data-unreadable]'));
   } finally {
     await m.unmount();
   }
@@ -538,7 +538,7 @@ test('a plugin takes the editor, reads its state, calls the host, and its remova
     assert.equal(m.occupants()[0], 'acme-pipeline-editor', 'the replacement wins over the fallback');
     await m.render();
     await m.until(() => document.querySelectorAll('[data-acme-pick]').length === 6, 'the replacement with the pipelines');
-    assert.equal(document.querySelector('[data-pipeline-canvas]'), null, 'the product editor is not painted under it');
+    assert.ok(!document.querySelector('[data-pipeline-canvas]'), 'the product editor is not painted under it');
     const last = seen.filter((v): v is PipelineEditorValue => !!v).at(-1)!;
     assert.equal(last.readOnly, true);
     assert.equal(last.project, 'acme');
@@ -593,11 +593,11 @@ test('without kanban-pipelines:manage the editor stays read-only and says why', 
   try {
     await openUserPipeline(m);
     assert.equal(editable(), 0, 'nothing to edit in the inspector');
-    assert.equal(document.querySelector('[data-pipeline-name]'), null);
+    assert.ok(!document.querySelector('[data-pipeline-name]'));
     for (const action of ['save', 'delete', 'duplicate', 'create']) {
-      assert.equal(document.querySelector(`[data-pipeline-${action}]`), null, `no ${action}`);
+      assert.ok(!document.querySelector(`[data-pipeline-${action}]`), `no ${action}`);
     }
-    assert.equal(document.querySelector('[data-insert-after]'), null, 'no "+" on the arrows');
+    assert.ok(!document.querySelector('[data-insert-after]'), 'no "+" on the arrows');
     assert.ok(document.querySelector('[role="note"]')?.textContent?.includes('needs the right to manage Kanban pipelines'));
   } finally {
     await m.unmount();
@@ -619,7 +619,7 @@ test('a built-in opens read-only with "Duplicate to edit", which copies it and s
     await m.render();
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full');
     assert.equal(editable(), 0, 'a built-in is read-only');
-    assert.equal(document.querySelector('[data-pipeline-save]'), null);
+    assert.ok(!document.querySelector('[data-pipeline-save]'));
     const duplicate = document.querySelector('[data-pipeline-duplicate]');
     assert.equal(duplicate?.textContent, 'Duplicate to edit');
     await m.click(duplicate);
@@ -655,7 +655,7 @@ test('editing a pipeline: instructions, a step inserted with the "+", kept acros
     await m.click(document.querySelector('[data-insert-kind="doc"]'));
     await m.until(() => !!card('doc'), 'the doc card');
     assert.ok(document.querySelector('[data-pipeline-inspector="doc"]'), 'the new step is selected');
-    assert.equal(document.querySelector('[data-insert-after="code"]'), null, 'a full line has no "+" left');
+    assert.ok(!document.querySelector('[data-insert-after="code"]'), 'a full line has no "+" left');
 
     // Another pipeline, then back: the draft is still there.
     await m.click(document.querySelector('[data-pipeline-item="full"]'));
@@ -768,7 +768,7 @@ test('the contract, the role, the fail transition and its rounds are edited in t
     await type(m, inspector().querySelector('[data-edit-max-iterations]'), '7');
     assert.equal(document.querySelector('g[data-arrow="loop"]')?.textContent, 'max 7');
     await type(m, inspector().querySelector('[data-edit-fail]'), '');
-    assert.equal(document.querySelector('g[data-arrow="loop"]'), null, 'no loop drawn once the fail is gone');
+    assert.ok(!document.querySelector('g[data-arrow="loop"]'), 'no loop drawn once the fail is gone');
     assert.equal(card('review')!.textContent?.includes('role research'), true);
     assert.deepEqual(Array.from(inspector().querySelectorAll('[data-output-field]')).map((el) => el.getAttribute('data-output-field')),
       ['verdict', 'field']);
@@ -996,7 +996,7 @@ test('a pipeline stored as "new-pipeline" is a pipeline like any other: saved th
     await type(m, document.querySelector('[data-pipeline-name]'), 'New pipeline');
     await m.click(document.querySelector('[data-pipeline-save]'));
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="new-pipeline"]'), 'the stored pipeline');
-    assert.equal(document.querySelector('[data-pipeline-item=":new"]'), null, 'the draft is gone');
+    assert.ok(!document.querySelector('[data-pipeline-item=":new"]'), 'the draft is gone');
 
     // Re-opened and saved again: an update of the stored one.
     await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
@@ -1113,7 +1113,7 @@ test('a save still running when the page is left ends once: the page mounted aga
     await m.until(() => !!document.querySelector('[data-pipeline-item="quick"]'), 'the stored pipeline listed');
     await m.until(() => !document.querySelector('[data-pipeline-item=":new"]'), 'no draft left');
     assert.equal(posts().length, 1, 'one pipeline created');
-    assert.equal(document.querySelector('[data-unsaved-dot]'), null, 'nothing left unsaved');
+    assert.ok(!document.querySelector('[data-unsaved-dot]'), 'nothing left unsaved');
     const store = await import('./pipeline-draft-store');
     assert.equal(store.keptDrafts('').size, 0, 'no draft kept for the next visit');
     assert.equal(store.isWriting(''), false);
@@ -1121,7 +1121,7 @@ test('a save still running when the page is left ends once: the page mounted aga
     // And a further visit offers nothing to create again.
     await m.leaveAndReturn();
     await m.until(() => !!document.querySelector('[data-pipeline-item="quick"]'), 'the stored pipeline');
-    assert.equal(document.querySelector('[data-pipeline-item=":new"]'), null);
+    assert.ok(!document.querySelector('[data-pipeline-item=":new"]'));
     assert.equal(posts().length, 1);
   } finally {
     await m.unmount();
@@ -1162,7 +1162,7 @@ test('a conflict reload that cannot read the list keeps the draft and the confli
     await m.click(document.querySelector('[data-pipeline-reload]'));
     await m.until(() => !document.querySelector('[data-pipeline-conflict]'), 'reloaded');
     assert.equal(name(), 'Review twice', 'the stored version, once it was read');
-    assert.equal(document.querySelector('[data-pipeline-reload-error]'), null);
+    assert.ok(!document.querySelector('[data-pipeline-reload-error]'));
   } finally {
     await m.unmount();
   }
@@ -1199,7 +1199,7 @@ test('the examples/plugin-pipeline-editor template edits and saves a pipeline wi
   try {
     await m.render();
     await m.until(() => document.querySelectorAll('[data-example-pick]').length === 6, 'the template\'s list');
-    assert.equal(document.querySelector('[data-pipeline-canvas]'), null, 'the product\'s editor is not painted under it');
+    assert.ok(!document.querySelector('[data-pipeline-canvas]'), 'the product\'s editor is not painted under it');
     assert.ok(document.querySelector('[data-example-duplicate]'), 'a built-in offers its copy');
     await m.click(document.querySelector('[data-example-pick="review-twice"]'));
     await m.until(() => !!document.querySelector('[data-example-pipeline="review-twice"]'), 'the user pipeline');
@@ -1302,7 +1302,7 @@ test('a pipeline stored as "constructor" is listed, edited, marked and saved lik
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="constructor"]'), 'the pipeline');
     assert.ok(card('constructor'), 'its step named "constructor" is drawn');
     assert.equal(document.body.textContent!.includes('native code'), false, 'no role or agent read from Object.prototype');
-    assert.equal(document.querySelector('[data-pipeline-write-error], [data-pipeline-conflict]'), null, 'no note read from Object.prototype');
+    assert.ok(!document.querySelector('[data-pipeline-write-error], [data-pipeline-conflict]'), 'no note read from Object.prototype');
 
     await type(m, document.querySelector('[data-pipeline-name]'), 'Constructor, renamed');
     await m.until(() => !!document.querySelector('[data-pipeline-item="constructor"] [data-unsaved-dot]'), 'marked unsaved');
@@ -1443,8 +1443,8 @@ test('a create refused with 409 (no free id for its name) is no conflict: the dr
     await m.click(document.querySelector('[data-pipeline-save]'));
     await m.until(() => !!document.querySelector('[data-pipeline-write-error]'), 'the refusal');
     assert.ok(document.querySelector('[data-pipeline-write-error]')!.textContent!.includes('no free id'));
-    assert.equal(document.querySelector('[data-pipeline-conflict]'), null, 'no conflict');
-    assert.equal(document.querySelector('[data-pipeline-reload]'), null, 'no Reload offered');
+    assert.ok(!document.querySelector('[data-pipeline-conflict]'), 'no conflict');
+    assert.ok(!document.querySelector('[data-pipeline-reload]'), 'no Reload offered');
     assert.ok(document.querySelector('[data-pipeline-canvas=":new"]'), 'the draft stays');
     assert.equal((document.querySelector('[data-pipeline-name]') as HTMLInputElement).value, 'Taken');
     assert.equal(document.querySelector<HTMLButtonElement>('[data-pipeline-save]')!.disabled, false, 'Save still possible');

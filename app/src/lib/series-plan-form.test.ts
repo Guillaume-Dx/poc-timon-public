@@ -1044,7 +1044,7 @@ test('a list that could not be read keeps the proposed pipeline, says so, holds 
       await r.until(() => failedNotice() !== null, 'the failed list to be said');
       assert.match(failedNotice()!.textContent!, /The list of pipelines could not be read\. “ui-flow” stays selected: Launch waits/);
       // Not an empty catalogue: no "no longer available", no fall back to full.
-      assert.equal(document.querySelector('[data-testid="plan-pipeline-missing"]'), null);
+      assert.ok(!document.querySelector('[data-testid="plan-pipeline-missing"]'));
       assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
       assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'false');
       assert.equal(launchButton().disabled, true);
@@ -1070,7 +1070,7 @@ test('a drafted series and group pipeline outlive a failed list: picking another
     try {
       await r.until(() => failedNotice() !== null, 'the failed list to be said');
       assert.match(failedNotice()!.textContent!, /“ui-flow”, “on-merge” stays selected/);
-      assert.equal(document.querySelector('[data-testid="plan-pipeline-missing"]'), null);
+      assert.ok(!document.querySelector('[data-testid="plan-pipeline-missing"]'));
       assert.equal(launchButton().disabled, true);
       // The group's select still names its pipeline.
       const header = r.headers()[1]!; // complex

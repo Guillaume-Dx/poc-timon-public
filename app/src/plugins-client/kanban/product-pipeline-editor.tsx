@@ -88,7 +88,7 @@ function ListItem({ pipeline, active, dirty, onSelect }: { pipeline: KanbanPipel
         onClick={onSelect}
         className={cn(
           'flex w-full flex-col items-start gap-0.5 rounded-lg px-3 py-2 text-left transition-colors',
-          active ? 'bg-primary/12 text-foreground' : 'hover:bg-muted/60',
+          active ? 'bg-primary/10 text-foreground' : 'hover:bg-muted/60',
         )}
       >
         <span className="flex w-full items-center gap-1.5">
