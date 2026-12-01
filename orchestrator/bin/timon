@@ -2315,16 +2315,13 @@ async function cmdTaskDone(argv) {
       process.exit(64);
     }
   }
-  // If the merger agent performed a merge → record the sha BEFORE marking
-  // DONE. The orchestrator's merge guard refuses a type='merge' task's DONE
-  // transition without merged_commit_sha: the reverse order would make the
-  // legitimate transition fail (degraded to BLOCKED). The branch can be
-  // cleaned up afterward via `timon worktree dispose`, the audit trail
-  // remains via the sha + DB events.
-  if (mergedSha) {
-    await http('POST', `/api/tasks/${id}/merged-sha`, { sha: mergedSha });
-  }
+  // The merge sha travels in the closing request itself: the route checks
+  // it with the output, the comment and the merge proof before any write,
+  // then stores it BEFORE the status (the merge guard refuses DONE on a
+  // type='merge' task without one). Sent apart, a sha would be kept while
+  // the closing that carried it is refused.
   const update = { status: 'DONE', done_comment: comment };
+  if (mergedSha) update.merged_commit_sha = mergedSha;
   if (summary) update.done_summary = summary;
   if (output !== undefined) update.output = output;
   await http('PUT', `/api/tasks/${id}`, update);

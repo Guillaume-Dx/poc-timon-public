@@ -10,6 +10,8 @@
  *     and no doc is created although the project has a librarian;
  *   - the review loop capped at 2: the root goes BLOCKED, no third iteration;
  *   - a malformed output is refused with the field named, then accepted;
+ *   - `timon task done --merged-sha --output-file` with a refused output
+ *     leaves the merge sha unchanged, then closes once the output is right;
  *   - a pipeline with no review merges right after its code step;
  *   - an automatic close cannot satisfy a required field;
  *   - the catch-up rule recreates a lost next step, within its bounds.
@@ -22,11 +24,13 @@ import '../tests/helpers/no-load-gate.js';
 import { after, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import express from 'express';
 import { CHAIN_DONE, dbApi, type TaskRow } from './db.js';
 import { writeRoles } from './projects.js';
@@ -333,6 +337,50 @@ test('a built-in task refuses an output: built-in closings are unchanged', async
   const r = await post(id, { comment: 'done', output: { anything: 1 } });
   assert.equal(r.status, 400);
   assert.equal(r.json.code, 'step_output_unexpected');
+});
+
+const CLI = fileURLToPath(new URL('../bin/timon', import.meta.url));
+
+/** Runs the real `timon` CLI against the test routes, as the agent token. */
+async function runCli(argv: string[]): Promise<{ code: number; err: string }> {
+  const env: NodeJS.ProcessEnv = {
+    ...process.env, TIMON_HOME: mkdtempSync(join(tmpdir(), 'timon-user-flow-cli-')), TIMON_API: api, TIMON_API_TOKEN: 'user-flow-test',
+  };
+  for (const key of ['TIMON_MISSION_ID', 'TIMON_TRACE_ID', 'TIMON_AGENT', 'TIMON_PROJECT']) delete env[key];
+  const child = spawn(process.execPath, [CLI, ...argv], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let err = '';
+  child.stderr.on('data', (c: Buffer) => { err += String(c); });
+  return await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => { child.kill(); reject(new Error('CLI timeout')); }, 15_000);
+    child.on('error', (e) => { clearTimeout(timer); reject(e); });
+    child.on('exit', (code) => { clearTimeout(timer); resolve({ code: code ?? 0, err }); });
+  });
+}
+
+test('timon task done --merged-sha with a refused output records no sha, then a valid closing does', async () => {
+  const code = mkCode('Fix the header', DIRECT);
+  commitWork(code.wt, 'header');
+  await close(code.id, { comment: 'header fixed' });
+  const merge = only(childrenOf(code.id, 'merge'), 'merge on the code task');
+  const tip = landOnMain(code.branch);
+  const dir = mkdtempSync(join(tmpdir(), 'timon-user-flow-output-'));
+  const bad = join(dir, 'bad.json');
+  const good = join(dir, 'good.json');
+  writeFileSync(bad, JSON.stringify({ merged_sha: tip, landed_by: 'me' }));
+  writeFileSync(good, JSON.stringify({ merged_sha: tip }));
+
+  const refused = await runCli(['task', 'done', merge.id, '--comment', 'merged', '--merged-sha', tip, '--output-file', bad]);
+  assert.notEqual(refused.code, 0, 'the CLI reports the refusal');
+  assert.match(refused.err, /step_output_invalid/);
+  const untouched = dbApi.getTask(merge.id)!;
+  assert.equal(untouched.merged_commit_sha, null, 'a contract refusal leaves the merge proof unchanged');
+  assert.equal(untouched.status, 'PENDING', 'nor the status');
+
+  const accepted = await runCli(['task', 'done', merge.id, '--comment', 'merged', '--merged-sha', tip, '--output-file', good]);
+  assert.equal(accepted.code, 0, accepted.err);
+  const closed = await chained(merge.id);
+  assert.equal(closed.status, 'DONE');
+  assert.equal(closed.merged_commit_sha, tip);
 });
 
 test('a pipeline with no review merges right after the code step, and releases a dependent at the merge', async () => {
