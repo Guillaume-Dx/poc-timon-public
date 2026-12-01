@@ -40,6 +40,9 @@ export type CanvasArrow = {
   adjacent: boolean;
   /** The bound of a loop (`maxIterations` of the step it leaves). */
   max?: number;
+  /** Set when the definition declares the transition but the daemon does not
+   *  run it (see `transitionRuns`): the canvas draws it as declared only. */
+  declared?: true;
 };
 
 export function canvasArrows(pipeline: Pick<KanbanPipelineView, 'steps'>): CanvasArrow[] {
@@ -53,12 +56,13 @@ export function canvasArrows(pipeline: Pick<KanbanPipelineView, 'steps'>): Canva
     if (fail && index.has(fail)) {
       // Only a `fail` may go back (the schema refuses any other backward
       // transition), and only going back counts against `maxIterations`.
-      arrows.push(failGoesBack(pipeline, step)
+      const arrow: CanvasArrow = failGoesBack(pipeline, step)
         ? { from: step.id, to: fail, kind: 'loop', adjacent: false, max: step.maxIterations }
-        : { from: step.id, to: fail, kind: 'fail', adjacent: false });
+        : { from: step.id, to: fail, kind: 'fail', adjacent: false };
+      arrows.push(transitionRuns(pipeline, step, 'fail') ? arrow : { ...arrow, declared: true });
     }
     const timeout = step.on.timeout;
-    if (timeout && index.has(timeout)) arrows.push({ from: step.id, to: timeout, kind: 'timeout', adjacent: false });
+    if (timeout && index.has(timeout)) arrows.push({ from: step.id, to: timeout, kind: 'timeout', adjacent: false, declared: true });
   });
   return arrows;
 }
@@ -73,6 +77,50 @@ export function failGoesBack(pipeline: Pick<KanbanPipelineView, 'steps'>, step: 
   if (!target) return false;
   const to = pipeline.steps.findIndex((s) => s.id === target);
   return to >= 0 && to < pipeline.steps.indexOf(step);
+}
+
+/**
+ * Does the daemon run this declared transition of the step? A definition may
+ * declare more than the daemon executes today; the editor draws what is
+ * declared and says what is not run. As `verification-loop.ts` reads it:
+ *  - `pass`: run (the next step is created, within the kinds' own rules);
+ *  - `fail`: only a review fails, and its readable `changes_requested`
+ *    verdict only ever creates a code step (the repair loop); a `fail` to any
+ *    other step is skipped and the chain stops there;
+ *  - `timeout`: nothing in the daemon reads it yet.
+ */
+export function transitionRuns(
+  pipeline: Pick<KanbanPipelineView, 'steps'>,
+  step: PipelineStepView,
+  outcome: 'pass' | 'fail' | 'timeout',
+): boolean {
+  const target = step.on[outcome];
+  if (!target) return false;
+  if (outcome === 'pass') return true;
+  if (outcome === 'timeout') return false;
+  return step.kind === 'review' && pipeline.steps.find((s) => s.id === target)?.kind === 'code';
+}
+
+/**
+ * What the daemon does when the step's proof is not met:
+ *  - `loop`: a review sent back to its code step, bounded by `maxIterations`;
+ *  - `forward`: a review whose `fail` creates a code step placed after it;
+ *  - `end`: a review whose `changes_requested` verdict has no `fail`: the
+ *    chain stops after it, nothing is blocked;
+ *  - `declared`: the same stop, but the definition declares a `fail` the
+ *    daemon does not run (see `transitionRuns`);
+ *  - `block`: any other kind (a merge without a real sha is refused or
+ *    blocked by its own guard).
+ * An unreadable review verdict is apart: the review itself is blocked.
+ */
+export type ProofOtherwise = 'loop' | 'forward' | 'end' | 'declared' | 'block';
+
+export function proofOtherwise(pipeline: Pick<KanbanPipelineView, 'steps'>, step: PipelineStepView): ProofOtherwise {
+  if (step.kind !== 'review') return 'block';
+  if (!step.on.fail) return 'end';
+  if (!transitionRuns(pipeline, step, 'fail')) return 'declared';
+  // A code step placed after the review: created, with no round count.
+  return failGoesBack(pipeline, step) ? 'loop' : 'forward';
 }
 
 /** The step a pass leads to, or null at the end of the chain. */

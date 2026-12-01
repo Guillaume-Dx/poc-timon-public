@@ -10,6 +10,11 @@
     "stepTitle": "{kind} · {id}",
     "runnerRole": "role {role}",
     "runnerAgent": "role {role} → {agent}",
+    "builtinName": {
+      "full": "Code, review, merge, doc",
+      "code-self": "Code and self-merge",
+      "code-group": "Code in parts, one grouped merge"
+    },
     "kind": {
       "code": "Code",
       "review": "Review",
@@ -41,12 +46,14 @@
       "pass": "→ pass",
       "fail": "→ fail",
       "back": "⇢ back",
-      "timeout": "⇢ timeout"
+      "timeout": "⇢ timeout",
+      "declared": "faded: declared, not run yet"
     },
     "arrow": {
       "max": "max {max}",
       "fail": "fail",
-      "timeout": "timeout"
+      "timeout": "timeout",
+      "notRun": "not run"
     },
     "port": {
       "pass": "pass",
@@ -134,12 +141,16 @@
       "noProof": "No proof: the step passes once its contract is handed over.",
       "otherwiseBack": "Otherwise: back to {step}, at most {max} rounds, then the task is blocked",
       "otherwiseForward": "Otherwise: on to {step}",
+      "otherwiseEnd": "Otherwise: the chain stops after this review, nothing follows",
+      "otherwiseDeclared": "Otherwise: the chain stops after this review. The step declares a way on to {step}, which the daemon does not run yet",
       "otherwiseBlock": "Otherwise: the task is blocked",
+      "unreadableBlocks": "No readable verdict: the review is blocked",
       "then": "Then",
       "end": "end",
       "endOfChain": "end of the chain",
       "endOfJob": "end of the job",
       "maxRounds": "max {max} rounds",
+      "declaredOnly": "declared, not run yet",
       "terminalNote": "Reaching the end of this step releases the tasks that wait on the chain."
     }
   }

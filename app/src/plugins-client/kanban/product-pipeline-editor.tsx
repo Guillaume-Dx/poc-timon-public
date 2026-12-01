@@ -3,11 +3,11 @@
 import { useCallback, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import { BookOpen, Code2, GitMerge, Lock, SearchCheck, type LucideIcon } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import { t } from '@/lib/i18n';
+import { hasKey, t } from '@/lib/i18n';
 import { usePipelineEditor, type PipelineEditorValue } from './pipeline-editor-context';
 import {
-  canvasArrows, canvasLayout, chainSummary, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofText, stepBehaviours,
-  type CanvasArrow, type CanvasArrowKind,
+  canvasArrows, canvasLayout, chainSummary, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofOtherwise, proofText,
+  stepBehaviours, transitionRuns, type CanvasArrow, type CanvasArrowKind,
 } from './pipeline-editor-model';
 import type { KanbanPipelineView, PipelineOutputField, PipelineStepKind, PipelineStepView } from './pipeline-types';
 
@@ -20,6 +20,16 @@ const KIND_LOOK: Record<PipelineStepKind, { icon: LucideIcon; tint: string }> = 
 };
 
 const kindLabel = (kind: PipelineStepKind): string => t(`kanbanPipelines.kind.${kind}`);
+
+/**
+ * The name shown for a pipeline. A built-in's name is the daemon's English
+ * label, so it is translated by the built-in's id; an account's pipeline keeps
+ * the name its author gave it, in whatever language.
+ */
+function pipelineName(pipeline: Pick<KanbanPipelineView, 'id' | 'name' | 'builtin'>): string {
+  const key = `kanbanPipelines.builtinName.${pipeline.id}`;
+  return pipeline.builtin && hasKey(key) ? t(key) : pipeline.name;
+}
 
 /** "Code", or "Code · group-merge" when the step's id says more than its kind. */
 function stepTitle(step: PipelineStepView): string {
@@ -74,7 +84,7 @@ function ListItem({ pipeline, active, onSelect }: { pipeline: KanbanPipelineView
           active ? 'bg-primary/12 text-foreground' : 'hover:bg-muted/60',
         )}
       >
-        <span className="text-[13px] font-semibold">{pipeline.name}</span>
+        <span className="text-[13px] font-semibold">{pipelineName(pipeline)}</span>
         <span className="text-[11.5px] text-muted-foreground">
           {job ? t('kanbanPipelines.list.chainWithJob', { part: words, job }) : words}
         </span>
@@ -209,17 +219,22 @@ function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, 
         // A step has one transition per outcome, and each outcome its own
         // kind: a fail and a timeout to the same step stay two arrows.
         const key = `${arrow.kind}:${arrow.from}:${arrow.to}`;
+        // Declared but not run by the daemon: drawn faded, its word says so.
+        const declared = arrow.declared === true;
+        const notRun = declared ? ` · ${t('kanbanPipelines.arrow.notRun')}` : '';
+        const look = { 'data-arrow': arrow.kind, 'data-arrow-from': arrow.from, 'data-arrow-to': arrow.to,
+          'data-declared': declared ? 'true' : undefined, opacity: declared ? 0.5 : undefined };
         if (arrow.kind === 'loop') {
           left += 1;
           const ax = a?.left ?? 0;
           const bx = b?.left ?? 0;
           const lx = Math.min(ax, bx) - 18 - left * 16;
           return (
-            <g key={key} data-arrow="loop" data-arrow-from={arrow.from} data-arrow-to={arrow.to}>
+            <g key={key} {...look}>
               <path d={`M${ax} ${ay} C${lx} ${ay},${lx} ${by},${bx - 2} ${by}`} stroke={ARROW_TINT.loop} strokeWidth="1.4"
                 strokeDasharray="5 3" fill="none" markerEnd="url(#kp-arrow-loop)" />
               <text x={lx - 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT.loop} fontSize="10.5" textAnchor="end">
-                {t('kanbanPipelines.arrow.max', { max: arrow.max ?? 0 })}
+                {t('kanbanPipelines.arrow.max', { max: arrow.max ?? 0 })}{notRun}
               </text>
             </g>
           );
@@ -230,11 +245,11 @@ function Arcs({ arrows, boxes }: { arrows: CanvasArrow[]; boxes: Record<string, 
         const rx = Math.max(ax, bx) + 18 + right * 16;
         const label = ARC_LABEL[arrow.kind];
         return (
-          <g key={key} data-arrow={arrow.kind} data-arrow-from={arrow.from} data-arrow-to={arrow.to}>
+          <g key={key} {...look}>
             <path d={`M${ax} ${ay} C${rx} ${ay},${rx} ${by},${bx + 2} ${by}`} stroke={ARROW_TINT[arrow.kind]} strokeWidth="1.4"
-              strokeDasharray={arrow.kind === 'timeout' ? '2 3' : undefined} fill="none" markerEnd={`url(#kp-arrow-${arrow.kind})`} />
+              strokeDasharray={arrow.kind === 'timeout' || declared ? '2 3' : undefined} fill="none" markerEnd={`url(#kp-arrow-${arrow.kind})`} />
             {label && (
-              <text x={rx + 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT[arrow.kind]} fontSize="10.5">{t(label)}</text>
+              <text x={rx + 4} y={(ay + by) / 2 + 4} fill={ARROW_TINT[arrow.kind]} fontSize="10.5">{t(label)}{notRun}</text>
             )}
           </g>
         );
@@ -377,11 +392,17 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
   // Only a fail that goes back is a loop, and only a loop has a round limit.
   const loops = !!fail && failGoesBack(pipeline, step);
   const timeout = byId(step.on.timeout);
-  const otherwise = !fail
-    ? t('kanbanPipelines.inspector.otherwiseBlock')
-    : loops
-      ? t('kanbanPipelines.inspector.otherwiseBack', { step: stepTitle(fail), max: step.maxIterations })
-      : t('kanbanPipelines.inspector.otherwiseForward', { step: stepTitle(fail) });
+  const failRuns = transitionRuns(pipeline, step, 'fail');
+  // What the daemon does, not only what the definition declares.
+  const unmet = proofOtherwise(pipeline, step);
+  const failName = fail ? stepTitle(fail) : '';
+  const otherwise = {
+    loop: () => t('kanbanPipelines.inspector.otherwiseBack', { step: failName, max: step.maxIterations }),
+    forward: () => t('kanbanPipelines.inspector.otherwiseForward', { step: failName }),
+    end: () => t('kanbanPipelines.inspector.otherwiseEnd'),
+    declared: () => t('kanbanPipelines.inspector.otherwiseDeclared', { step: failName }),
+    block: () => t('kanbanPipelines.inspector.otherwiseBlock'),
+  }[unmet]();
 
   return (
     <aside data-pipeline-inspector={step.id} aria-label={t('kanbanPipelines.inspector.label')}
@@ -462,9 +483,13 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
         {step.proof.length ? step.proof.map((proof, i) => {
           const { key, vars } = proofText(proof);
           return (
-            <div key={i} data-proof={proof.id} data-otherwise={!fail ? 'block' : loops ? 'loop' : 'fail'} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+            <div key={i} data-proof={proof.id} data-otherwise={unmet} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
               <span className="font-medium">{t(key, vars)}</span>
               <span className="text-[11.5px] text-muted-foreground">{otherwise}</span>
+              {/* A verdict that cannot be read is not a failed one: the review's own guard blocks it. */}
+              {proof.id === 'review_verdict' && (
+                <span data-unreadable className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.inspector.unreadableBlocks')}</span>
+              )}
             </div>
           );
         }) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.noProof')}</p>}
@@ -477,8 +502,10 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
           {next ? stepTitle(next) : t('kanbanPipelines.inspector.end')}
         </Row>
         {fail && (
-          <Row aside={loops ? t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations }) : null}>
-            <span data-then={loops ? 'loop' : 'fail'} className="font-medium text-destructive">
+          <Row aside={!failRuns
+            ? t('kanbanPipelines.inspector.declaredOnly')
+            : loops ? t('kanbanPipelines.inspector.maxRounds', { max: step.maxIterations }) : null}>
+            <span data-then={loops ? 'loop' : 'fail'} data-declared={failRuns ? undefined : 'true'} className="font-medium text-destructive">
               {t(loops ? 'kanbanPipelines.port.back' : 'kanbanPipelines.port.fail')}
             </span>
             {' → '}
@@ -486,8 +513,8 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
           </Row>
         )}
         {timeout && (
-          <Row>
-            <span data-then="timeout" className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
+          <Row aside={t('kanbanPipelines.inspector.declaredOnly')}>
+            <span data-then="timeout" data-declared="true" className="font-medium text-muted-foreground">{t('kanbanPipelines.port.timeout')}</span>
             {' → '}
             {stepTitle(timeout)}
           </Row>
@@ -507,12 +534,14 @@ const LEGEND: ReadonlyArray<{ kind: CanvasArrowKind; key: string; tone: string }
 ];
 
 function Legend({ pipeline }: { pipeline: KanbanPipelineView }): ReactElement | null {
-  const drawn = new Set(canvasArrows(pipeline).map((a) => a.kind));
+  const arrows = canvasArrows(pipeline);
+  const drawn = new Set(arrows.map((a) => a.kind));
   const entries = LEGEND.filter((e) => drawn.has(e.kind));
   if (!entries.length) return null;
   return (
     <span data-legend className="ml-auto flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-muted-foreground">
       {entries.map((e) => <span key={e.kind} data-legend-kind={e.kind} className={e.tone}>{t(e.key)}</span>)}
+      {arrows.some((a) => a.declared) && <span data-legend-kind="declared" className="opacity-60">{t('kanbanPipelines.legend.declared')}</span>}
     </span>
   );
 }
@@ -547,7 +576,7 @@ export function ProductPipelineEditor(): ReactElement | null {
         ) : (
           <>
             <header className="flex flex-wrap items-center gap-2 px-5 pt-4">
-              <h2 className="m-0 text-[16px] font-semibold">{pipeline.name}</h2>
+              <h2 className="m-0 text-[16px] font-semibold">{pipelineName(pipeline)}</h2>
               <Chip>{t(pipeline.builtin ? 'kanbanPipelines.badge.builtin' : 'kanbanPipelines.badge.mine')}</Chip>
               <Chip>{t('kanbanPipelines.readOnly')}</Chip>
               <Legend pipeline={pipeline} />

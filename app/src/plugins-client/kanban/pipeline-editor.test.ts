@@ -62,10 +62,31 @@ function userPipeline(): KanbanPipelineView {
 }
 
 /**
- * A failed review skips the merge and goes on to the doc, and so does a review
- * that times out: a forward `fail` (no loop, no round limit, whatever
- * `maxIterations` says) and a `timeout` to the same step. Valid for the daemon
- * (`pipeline-definition.ts` only refuses a backward pass or timeout).
+ * A review with no `fail`: its `changes_requested` verdict ends the chain
+ * (the daemon skips, nothing is blocked).
+ */
+function noRepairPipeline(): KanbanPipelineView {
+  return {
+    id: 'review-once', name: 'Review once, no repair', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2,
+    steps: [
+      step('code', 'code', { on: { pass: 'review' } }),
+      step('review', 'review', {
+        output: { verdict: { type: 'enum', values: ['pass', 'changes_requested'], required: true } },
+        proof: [{ id: 'review_verdict', field: 'verdict', equals: 'pass' }],
+        on: { pass: 'merge' },
+      }),
+      step('merge', 'merge', { terminal: true }),
+    ],
+  };
+}
+
+/**
+ * A failed review declared to skip the merge and go on to the doc, and so a
+ * review that times out: a forward `fail` (no loop, no round limit, whatever
+ * `maxIterations` says) and a `timeout` to the same step. Valid for the
+ * schema (`pipeline-definition.ts` only refuses a backward pass or timeout),
+ * but the daemon runs neither: a readable `changes_requested` only ever
+ * creates a code step (`verification-loop.ts`), and nothing reads a timeout.
  */
 function forwardFailPipeline(): KanbanPipelineView {
   return {
@@ -83,8 +104,11 @@ function forwardFailPipeline(): KanbanPipelineView {
   };
 }
 
-async function mount(plugins: unknown[] = []) {
+async function mount(plugins: unknown[] = [], options: { renameBuiltins?: boolean } = {}) {
   const { builtins, behaviours } = await daemon();
+  // The names the daemon sends are its English labels: the editor must show
+  // its own translated label for a built-in, whatever the daemon sent.
+  const served = options.renameBuiltins ? builtins.map((p) => ({ ...p, name: `daemon label ${p.id}` })) : builtins;
   const { JSDOM } = await import('jsdom');
   const dom = new JSDOM('<div id="root"></div>', { url: 'http://localhost/kanban/pipelines?project=acme', pretendToBeVisual: true });
   const saved = new Map<string, PropertyDescriptor | undefined>();
@@ -107,7 +131,7 @@ async function mount(plugins: unknown[] = []) {
     requests.push(url);
     if (url === '/api/ui/plugins') return Response.json({ plugins });
     // The daemon's order: the built-ins, then the account's own.
-    if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...builtins, forwardFailPipeline(), userPipeline()] });
+    if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...served, forwardFailPipeline(), userPipeline(), noRepairPipeline()] });
     if (url === '/api/ui/projects/acme/roles') {
       // As the daemon answers it: `doc` names the librarian the doc-task creator picks.
       return Response.json({ roles: {}, resolved: {
@@ -201,12 +225,24 @@ test('the model draws the three built-ins exactly as the daemon defines them', a
   assert.deepEqual(model.canvasArrows(skip), [
     { from: 'code', to: 'review', kind: 'pass', adjacent: true },
     { from: 'review', to: 'merge', kind: 'pass', adjacent: true },
-    { from: 'review', to: 'doc', kind: 'fail', adjacent: false },
-    { from: 'review', to: 'doc', kind: 'timeout', adjacent: false },
+    { from: 'review', to: 'doc', kind: 'fail', adjacent: false, declared: true },
+    { from: 'review', to: 'doc', kind: 'timeout', adjacent: false, declared: true },
     { from: 'merge', to: 'doc', kind: 'pass', adjacent: true },
   ]);
   assert.equal(model.failGoesBack(skip, skip.steps[1]!), false);
   assert.equal(model.failGoesBack(full, full.steps[1]!), true);
+
+  // What the daemon does when a review's proof is not met: the repair loop
+  // when it fails back to code, a stop when it declares no fail or a fail the
+  // daemon does not run; any other kind is blocked by its own guard.
+  assert.equal(model.proofOtherwise(full, full.steps[1]!), 'loop');
+  assert.equal(model.transitionRuns(full, full.steps[1]!, 'fail'), true);
+  assert.equal(model.proofOtherwise(skip, skip.steps[1]!), 'declared');
+  assert.equal(model.transitionRuns(skip, skip.steps[1]!, 'fail'), false);
+  assert.equal(model.transitionRuns(skip, skip.steps[1]!, 'timeout'), false);
+  const once = noRepairPipeline();
+  assert.equal(model.proofOtherwise(once, once.steps[1]!), 'end');
+  assert.equal(model.proofOtherwise(full, full.steps[2]!), 'block');
 });
 
 test('the page lists the built-ins then the account\'s own, and draws each built-in from its definition', async () => {
@@ -216,7 +252,7 @@ test('the page lists the built-ins then the account\'s own, and draws each built
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'the full pipeline on the canvas');
     assert.deepEqual(
       Array.from(document.querySelectorAll('[data-pipeline-item]')).map((el) => el.getAttribute('data-pipeline-item')),
-      ['full', 'code-self', 'code-group', 'review-twice', 'skip-merge'],
+      ['full', 'code-self', 'code-group', 'review-once', 'review-twice', 'skip-merge'],
     );
 
     // full: one stack of four cards, three green connectors, the loop back to code with its bound.
@@ -273,6 +309,8 @@ test('clicking a step shows it in the read-only inspector, a user pipeline inclu
       ['verdict', 'findings', 'suggested_fixes']);
     assert.ok(text.includes('Choice: pass · changes_requested'));
     assert.ok(text.includes('Otherwise: back to Code, at most 3 rounds, then the task is blocked'));
+    assert.equal(inspector.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
+    assert.equal(inspector.querySelector('[data-then="loop"]')?.hasAttribute('data-declared'), false, 'the repair loop runs');
     assert.ok(text.includes('max 3 rounds'));
     assert.equal(inspector.querySelector('[data-then="loop"]')?.textContent, 'back');
     assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'loop');
@@ -298,7 +336,7 @@ test('clicking a step shows it in the read-only inspector, a user pipeline inclu
   }
 });
 
-test('a forward fail and a timeout to the same step are two outcomes, neither of them a loop', async () => {
+test('a forward fail and a timeout to the same step are two declared outcomes, neither of them a loop nor a promise', async () => {
   const m = await mount();
   const errors: unknown[][] = [];
   const consoleError = console.error;
@@ -309,17 +347,21 @@ test('a forward fail and a timeout to the same step are two outcomes, neither of
     await m.click(document.querySelector('[data-pipeline-item="skip-merge"]'));
     await m.until(() => !!document.querySelector('[data-pipeline-canvas="skip-merge"]'), 'the forward-fail pipeline');
 
-    // Canvas: two arcs from the review to the doc, each with its own word, no loop, no bound.
+    // Canvas: two arcs from the review to the doc, each with its own word, no
+    // loop, no bound, both drawn as declared but not run by the daemon.
     const fail = document.querySelector('g[data-arrow="fail"][data-arrow-from="review"][data-arrow-to="doc"]');
     const timeout = document.querySelector('g[data-arrow="timeout"][data-arrow-from="review"][data-arrow-to="doc"]');
-    assert.equal(fail?.textContent, 'fail');
-    assert.equal(timeout?.textContent, 'timeout');
+    assert.equal(fail?.textContent, 'fail · not run');
+    assert.equal(timeout?.textContent, 'timeout · not run');
+    assert.equal(fail?.getAttribute('data-declared'), 'true');
+    assert.equal(timeout?.getAttribute('data-declared'), 'true');
     assert.equal(document.querySelectorAll('g[data-arrow="loop"]').length, 0);
     assert.equal(document.querySelector('[data-pipeline-canvas]')!.textContent?.includes('max'), false);
     assert.deepEqual(Array.from(document.querySelectorAll('[data-legend-kind]')).map((el) => el.getAttribute('data-legend-kind')),
-      ['pass', 'fail', 'timeout']);
+      ['pass', 'fail', 'timeout', 'declared']);
 
-    // Inspector: "fail → Doc" with no round limit, "timeout → Doc", and the proof's otherwise goes on.
+    // Inspector: "fail → Doc" and "timeout → Doc" as declared only, no round
+    // limit, and the proof promises no hop: the chain stops after the review.
     await m.click(card('review'));
     await m.until(() => !!document.querySelector('[data-pipeline-inspector="review"]'), 'the review in the inspector');
     const inspector = document.querySelector<HTMLElement>('[data-pipeline-inspector="review"]')!;
@@ -328,11 +370,70 @@ test('a forward fail and a timeout to the same step are two outcomes, neither of
     assert.equal(inspector.querySelector('[data-then="timeout"]')?.textContent, 'timeout');
     const text = inspector.textContent ?? '';
     assert.equal(text.includes('rounds'), false, 'a forward fail has no round limit');
-    assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'fail');
-    assert.ok(text.includes('Otherwise: on to Doc'));
+    assert.equal(inspector.querySelector('[data-then="fail"]')?.getAttribute('data-declared'), 'true');
+    assert.equal(inspector.querySelector('[data-then="timeout"]')?.getAttribute('data-declared'), 'true');
+    assert.ok(text.includes('declared, not run yet'));
+    assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'declared');
+    assert.ok(text.includes('Otherwise: the chain stops after this review. The step declares a way on to Doc, which the daemon does not run yet'));
+    assert.equal(text.includes('Otherwise: on to Doc'), false, 'no promise of a hop the daemon does not make');
+    assert.equal(inspector.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
     assert.equal(errors.some((args) => String(args[0]).includes('same key')), false, 'each arrow has its own key');
   } finally {
     console.error = consoleError;
+    await m.unmount();
+  }
+});
+
+test('a review with no fail ends the chain on changes requested, and blocks only on an unreadable verdict', async () => {
+  const m = await mount();
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'the editor');
+    await m.click(document.querySelector('[data-pipeline-item="review-once"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-once"]'), 'the no-repair pipeline');
+    assert.equal(document.querySelectorAll('g[data-arrow]').length, 0, 'no fail arc, no loop');
+    await m.click(card('review'));
+    await m.until(() => !!document.querySelector('[data-pipeline-inspector="review"]'), 'the review in the inspector');
+    const inspector = document.querySelector<HTMLElement>('[data-pipeline-inspector="review"]')!;
+    const proof = inspector.querySelector('[data-proof]')!;
+    assert.equal(proof.getAttribute('data-otherwise'), 'end');
+    const text = proof.textContent ?? '';
+    assert.ok(text.includes('Otherwise: the chain stops after this review, nothing follows'));
+    assert.equal(text.includes('Otherwise: the task is blocked'), false, 'a readable changes_requested blocks nothing');
+    assert.equal(proof.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
+    assert.equal(inspector.querySelector('[data-then="fail"], [data-then="loop"]'), null);
+
+    // A merge without a real sha is blocked by the merge's own guard.
+    await m.click(document.querySelector('[data-pipeline-item="full"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'full again');
+    await m.click(card('merge'));
+    await m.until(() => !!document.querySelector('[data-pipeline-inspector="merge"]'), 'the merge in the inspector');
+    const merge = document.querySelector('[data-pipeline-inspector="merge"] [data-proof]')!;
+    assert.equal(merge.getAttribute('data-otherwise'), 'block');
+    assert.ok(merge.textContent?.includes('Otherwise: the task is blocked'));
+    assert.equal(merge.querySelector('[data-unreadable]'), null);
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a built-in shows its translated name, an account\'s pipeline the name its author gave it', async () => {
+  const m = await mount([], { renameBuiltins: true });
+  try {
+    await m.render();
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="full"]'), 'the editor');
+    const listName = (id: string) => document.querySelector(`[data-pipeline-item="${id}"] span`)?.textContent;
+    assert.equal(listName('full'), 'Code, review, merge, doc');
+    assert.equal(listName('code-self'), 'Code and self-merge');
+    assert.equal(listName('code-group'), 'Code in parts, one grouped merge');
+    assert.equal(listName('review-twice'), 'Review twice');
+    assert.equal(document.querySelector('[data-pipeline-editor] h2')?.textContent, 'Code, review, merge, doc');
+    assert.equal(document.body.textContent?.includes('daemon label'), false, 'the daemon\'s English label is never shown');
+
+    await m.click(document.querySelector('[data-pipeline-item="review-twice"]'));
+    await m.until(() => !!document.querySelector('[data-pipeline-canvas="review-twice"]'), 'the user pipeline');
+    assert.equal(document.querySelector('[data-pipeline-editor] h2')?.textContent, 'Review twice');
+  } finally {
     await m.unmount();
   }
 });
@@ -363,7 +464,9 @@ test('the slot is declared at boot, and an empty slot still paints the product\'
     assert.equal(m.slots.slotKind('kanban.pipeline.editor'), 'single');
     await m.render();
     await m.until(() => !!document.querySelector('[data-pipeline-canvas]'), 'the product editor');
-    const dispose = m.registerProduct();
+    // The host listens to the slot: registering re-renders it, so inside act.
+    let dispose = () => {};
+    await m.React.act(async () => { dispose = m.registerProduct(); });
     assert.equal(m.slots.slotEntries('kanban.pipeline.editor')[0]?.fallback, true);
     await m.until(() => !!document.querySelector('[data-pipeline-canvas]'), 'the product editor through the slot');
     await m.React.act(async () => { dispose(); });
@@ -401,7 +504,7 @@ test('a plugin takes the editor, reads its state, calls the host, and its remova
     await m.loader.syncClientPlugins();
     assert.equal(m.occupants()[0], 'acme-pipeline-editor', 'the replacement wins over the fallback');
     await m.render();
-    await m.until(() => document.querySelectorAll('[data-acme-pick]').length === 5, 'the replacement with the pipelines');
+    await m.until(() => document.querySelectorAll('[data-acme-pick]').length === 6, 'the replacement with the pipelines');
     assert.equal(document.querySelector('[data-pipeline-canvas]'), null, 'the product editor is not painted under it');
     const last = seen.filter((v): v is PipelineEditorValue => !!v).at(-1)!;
     assert.equal(last.readOnly, true);
