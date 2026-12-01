@@ -86,7 +86,7 @@ const dry = await ctx.triggers.test(trigger.id, { payload: { order: { id: 7 } } 
 ## Pipelines
 
 :::caution Deprecated
-`ctx.pipelines`, the `pipelines:read`, `pipelines:write` and `pipelines:run` permissions and the `pipeline_*` events are deprecated: [Kanban pipelines](../usage/kanban.md#custom-pipelines) replace these legacy templates. They keep working unchanged, and a manifest that declares them still installs. Removing them would be a major SDK version.
+`ctx.pipelines`, the `pipelines:read`, `pipelines:write` and `pipelines:run` permissions and the `pipeline_*` events are deprecated: [Kanban pipelines](../usage/kanban.md#custom-pipelines) replace these legacy templates, and your plugin reaches them through `ctx.kanban.pipelines` ([Kanban pipelines](kanban-pipelines.md)). They keep working unchanged, and a manifest that declares them still installs. Removing them would be a major SDK version.
 :::
 
 ```js

@@ -20,7 +20,7 @@ A [Kanban pipeline](../usage/kanban.md#custom-pipelines) says which steps follow
 | `kanban-pipelines:extend` | **Sensitive.** `registerStepKind`, `registerProof` |
 | `approvals:read` | `ctx.approvals.list`; the `approval_pending` and `approval_resolved` events |
 
-None of them is implied by the deprecated `pipelines:*` permissions of `ctx.pipelines`, and none implies them.
+None of them is implied by the `pipelines:*` permissions of the deprecated [`ctx.pipelines`](automations.md#pipelines), and none implies them: `ctx.pipelines` manages the legacy pipeline templates, which Kanban pipelines replace.
 
 ## Read and write your pipelines
 
