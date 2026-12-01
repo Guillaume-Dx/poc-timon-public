@@ -23,10 +23,11 @@ import type { PluginContext } from '@timon-ai/sdk';
 import type { PackExportAgent, PackExportInclude, PackExportPreview, PackExportRequest } from './contract.js';
 import { MANIFEST_MAX_BYTES } from './engine.js';
 import {
-  MANIFEST_FILE, MANIFEST_FORMAT, MANIFEST_VERSION, SKILL_ID_RE, SOURCE_KEY_RE, DOC_NAME_RE, parseManifest,
-  type AgentImportManifest, type ManifestAgent, type ManifestGroup, type ManifestMcpServer, type ManifestRoutine,
-  type ManifestSkill,
+  MANIFEST_FILE, MANIFEST_FORMAT, MANIFEST_VERSION, PIPELINES_MAX, SKILL_ID_RE, SOURCE_KEY_RE, DOC_NAME_RE, TASK_ROLES,
+  parseManifest, type AgentImportManifest, type ManifestAgent, type ManifestGroup, type ManifestMcpServer,
+  type ManifestPipeline, type ManifestRoutine, type ManifestSkill, type TaskRole,
 } from './manifest.js';
+import { createInstallations } from './pack.js';
 import { createRecords } from './records.js';
 import { looksLikePath, sanitizeUrl, scrubText, type ScrubCounts } from './redact.js';
 import { EXPORT_SOURCE_APP, exportSourceRef, packSourceRef } from './source-ref.js';
@@ -43,6 +44,8 @@ export const PACK_VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}(?:-[0-9A-Za-z.-]{1,40
 
 /** The facades the export reads, nothing more. */
 export type ExportContext = Pick<PluginContext, 'agents' | 'skills' | 'mcpServers' | 'memory' | 'storage' | 'log'>;
+/** A team pack also reads the project roles and its own installations' pipelines. */
+export type PackExportContext = ExportContext & Pick<PluginContext, 'projects' | 'pipelines' | 'user'>;
 
 export type ExportErrorCode = 'not_found' | 'too_many' | 'too_large' | 'invalid';
 
@@ -124,10 +127,10 @@ type Policy = { pack: false } | { pack: true; id: string; include: PackExportInc
 type LeftOut = PackExportAgent['leftOut'];
 
 type Collected = {
-  draft: { format: string; version: number; source: { app: string; exportedAt: string }; agents: ManifestAgent[]; groups?: ManifestGroup[]; warnings?: string[] };
+  draft: { format: string; version: number; source: { app: string; exportedAt: string }; agents: ManifestAgent[]; groups?: ManifestGroup[]; warnings?: string[]; roles?: Partial<Record<TaskRole, string>>; pipelines?: ManifestPipeline[] };
   warnings: string[];
   /** Per agent, in the order of `draft.agents`: its name here and what it left behind. */
-  agents: Array<{ name: string; leftOut: LeftOut }>;
+  agents: Array<{ name: string; project: string | null; leftOut: LeftOut }>;
 };
 
 type Selection = ExportRequest | { team: string };
@@ -347,7 +350,7 @@ async function collect(ctx: ExportContext, request: Selection, policy: Policy, n
       // A shared pack names no machine: its refs are the pack's own, still stable across a rename.
       sourceRef: policy.pack ? packSourceRef(policy.id, instance, def) : exportSourceRef(instance, def),
     });
-    summaries.push({ name: def.name, leftOut });
+    summaries.push({ name: def.name, project: def.project ?? null, leftOut });
   }
   if (agents.length === 0) throw new ExportError('invalid', 'There is no agent to export.');
 
@@ -388,7 +391,65 @@ export async function buildExport(ctx: ExportContext, request: ExportRequest, no
 }
 
 /** What a pack carries when the request does not say: only `SOUL.md`, no memory, no secret name. */
-export const PACK_INCLUDE_DEFAULTS: PackExportInclude = { memories: false, identityDocs: false, secretNames: false };
+export const PACK_INCLUDE_DEFAULTS: PackExportInclude = { memories: false, identityDocs: false, secretNames: false, roles: true, pipelines: true };
+
+/**
+ * The project roles the exported agents hold, by agent key: those of each of
+ * their projects, the first project's holder winning a role two of them fill.
+ * A role held by an agent that stays here is not carried.
+ */
+async function rolesOf(ctx: PackExportContext, collected: Collected, warn: (text: string) => void): Promise<Partial<Record<TaskRole, string>>> {
+  const keyOf = new Map(collected.agents.map((a, i) => [a.name.toLowerCase(), collected.draft.agents[i]!.key]));
+  const roles: Partial<Record<TaskRole, string>> = {};
+  for (const slug of new Set(collected.agents.flatMap((a) => (a.project ? [a.project] : [])))) {
+    try {
+      const held = await ctx.projects.roles(slug);
+      for (const role of TASK_ROLES) {
+        const key = held[role] ? keyOf.get(held[role].agent.toLowerCase()) : undefined;
+        if (key && !roles[role]) roles[role] = key;
+      }
+    } catch {
+      warn('The roles of a project could not be read: they are left out.');
+    }
+  }
+  return roles;
+}
+
+/**
+ * The pipelines the account's team pack installations created, when every
+ * step is an exported agent. Only those: of a pipeline it did not create,
+ * this plugin never reads the prompts.
+ */
+async function pipelinesOf(ctx: PackExportContext, collected: Collected, text: (value: string) => string, warn: (text: string) => void): Promise<ManifestPipeline[]> {
+  const ids = new Set((await createInstallations(ctx.storage.kv).list(ctx.user()?.id ?? null)).flatMap((i) => i.pipelines ?? []));
+  if (ids.size === 0) return [];
+  const keyOf = new Map(collected.agents.map((a, i) => [a.name.toLowerCase(), collected.draft.agents[i]!.key]));
+  const out: ManifestPipeline[] = [];
+  try {
+    for (const p of await ctx.pipelines.list()) {
+      if (!p.mine || !ids.has(p.id) || !p.steps.every((s) => keyOf.has(s.agent.toLowerCase()))) continue;
+      if (out.length >= PIPELINES_MAX) {
+        warn(`A pack carries ${PIPELINES_MAX} pipelines at most: the others are left out.`);
+        break;
+      }
+      out.push({
+        name: clip(text(p.name), 200),
+        description: p.description ? clip(text(p.description), 2000) : null,
+        steps: p.steps.map((s) => ({
+          id: s.id,
+          agent: keyOf.get(s.agent.toLowerCase())!,
+          prompt: clip(text(s.prompt), 20_000),
+          ...(s.type ? { type: s.type } : {}),
+          ...(s.deps_on?.length ? { deps_on: s.deps_on } : {}),
+          ...(s.priority !== undefined ? { priority: s.priority } : {}),
+        })),
+      });
+    }
+  } catch {
+    warn('The pipelines could not be read: they are left out.');
+  }
+  return out;
+}
 
 type PackFiles = { preview: PackExportPreview; files: Record<string, Uint8Array> };
 
@@ -427,7 +488,7 @@ function readme(card: PackExportPreview['pack'], agents: PackExportAgent[]): str
  * The team pack of `request`: its files and what they hold, built at once so
  * the preview can never say something the zip does not do.
  */
-async function packFiles(ctx: ExportContext, request: PackExportRequest, defaults: PackExportInclude, now: Date): Promise<PackFiles> {
+async function packFiles(ctx: PackExportContext, request: PackExportRequest, defaults: PackExportInclude, now: Date): Promise<PackFiles> {
   const { pack: card, include: asked } = request;
   if (!PACK_ID_RE.test(card.id)) throw new ExportError('invalid', 'A pack id is 3 to 40 lowercase letters, digits or hyphens.');
   const version = card.version ?? '1.0.0';
@@ -436,6 +497,15 @@ async function packFiles(ctx: ExportContext, request: PackExportRequest, default
   const scrubbed: ScrubCounts = { paths: 0, emails: 0, tokens: 0 };
   const selection: Selection = 'team' in request ? { team: request.team } : 'all' in request ? { all: true } : { agents: request.agents };
   const collected = await collect(ctx, selection, { pack: true, id: card.id, include, scrubbed }, now);
+  const warn = (line: string) => { if (collected.warnings.length < WARNINGS_MAX) collected.warnings.push(clip(line, WARNING_CHARS)); };
+  const roles = include.roles ? await rolesOf(ctx, collected, warn) : {};
+  const pipelines = include.pipelines ? await pipelinesOf(ctx, collected, (value) => scrubText(value, scrubbed), warn) : [];
+  collected.draft = {
+    ...collected.draft,
+    ...(Object.keys(roles).length ? { roles } : {}),
+    ...(pipelines.length ? { pipelines } : {}),
+    ...(collected.warnings.length ? { warnings: collected.warnings } : {}),
+  };
   const { manifest, text } = finish(collected);
 
   const groupOf = new Map((manifest.groups ?? []).flatMap((g) => g.members.map((m) => [m, g.name] as const)));
@@ -491,19 +561,21 @@ async function packFiles(ctx: ExportContext, request: PackExportRequest, default
       include,
       agents,
       scrubbed: { ...scrubbed },
+      roles: { ...manifest.roles },
+      pipelines: (manifest.pipelines ?? []).map((p) => p.name),
       warnings: manifest.warnings ?? [],
     },
   };
 }
 
 /** `export/pack/preview`: what the zip will hold, entry by entry and agent by agent. */
-export async function previewPackExport(ctx: ExportContext, request: PackExportRequest, defaults = PACK_INCLUDE_DEFAULTS, now: Date = new Date()): Promise<PackExportPreview> {
+export async function previewPackExport(ctx: PackExportContext, request: PackExportRequest, defaults = PACK_INCLUDE_DEFAULTS, now: Date = new Date()): Promise<PackExportPreview> {
   return (await packFiles(ctx, request, defaults, now)).preview;
 }
 
 /** `export/pack`: the zip of a pure team pack, `package.json` at its root. Unsigned. */
 export async function buildPackExport(
-  ctx: ExportContext, request: PackExportRequest, defaults = PACK_INCLUDE_DEFAULTS, now: Date = new Date(),
+  ctx: PackExportContext, request: PackExportRequest, defaults = PACK_INCLUDE_DEFAULTS, now: Date = new Date(),
 ): Promise<{ archive: Uint8Array; preview: PackExportPreview }> {
   const { files, preview } = await packFiles(ctx, request, defaults, now);
   return { archive: zipSync(files, { level: 6, mtime: now }), preview };

@@ -11,7 +11,7 @@
  */
 import { useState } from 'react';
 import Link from 'next/link';
-import { Folder, Plus } from 'lucide-react';
+import { Folder, Plus, Workflow } from 'lucide-react';
 import { toast } from 'sonner';
 import { TeamAvatars } from '@/components/team-avatars';
 import { Button } from '@/components/ui/button';
@@ -26,6 +26,13 @@ import {
 } from '@/lib/team-packs';
 
 const SECTION_TITLE = 'm-0 text-[11px] font-semibold uppercase tracking-[0.18em] text-muted-foreground';
+
+/** An entry from an older agent import has no pipeline list; anything malformed shows none. */
+function pipelinesOf(installation: PackInstallation): Array<{ id: string; name: string }> {
+  return Array.isArray(installation.pipelines)
+    ? installation.pipelines.filter((p) => typeof p?.id === 'string' && typeof p.name === 'string')
+    : [];
+}
 
 export function PluginTeamInstallations({ pluginId, label, canInstall }: {
   pluginId: string;
@@ -63,6 +70,20 @@ export function PluginTeamInstallations({ pluginId, label, canInstall }: {
                   date: formatDate(installation.installedAt, { month: 'short', day: 'numeric' }),
                 })}
               </p>
+              {pipelinesOf(installation).length > 0 && (
+                <p className="m-0 mt-1 flex flex-wrap items-center gap-1 text-[11px] text-muted-foreground">
+                  {pipelinesOf(installation).map((pipeline) => (
+                    <Link
+                      key={pipeline.id}
+                      href={`/pipelines?pipeline=${encodeURIComponent(pipeline.id)}`}
+                      className="inline-flex max-w-full items-center gap-1 rounded bg-background/60 px-1.5 py-0.5 hover:bg-muted"
+                    >
+                      <Workflow className="size-3 shrink-0" aria-hidden />
+                      <span className="truncate">{pipeline.name}</span>
+                    </Link>
+                  ))}
+                </p>
+              )}
             </div>
             <Link
               href={`/agents?project=${encodeURIComponent(installation.project)}`}
@@ -94,6 +115,7 @@ function RemoveInstallationDialog({ label, installation, onClose }: {
   const [removeAgents, setRemoveAgents] = useState(false);
   const [busy, setBusy] = useState(false);
   const names = installation?.agents.map((a) => a.name) ?? [];
+  const pipelines = installation ? pipelinesOf(installation).map((p) => p.name) : [];
   const project = installation?.project ?? '';
 
   const confirm = async (): Promise<void> => {
@@ -141,6 +163,11 @@ function RemoveInstallationDialog({ label, installation, onClose }: {
             <span className="min-w-0">
               <span className="block text-[13px] font-medium">{t('pluginsPage.team.removeAgents', { count: names.length })}</span>
               <span className="block text-[11px] text-muted-foreground">{t('pluginsPage.team.removeAgentsHint', { names: names.join(', ') })}</span>
+              {pipelines.length > 0 && (
+                <span className="mt-1 block text-[11px] text-muted-foreground">
+                  {t('pluginsPage.team.removePipelinesHint', { names: pipelines.join(', ') })}
+                </span>
+              )}
             </span>
           </label>
         )}

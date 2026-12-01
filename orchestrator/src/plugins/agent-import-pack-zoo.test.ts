@@ -31,6 +31,10 @@ import { agentDir, TIMON_HOME } from '../paths.js';
 import { getMcp, listMcp } from '../mcp.js';
 import { listTriggerRows } from '../triggers/store.js';
 import { setMcpHostLookupForTest } from '../mcp-url-guard.js';
+import { createRequire } from 'node:module';
+import { deletePipeline, getPipeline, listPipelines, pipelineVisibleTo } from '../pipelines.js';
+import { readRoles } from '../projects.js';
+import { viewerFromRequest } from '../users/identity.js';
 import { mountOfficialProviders } from '../../tests/helpers/official-providers.js';
 
 await mountOfficialProviders();
@@ -127,6 +131,7 @@ async function daemon(packs: Record<string, string>) {
   }));
   const team = async (id: string, auth: Auth): Promise<Answer> => answer(await fetch(`${origin}/api/plugins/${id}/-/team`, { headers: auth }));
   return {
+    origin,
     post,
     team,
     packDir,
@@ -502,4 +507,270 @@ test('a pack staged with another pack\'s document is accepted for the account on
   assert.equal(staged.status, 201);
   const preview = await d.post('preview', ada, { token: staged.body.token, options: { target: newProject() } });
   assert.equal((preview.body.pack as { id: string }).id, 'zoo-label-a');
+});
+
+// PR 2 — roles, variables and pipelines.
+
+const { unzipSync, strFromU8 } = createRequire(new URL('../../../plugins/agent-import/package.json', import.meta.url))('fflate') as {
+  unzipSync(data: Uint8Array): Record<string, Uint8Array>;
+  strFromU8(data: Uint8Array): string;
+};
+
+const PLAIN_EDITOR: Agent = { key: 'editor', displayName: 'Editor', sourceRef: 'editor', instructions: 'Edit.' };
+const PLAIN_WRITER: Agent = { key: 'writer', displayName: 'Writer', sourceRef: 'writer', instructions: 'Write.' };
+/** The documented example (public-docs/docs/plugins/team.md, "Roles, variables and pipelines"). */
+const DRAFT_AND_REVIEW = {
+  name: 'Draft and review',
+  steps: [
+    { id: 'draft', agent: 'writer', prompt: 'Draft {{input.topic}} for {{project.name}}.' },
+    { id: 'review', agent: 'editor', prompt: 'Review the draft.', type: 'review', deps_on: ['draft'] },
+  ],
+};
+const WAY_OF_WORKING = doc([PLAIN_EDITOR, PLAIN_WRITER], { roles: { code: 'writer', review: 'editor' }, pipelines: [DRAFT_AND_REVIEW] });
+
+type PackRef = { id: string; name: string };
+const packOf = (applied: Answer) => applied.body.pack as { project: string; roles: string[]; pipelines: PackRef[] };
+const agentsOf = (applied: Answer) => (applied.body.agents as Array<{ agent: string }>).map((a) => a.agent);
+/** What the Pipelines page and routes see for this account (`viewerFromRequest` on its session). */
+const sessionViewer = (auth: Auth) => {
+  const user = dbApi.getUserById(auth['x-test-user']!)!;
+  return viewerFromRequest({ auth: { kind: 'session', user, isSuperadmin: user.is_superadmin } } as Parameters<typeof viewerFromRequest>[0]);
+};
+const installationsOf = async (d: Daemon, auth: Auth) => {
+  const res = await fetch(`${d.origin}/api/plugins/agent-import/packs`, { headers: auth });
+  return ((await res.json()) as { installations: Array<{ id: string; installation: number; pipelines: PackRef[] }> }).installations;
+};
+
+test('pr2 variables: the documented pipeline example gets {{project.name}} like the agents\' texts', async () => {
+  // team.md shows "Draft {{input.topic}} for {{project.name}}.": a run fills only {{input.…}}, so the install must.
+  const d = await daemon({ 'zoo-var-pipe': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-var-pipe']));
+  const { applied } = await install(d, ada, 'zoo-var-pipe', { target: { ...newProject(), name: 'Novel' } });
+  const [made] = packOf(applied).pipelines;
+  assert.ok(made, JSON.stringify(applied.body));
+  const draft = getPipeline(made.id)!.definition.steps.find((s) => s.id === 'draft')!;
+  assert.equal(draft.prompt, 'Draft {{input.topic}} for Novel.');
+});
+
+test('pr2 variables: one pass, spaced and tripled braces, unclosed and lookalike placeholders; ids and names untouched', async () => {
+  const agent: Agent = {
+    key: 'writer', displayName: 'Writer', sourceRef: 'writer',
+    instructions: [
+      'A={{project.name}}', 'B={{ project.slug }}', 'C={{{team.name}}}', 'D={{project.name', 'E={{project\uFF0Ename}}',
+      'F={{PROJECT.NAME}}', 'G={{agent.name}}', 'H={{env.HOME}}',
+    ].join('\n'),
+    skills: [{ id: 'zoo-var-skill', content: '# For {{project.name}}\n' }],
+    routines: [{ name: 'Morning {{project.name}}', instruction: 'Plan {{project.slug}}.', schedule: { kind: 'daily', time: '08:00' }, enabledInSource: false }],
+  };
+  const d = await daemon({ 'zoo-var-edge': doc([agent]) });
+  const ada = account(installer(['zoo-var-edge']));
+  // A project whose name is itself a placeholder, with markup and a bidi override.
+  const target = { ...newProject(), name: '{{team.name}} <b>x</b> \u202Eevil' };
+  const { applied, preview } = await install(d, ada, 'zoo-var-edge', { target });
+  const [name] = agentsOf(applied);
+  const prompt = getAgent(name!)!.system_prompt;
+  const lines = Object.fromEntries(prompt.split('\n').filter((l) => /^[A-H]=/.test(l)).map((l) => [l[0], l.slice(2)]));
+  assert.deepEqual(lines, {
+    A: target.name, B: target.project, C: '{Zoo zoo-var-edge}', D: '{{project.name',
+    E: '{{project\uFF0Ename}}', F: '{{PROJECT.NAME}}', G: name, H: '{{env.HOME}}',
+  });
+  const unknown = (preview.body.preview as { unknownVariables?: { names: string[] } }).unknownVariables?.names ?? [];
+  assert.deepEqual([...unknown].sort(), ['{{PROJECT.NAME}}', '{{env.HOME}}', '{{project\uFF0Ename}}'].sort());
+  assert.ok((getAgent(name!)!.skills as string[]).some((s) => s.startsWith('zoo-var-skill')), 'the skill id stays');
+  assert.deepEqual(triggersOf(name!).map((t) => t.name), [`${name}: Morning {{project.name}}`], 'a routine name is a name, not a text');
+});
+
+test('pr2 variables: directives at their limit, full of {{project.name}}, never store more than the document may carry', async () => {
+  // 20 000 characters (the manifest's maximum) = 1 250 placeholders, each becoming a 100-character name.
+  const d = await daemon({ 'zoo-var-grow': doc([{ ...PLAIN_WRITER, directives: '{{project.name}}'.repeat(1250) }]) });
+  const ada = account(installer(['zoo-var-grow']));
+  const served = await d.team('zoo-var-grow', ada);
+  const staged = await d.post('pack/stage', ada, { plugin: 'zoo-var-grow', document: served.body.document });
+  const applied = await d.post('apply', ada, { token: staged.body.token, options: { target: { ...newProject(), name: 'n'.repeat(100) }, packSha256: served.body.sha256 } });
+  // A document admission and the preview accepted must install: today the agent fails at apply ("directives: Too big").
+  const results = (applied.body.agents ?? []) as Array<{ agent: string | null; status: string }>;
+  assert.deepEqual(results.map((r) => r.status), ['created'], JSON.stringify(applied.body));
+  assert.ok(String(loadConfig(results[0]!.agent!).directives ?? '').length <= 20_000);
+});
+
+test('pr2 roles: set on the project the installation creates; an orchestrator role or an unknown key never installs', async () => {
+  const d = await daemon({
+    'zoo-roles': WAY_OF_WORKING,
+    'zoo-roles-orch': doc([PLAIN_WRITER], { roles: { orchestrator: 'writer' } }),
+    'zoo-roles-ghost': doc([PLAIN_WRITER], { roles: { code: 'ghost' } }),
+  });
+  const ada = account(installer(['zoo-roles', 'zoo-roles-orch', 'zoo-roles-ghost']));
+  const { applied } = await install(d, ada, 'zoo-roles');
+  const pack = packOf(applied);
+  assert.deepEqual([...pack.roles].sort(), ['code', 'review']);
+  const [editor, writer] = agentsOf(applied);
+  assert.equal(readRoles(pack.project).code?.agent, writer);
+  assert.equal(readRoles(pack.project).review?.agent, editor);
+  for (const id of ['zoo-roles-orch', 'zoo-roles-ghost']) {
+    const served = await d.team(id, ada);
+    if (served.status === 200) assert.notEqual((await d.post('pack/stage', ada, { plugin: id, document: served.body.document })).status, 201, id);
+  }
+});
+
+test('pr2 roles: a role whose agent the person left out is not set, nor its pipeline created', async () => {
+  const d = await daemon({ 'zoo-roles-out': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-roles-out']));
+  const { applied } = await install(d, ada, 'zoo-roles-out', { options: { agents: [{ sourceRef: 'editor', include: false }] } });
+  const pack = packOf(applied);
+  assert.deepEqual(pack.roles, ['code']);
+  assert.equal(readRoles(pack.project).review, undefined);
+  assert.deepEqual(pack.pipelines, []);
+  assert.ok((applied.body.warnings as string[]).some((w) => w.includes('Draft and review')), 'a warning says why');
+});
+
+test('pr2 roles: an existing project keeps its roles, the same new project name twice is refused, a workspace sets none', async () => {
+  const d = await daemon({ 'zoo-roles-keep': WAY_OF_WORKING, 'zoo-roles-ws': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-roles-keep', 'zoo-roles-ws']));
+  const project = packOf((await install(d, ada, 'zoo-roles-keep')).applied).project;
+  const held = readRoles(project);
+  const second = await install(d, ada, 'zoo-roles-keep', { installation: 'new', target: { kind: 'project', project } });
+  assert.deepEqual(packOf(second.applied).roles, []);
+  assert.deepEqual(readRoles(project), held, 'a role held is never replaced silently');
+
+  const served = await d.team('zoo-roles-keep', ada);
+  const staged = await d.post('pack/stage', ada, { plugin: 'zoo-roles-keep', document: served.body.document, installation: 'new' });
+  const again = await d.post('apply', ada, { token: staged.body.token, options: { target: { kind: 'new-project', project }, packSha256: served.body.sha256 } });
+  assert.notEqual(again.status, 200, 'a new project under a taken name');
+  assert.deepEqual(readRoles(project), held);
+
+  const ws = await install(d, ada, 'zoo-roles-ws', {
+    target: { kind: 'workspace', workspace: `zoo-ws-${process.pid}`, createWorkspace: true }, options: { roles: ['code', 'review'] },
+  });
+  assert.deepEqual(packOf(ws.applied).roles, [], 'a workspace installation sets none, even when asked');
+});
+
+test('pr2 removal with its agents: the pipelines go, and no role is left on a trashed agent', async () => {
+  const d = await daemon({ 'zoo-rm-roles': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-rm-roles']));
+  const pack = packOf((await install(d, ada, 'zoo-rm-roles')).applied);
+  assert.equal(pack.pipelines.length, 1);
+  const removed = await d.post('packs/remove', ada, { pack: 'zoo-rm-roles', installation: 1, removeAgents: true });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.equal(getPipeline(pack.pipelines[0]!.id), null, 'the pipeline goes with the agents');
+  const dangling = Object.entries(readRoles(pack.project)).filter(([, spec]) => spec && !getAgent(spec.agent));
+  assert.deepEqual(dangling, [], 'a role on a trashed agent sends the project\'s tasks to nobody');
+});
+
+test('pr2 pipelines: the account that installed the pack sees the pipelines it created', async () => {
+  const d = await daemon({ 'zoo-pipe-see': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-pipe-see']));
+  const [made] = packOf((await install(d, ada, 'zoo-pipe-see')).applied).pipelines;
+  const row = getPipeline(made!.id)!;
+  // The assistant links to /pipelines?pipeline=<id>; the Pipelines routes list what `pipelineVisibleTo` lets through.
+  assert.ok(pipelineVisibleTo(row, sessionViewer(ada)), `owner ${row.owner_user_id}: invisible to the account that installed it`);
+});
+
+test('pr2 pipelines: removal keeping the agents leaves no pipeline out of the account\'s reach', async () => {
+  const d = await daemon({ 'zoo-pipe-orphan': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-pipe-orphan']));
+  const id = packOf((await install(d, ada, 'zoo-pipe-orphan')).applied).pipelines[0]!.id;
+  assert.equal((await d.post('packs/remove', ada, { pack: 'zoo-pipe-orphan', installation: 1 })).status, 200);
+  const row = getPipeline(id);
+  if (row) assert.ok(pipelineVisibleTo(row, sessionViewer(ada)), 'kept, tracked by no installation, and invisible to the account');
+});
+
+test('pr2 pipelines: deleted by hand before the removal; another account never lists nor removes them', async () => {
+  const d = await daemon({ 'zoo-pipe-hand': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-pipe-hand']));
+  const bob = account(installer(['zoo-pipe-hand']));
+  const mine = packOf((await install(d, ada, 'zoo-pipe-hand')).applied).pipelines;
+  const theirs = packOf((await install(d, bob, 'zoo-pipe-hand')).applied).pipelines;
+  assert.ok(!(await installationsOf(d, bob)).some((i) => i.pipelines.some((p) => p.id === mine[0]!.id)), 'Bob never lists Ada\'s');
+  // Same pack, same installation number: Bob's removal touches only his.
+  assert.equal((await d.post('packs/remove', bob, { pack: 'zoo-pipe-hand', installation: 1, removeAgents: true })).status, 200);
+  assert.ok(getPipeline(mine[0]!.id), 'Ada\'s pipeline stays');
+  assert.equal(getPipeline(theirs[0]!.id), null);
+
+  deletePipeline(mine[0]!.id);
+  assert.deepEqual((await installationsOf(d, ada))[0]!.pipelines, [], 'a pipeline deleted by hand is no longer listed');
+  const removed = await d.post('packs/remove', ada, { pack: 'zoo-pipe-hand', installation: 1, removeAgents: true });
+  assert.equal(removed.status, 200, JSON.stringify(removed.body));
+  assert.deepEqual(await installationsOf(d, ada), []);
+});
+
+test('pr2 pipelines: an agent (mission token) or the daemon token never removes an installation nor its pipelines', async () => {
+  const d = await daemon({ 'zoo-pipe-agent': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-pipe-agent']));
+  const id = packOf((await install(d, ada, 'zoo-pipe-agent')).applied).pipelines[0]!.id;
+  const body = { pack: 'zoo-pipe-agent', installation: 1, removeAgents: true };
+  assert.equal((await d.post('packs/remove', { ...ada, 'x-test-mission': '1' }, body)).status, 403);
+  assert.equal((await d.post('packs/remove', { ...ada, 'x-test-service': '1' }, body)).status, 403);
+  assert.ok(getPipeline(id), 'the pipeline stays');
+  assert.equal((await installationsOf(d, ada)).length, 1);
+});
+
+test('pr2 pipelines: one account\'s installations never use up the pipelines another account\'s pack may create', async () => {
+  const twenty = Array.from({ length: 20 }, (_, i) => ({ name: `P${i}`, steps: [{ id: 'a', agent: 'writer', prompt: 'x' }] }));
+  const d = await daemon({ 'zoo-pipe-quota': doc([PLAIN_WRITER], { pipelines: twenty }) });
+  const ada = account(installer(['zoo-pipe-quota']));
+  const bob = account(installer(['zoo-pipe-quota']));
+  // The quota is the plugin's, across every account and test of this file: leave none behind.
+  cleanup.push(() => { for (const p of listPipelines()) if (p.owner_user_id === 'plugin:agent-import') deletePipeline(p.id); });
+  for (let i = 0; i < 3; i++) await install(d, ada, 'zoo-pipe-quota', i === 0 ? {} : { installation: 'new' });
+  const bobs = packOf((await install(d, bob, 'zoo-pipe-quota')).applied).pipelines;
+  assert.equal(bobs.length, 20, `Bob's pack created ${bobs.length} of its 20 pipelines: Ada's installations used the plugin's whole quota`);
+});
+
+test('pr2 pipelines: an update that leaves an installed agent out keeps the pipeline that agent runs', async () => {
+  const d = await daemon({ 'zoo-pipe-update': WAY_OF_WORKING });
+  const ada = account(installer(['zoo-pipe-update']));
+  const first = packOf((await install(d, ada, 'zoo-pipe-update')).applied);
+  assert.equal(first.pipelines.length, 1);
+  await d.bump('zoo-pipe-update', '1.1.0');
+  const update = await install(d, ada, 'zoo-pipe-update', { installation: 1, options: { agents: [{ sourceRef: 'editor', include: false }] } });
+  // The editor still exists (1.0.0 installed it): "Draft and review" can still run.
+  const kept = packOf(update.applied).pipelines.length + (getPipeline(first.pipelines[0]!.id) ? 1 : 0);
+  assert.equal(kept, 1, JSON.stringify(update.applied.body.warnings));
+});
+
+test('pr2 export: roles and pipelines only when asked, only of exported agents, scrubbed, and they install again', async () => {
+  const email = 'ada.lovelace@example.com';
+  const token = 'sk-zooPipelineSecret0000000001';
+  const path = 'C:\\Users\\ada\\secret\\notes.txt';
+  const steps = DRAFT_AND_REVIEW.steps.map((s) => (s.id === 'review' ? { ...s, prompt: `Mail ${email} with ${token}, read ${path}.` } : s));
+  const d = await daemon({
+    'zoo-export': doc([PLAIN_EDITOR, PLAIN_WRITER], { roles: { code: 'writer', review: 'editor' }, pipelines: [{ ...DRAFT_AND_REVIEW, steps }] }),
+    'zoo-export-again': doc([PLAIN_WRITER]),
+  });
+  const ada = account([...installer(['zoo-export']), 'agents:read']);
+  const [editor, writer] = agentsOf((await install(d, ada, 'zoo-export')).applied);
+
+  type Exported = { roles?: Record<string, string>; pipelines?: Array<{ steps: Array<{ id: string; deps_on?: string[] }> }>; agents: Array<{ key: string }> };
+  const exported = async (agents: string[], include?: Record<string, boolean>): Promise<{ text: string; json: Exported }> => {
+    const res = await fetch(`${d.origin}/api/plugins/agent-import/export/pack`, {
+      method: 'POST', headers: { ...ada, 'content-type': 'application/json' },
+      body: JSON.stringify({ agents, pack: { id: 'zoo-export-again', label: 'Again' }, ...(include ? { include } : {}) }),
+    });
+    assert.equal(res.status, 200, await res.clone().text());
+    const text = strFromU8(unzipSync(new Uint8Array(await res.arrayBuffer()))['team.json']!);
+    return { text, json: JSON.parse(text) as Exported };
+  };
+
+  const none = await exported([editor!, writer!], { roles: false, pipelines: false });
+  assert.equal(none.json.roles, undefined);
+  assert.equal(none.json.pipelines, undefined);
+
+  const both = await exported([editor!, writer!]);
+  const previewed = await d.post('export/pack/preview', ada, { agents: [editor, writer], pack: { id: 'zoo-export-again', label: 'Again' } });
+  assert.deepEqual(previewed.body.pipelines, ['Draft and review'], JSON.stringify(previewed.body.warnings));
+  const keys = both.json.agents.map((a) => a.key);
+  assert.deepEqual(Object.values(both.json.roles ?? {}).filter((k) => !keys.includes(k)), [], 'roles name exported agents only');
+  assert.deepEqual(both.json.pipelines?.[0]?.steps.map((s) => [s.id, s.deps_on ?? []]), [['draft', []], ['review', ['draft']]]);
+  for (const secret of [email, token, 'ada\\\\secret', 'ada\\secret']) assert.ok(!both.text.includes(secret), `${secret} left in the pack`);
+
+  const half = await exported([writer!]);
+  assert.equal(half.json.pipelines, undefined, 'a pipeline with a step on an agent left behind is not carried');
+  assert.deepEqual(Object.keys(half.json.roles ?? {}), ['code']);
+
+  // Re-import: the exported document, served as a pack, installs with its roles and pipeline.
+  d.rewrite('zoo-export-again', both.text);
+  const bob = account(installer(['zoo-export-again']));
+  const reinstalled = packOf((await install(d, bob, 'zoo-export-again')).applied);
+  assert.deepEqual([...reinstalled.roles].sort(), ['code', 'review']);
+  assert.equal(reinstalled.pipelines.length, 1);
 });

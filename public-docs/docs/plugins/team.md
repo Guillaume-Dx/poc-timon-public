@@ -64,6 +64,27 @@ Every object is strict: an unknown field is refused, not ignored. `key` is the b
 
 A problem in the document is reported with the path of the first field at fault (`agents.0.hints.cwd`), never with its value.
 
+### Roles, variables and pipelines
+
+A pack can also bring its way of working. All three are optional:
+
+```json
+{
+  "roles": { "code": "writer", "review": "editor" },
+  "pipelines": [{
+    "name": "Draft and review",
+    "steps": [
+      { "id": "draft", "agent": "writer", "prompt": "Draft an article on {{input.topic}}." },
+      { "id": "review", "agent": "editor", "prompt": "Review the draft.", "type": "review", "deps_on": ["draft"] }
+    ]
+  }]
+}
+```
+
+- `roles` names, for each task role of a project (`code`, `review`, `merge`, `research`, `doc`, `chore`), the `key` of the agent that holds it. A key the document does not have is refused.
+- `pipelines`: at most 20, each with 1 to 25 steps. A step names its agent by `key` (a key the document does not have is refused); its `id` is unique in the pipeline (lowercase letters, digits, `.`, `_`, `-`); `type` is a task type, `deps_on` lists the steps done first (a step the pipeline does not have, the step itself, or steps that wait for each other in a cycle are refused), `priority` goes from 1 to 5. The variables below are replaced in a prompt too, at install, with `{{agent.name}}` the step's agent; `{{input.…}}` stays for each run to fill, and the preview does not report it.
+- Variables, in the agents' texts (soul, instructions, directives, identity documents, skills, routine instructions, memories) and the pipelines' prompts: `{{project.name}}`, `{{project.slug}}`, `{{team.name}}` (the pack's label) and `{{agent.name}}` (the agent's name here). They are replaced once, when the team is installed (or updated), never when an agent runs. Any other `{{…}}` stays as written, and the preview names it (the first ten). A value is written as it is: a project named `{{team.name}}` is not expanded again. A text that grows past its limit once its variables are replaced (a long project name written many times) is cut to that limit, and the preview names the agent or pipeline and the field: the install never fails on it.
+
 ## The pack rules
 
 A pack is shared with people who have never met its author, so Timon holds it to rules stricter than an import's:
@@ -78,6 +99,8 @@ A pack is shared with people who have never met its author, so Timon holds it to
 | `hints.role` | proposed; the person may change it |
 | `memories` | brought or left out with one box the person ticks; its default is **Import memories by default** |
 | secrets | names only (`secretNames`), listed as "to provide" once the team is installed; a value never travels |
+| `roles` | shown on the preview with who holds each role now. Removing the installation with its agents clears, on a project the agent import created, the roles they held; without them, the roles stay. The assistant sets them only on the new project it creates, while the person leaves **Set the project's roles from the pack** ticked; in an existing project or a workspace it sets none, and says to set them in the project's settings. `timon team install` sets them on a project the agent import created that has no role yet, never on a workspace installation |
+| `pipelines` | created once the agents exist, without a schedule: a pipeline runs only when somebody runs it. They belong to the person who installed the pack: their Pipelines page shows them, and they count against that person's share only. One whose step names an agent the installation does not have is not created; an update that leaves out an agent installed before keeps the pipelines it runs. Removing the installation removes them, with its agents or without; an update replaces them |
 
 Every agent starts in the default permission mode, with no extra folder and no privileged configuration. Write the texts (soul, instructions, skills) knowing the person reads them all on the preview before installing.
 
@@ -90,6 +113,7 @@ Every agent starts in the default permission mode, with no extra folder and no p
 | Per agent | 200 skills (1 MiB each), 64 MCP servers, 64 routines, 256 memories, 32 identity documents |
 | Avatar | about 2 MiB once decoded |
 | Secret names | 64 per list |
+| Pipelines | 20, of 1 to 25 steps; a prompt 20,000 characters |
 
 ## Pure and combined packs
 
@@ -132,7 +156,7 @@ timon agent export --pack --id team-writing --label "Writing team" --team writin
 timon agent export --pack --id team-writing --label "Writing team" --team writing --out team-writing.zip
 ```
 
-`--agents A,B`, `--team ID` or `--all` picks the agents; `--description`, `--author` and `--version` fill the manifest. Working folders, absolute paths and conversation history never leave; memories (`--memories`), identity documents other than `SOUL.md` (`--identity-docs`) and secret names (`--secret-names`) leave only when you ask. `--dry-run` lists what would leave this machine and writes nothing. The archive is an unsigned pure pack: check it, then sign it before you share it.
+`--agents A,B`, `--team ID` or `--all` picks the agents; `--description`, `--author` and `--version` fill the manifest. Working folders, absolute paths and conversation history never leave; memories (`--memories`), identity documents other than `SOUL.md` (`--identity-docs`) and secret names (`--secret-names`) leave only when you ask. The roles the agents hold in their project travel too, as agent keys, and so do the pipelines your own installations of a pack created, when every step is an exported agent: a pipeline made elsewhere is not exported. `--dry-run` lists what would leave this machine and writes nothing. The archive is an unsigned pure pack: check it, then sign it before you share it.
 
 ## How a person installs it
 

@@ -18,6 +18,7 @@
  */
 import type { Context } from '@deepseek-ai/cordis';
 import type { ModuleManifest } from '../../kernel/registry.js';
+import { startComputerHost } from '../../machines/computer-host.js';
 import { registerMachineRoutes } from '../../machines/http.js';
 import { startMachinePushRelay } from '../../machines/push-relay.js';
 import { ensureMachineSchema } from '../../machines/store.js';
@@ -39,4 +40,6 @@ export function apply(ctx: Context): void {
   // One event stream per machine of the fleet, its notifications raised here
   // (and pushed to the phone). Stopped with the module.
   ctx.effect(() => startMachinePushRelay());
+  // Remote computer use: one outgoing channel per machine the person shares this computer with. Stopped with the module.
+  ctx.effect(() => startComputerHost());
 }

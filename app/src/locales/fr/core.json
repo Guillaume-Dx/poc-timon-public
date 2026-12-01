@@ -1782,6 +1782,7 @@
     "effortNotApplied": "{backend} n'a pas pris le niveau de réflexion {effort} : {reason}. Le niveau par défaut du modèle s'applique.",
     "sessionlessTurn": "{backend} ne garde pas de session : chaque message repart sans les tours précédents.",
     "triggerCreatedUnattended": "Déclencheur « {name} » créé sans carte, car cette conversation tourne en Sans garde-fou. Il lance {scripts}. Relisez-le ou coupez-le sur la page Déclencheurs.",
+    "triggerCreatedUnattendedNoScript": "Déclencheur « {name} » créé et allumé sans carte, car cette conversation tourne en Sans garde-fou. Relisez-le ou coupez-le sur la page Déclencheurs.",
     "computerUseGranted": "Computer use autorisé pour {agent} sans demander, car cette conversation tourne en mode Sans garde-fou : {apps}.",
     "computerUseGrantedOff": "Computer use coupé pour {agent} sans demander, car cette conversation tourne en mode Sans garde-fou.",
     "askUserUnrenderable": "Le formulaire de question de l'agent n'a pas pu être affiché — {defect}",

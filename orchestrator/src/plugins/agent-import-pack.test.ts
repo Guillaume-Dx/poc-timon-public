@@ -11,7 +11,7 @@ import '../../tests/helpers/paid-license.js';
 import assert from 'node:assert/strict';
 import { afterEach, test } from 'node:test';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -29,6 +29,15 @@ import { listTriggerRows } from '../triggers/store.js';
 import { setMcpHostLookupForTest } from '../mcp-url-guard.js';
 import { listAgentTrash } from '../agent-trash.js';
 import { mountOfficialProviders } from '../../tests/helpers/official-providers.js';
+import { createProject, readRoles } from '../projects.js';
+import { listPipelines } from '../pipelines.js';
+import { agentDir, skillFile } from '../paths.js';
+import { createRequire } from 'node:module';
+
+const { unzipSync, strFromU8 } = createRequire(new URL('../../../plugins/agent-import/package.json', import.meta.url))('fflate') as {
+  unzipSync(data: Uint8Array): Record<string, Uint8Array>;
+  strFromU8(data: Uint8Array): string;
+};
 
 await mountOfficialProviders();
 // The servers' names resolve without the network, to a public address.
@@ -72,6 +81,8 @@ type Loaded = {
   get: (route: string, auth: Record<string, string>) => Promise<Answer>;
   /** Ships another version of the pack, as an update of the package would. */
   bump: (version: string) => Promise<void>;
+  /** The routes' address, for an answer that is not JSON. */
+  base: string;
 };
 
 async function loaded(): Promise<Loaded> {
@@ -131,7 +142,7 @@ async function loaded(): Promise<Loaded> {
     const res = await fetch(`${base}/${route}`, { headers: auth });
     return { status: res.status, body: await res.json() as Record<string, unknown> };
   };
-  return { post, get, bump: async (version) => { writePackage(version); await loader.update(); } };
+  return { post, get, base, bump: async (version) => { writePackage(version); await loader.update(); } };
 }
 
 const INSTALLER = ['plugin:agent-import', `plugin:${PACK}`, 'agents:manage', 'projects:manage', 'mcp:manage', 'triggers:manage', 'kanban:write'];
@@ -222,7 +233,9 @@ test('a pack is previewed under its rules, and applied only by a person, with th
   // Each refusal came before the token was spent.
   const applied = await post('apply', ada, { token, options: { ...options, agents: [{ sourceRef: 'editor', keepRoutinesActive: true, cwd: tmpdir() }] } });
   assert.equal(applied.status, 200, JSON.stringify(applied.body));
-  assert.deepEqual(applied.body.pack, { id: PACK, version: '1.0.0', author: 'Acme', label: 'Writing team', installation: 1, project: 'writing-a' });
+  assert.deepEqual(applied.body.pack, {
+    id: PACK, version: '1.0.0', author: 'Acme', label: 'Writing team', installation: 1, project: 'writing-a', roles: [], pipelines: [],
+  });
   const results = applied.body.agents as Array<Record<string, unknown>>;
   assert.deepEqual(results.map((a) => a.status), ['created', 'created']);
   assert.equal(results[0]!.agent, name);
@@ -379,4 +392,182 @@ test('the source app of the longest pack id at installation 9999 still fits the 
   const ctx = { id: 'agent-import', businessEvents: { publish: async (_event: string, body: unknown) => { published.push(body); return ['ok']; } } };
   await lib.publishApplied(ctx as unknown as Pick<PluginContext, 'businessEvents' | 'id'>, 'import-1', { sourceRef: 'editor', agent: `${id}-9999.editor`, sourceApp: ada });
   assert.equal(published.length, 1);
+});
+
+const TEAM_DOCUMENT = JSON.stringify({
+  format: 'timon-agent-import', version: 1, source: { app: 'acme' },
+  agents: [
+    {
+      ...WRITER,
+      instructions: 'Write for {{project.name}} ({{project.slug}}), team {{team.name}}, as {{agent.name}}. Keep {{secret.key}}.',
+      soul: 'I am {{agent.name}}.',
+      directives: 'Project {{project.slug}}.',
+      docs: [{ name: 'USER.md', content: 'Team {{ team.name }}.' }],
+      skills: [{ id: 'pack-vars-skill', content: '---\nname: pack-vars-skill\n---\nFor {{project.name}}.' }],
+      memories: [{ text: 'Remember {{project.slug}}.', kind: 'decision' }],
+      routines: [{ name: 'Daily', instruction: 'Check {{project.slug}}.', schedule: { kind: 'daily', time: '08:00' }, enabledInSource: false }],
+    },
+    { key: 'editor', displayName: 'Editor', sourceRef: 'editor', instructions: 'Edit.' },
+  ],
+  roles: { code: 'writer', review: 'editor' },
+  pipelines: [{ name: 'Draft and review', steps: [
+    { id: 'draft', agent: 'writer', prompt: 'Draft {{input.topic}}.' },
+    { id: 'review', agent: 'editor', prompt: 'Review.', type: 'review', deps_on: ['draft'] },
+  ] }],
+});
+const TEAM_SHA = createHash('sha256').update(TEAM_DOCUMENT).digest('hex');
+
+type Installed = Answer & { names: Record<string, string> };
+
+async function installTeam(post: Loaded['post'], auth: Record<string, string>, extra: Record<string, unknown>, options: Record<string, unknown>): Promise<Installed> {
+  const staged = await post('pack/stage', auth, { plugin: PACK, document: TEAM_DOCUMENT, ...extra });
+  assert.equal(staged.status, 201, JSON.stringify(staged.body));
+  const res = await post('apply', auth, { token: staged.body.token, options: { packSha256: TEAM_SHA, ...options } });
+  const names = Object.fromEntries(((res.body.agents ?? []) as Array<{ sourceRef: string; agent: string }>).map((a) => [a.sourceRef, a.agent]));
+  return { ...res, names };
+}
+
+/** The pipelines the agent import created that run one of these agents. */
+const pipelinesOf = (names: Record<string, string>) => listPipelines()
+  .filter((p) => p.plugin_id === 'agent-import' && p.definition.steps.some((s) => Object.values(names).includes(s.agent)));
+
+test('a pack fills the roles of a project without any, replaces one only when asked, and ships its pipelines', async () => {
+  const { post, get } = await loaded();
+  const ada = account();
+  const staged = await post('pack/stage', ada, { plugin: PACK, document: TEAM_DOCUMENT });
+  const preview = await post('preview', ada, { token: staged.body.token, options: { target: { kind: 'new-project', project: 'roles-a' } } });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  const shown = preview.body.preview as { roles: Array<Record<string, unknown>>; pipelines: unknown[]; agents: Array<{ finalName: string }> };
+  const [writer, editor] = shown.agents.map((a) => a.finalName);
+  assert.deepEqual(shown.roles, [
+    { role: 'code', agentKey: 'writer', agent: writer, current: null, selected: true },
+    { role: 'review', agentKey: 'editor', agent: editor, current: null, selected: true },
+  ]);
+  assert.deepEqual(shown.pipelines, [{ name: 'Draft and review', steps: 2, agents: [writer, editor] }]);
+
+  const first = await installTeam(post, ada, {}, { target: { kind: 'new-project', project: 'roles-a' } });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const pack = first.body.pack as { roles: string[]; pipelines: Array<{ id: string; name: string }> };
+  assert.equal(readRoles('roles-a').code?.agent, first.names.writer);
+  assert.equal(readRoles('roles-a').review?.agent, first.names.editor);
+  const [pipeline] = pipelinesOf(first.names);
+  assert.ok(pipeline, 'the agent import created the pipeline');
+  assert.equal(pipeline.owner_user_id, ada['x-test-user'], 'for the account that installed the pack, whose Pipelines page shows it');
+  assert.deepEqual([pack.roles, pack.pipelines], [['code', 'review'], [{ id: pipeline.id, name: 'Draft and review' }]]);
+  // The installation lists it, to name and open it.
+  const listed = (await get('packs', ada)).body.installations as Array<{ installation: number; pipelines: unknown }>;
+  assert.deepEqual(listed.find((i) => i.installation === 1)?.pipelines, [{ id: pipeline.id, name: 'Draft and review' }]);
+  assert.deepEqual(pipeline.definition.steps.map((s) => [s.id, s.agent]), [['draft', first.names.writer], ['review', first.names.editor]]);
+  assert.equal(pipeline.definition.steps[0]!.prompt, 'Draft {{input.topic}}.', 'the input of a run stays for the run');
+
+  // The project has roles now: another installation in it sets none by default.
+  const second = await installTeam(post, ada, { installation: 'new' }, { target: { kind: 'project', project: 'roles-a' } });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  assert.deepEqual((second.body.pack as { roles: string[] }).roles, []);
+  assert.equal(readRoles('roles-a').code?.agent, first.names.writer, 'never replaced silently');
+
+  // Asked for: that role only.
+  const third = await installTeam(post, ada, { installation: 'new' }, { target: { kind: 'project', project: 'roles-a' }, roles: ['review'] });
+  assert.equal(third.status, 200, JSON.stringify(third.body));
+  assert.deepEqual((third.body.pack as { roles: string[] }).roles, ['review']);
+  assert.equal(readRoles('roles-a').review?.agent, third.names.editor);
+  assert.equal(readRoles('roles-a').code?.agent, first.names.writer);
+
+  // An update replaces its pipeline instead of adding one.
+  const update = await installTeam(post, ada, { installation: 1 }, {});
+  assert.equal(update.status, 200, JSON.stringify(update.body));
+  assert.equal(pipelinesOf(first.names).length, 1);
+
+  // Removal takes the installation's pipeline, with its agents or without: no installation would track it any more.
+  assert.equal(pipelinesOf(third.names).length, 1);
+  assert.equal((await post('packs/remove', ada, { pack: PACK, installation: 3, removeAgents: true })).status, 200);
+  assert.equal(pipelinesOf(third.names).length, 0);
+  assert.equal(pipelinesOf(second.names).length, 1);
+  assert.equal((await post('packs/remove', ada, { pack: PACK, installation: 2 })).status, 200);
+  assert.equal(pipelinesOf(second.names).length, 0);
+  assert.ok(getAgent(second.names.writer!), 'the agents stay');
+});
+
+test('a pack sets no role in a workspace, nor on a project the import did not register', async () => {
+  const { post } = await loaded();
+  const ada = account();
+  createProject('roles-own', { name: 'Own' });
+  const own = await installTeam(post, ada, {}, { target: { kind: 'project', project: 'roles-own' }, roles: ['code'] });
+  assert.equal(own.status, 200, JSON.stringify(own.body));
+  assert.deepEqual((own.body.pack as { roles: string[] }).roles, []);
+  assert.match((own.body.warnings as string[]).join('\n'), /only on a project it registered/);
+  assert.deepEqual(readRoles('roles-own'), {});
+
+  const workspace = await installTeam(post, ada, { installation: 'new' }, { target: { kind: 'workspace', workspace: 'roles-ws', createWorkspace: true } });
+  assert.equal(workspace.status, 200, JSON.stringify(workspace.body));
+  assert.deepEqual((workspace.body.pack as { roles: string[] }).roles, []);
+  assert.match((workspace.body.warnings as string[]).join('\n'), /a workspace installation sets none/);
+});
+
+test('a role or a step naming an agent the pack lacks is refused at stage', async () => {
+  const { post } = await loaded();
+  const ada = account();
+  const team = JSON.parse(TEAM_DOCUMENT) as Record<string, unknown>;
+  for (const bad of [{ roles: { code: 'ghost' } }, { roles: { orchestrator: 'writer' } }, { pipelines: [{ name: 'P', steps: [{ id: 's', agent: 'ghost', prompt: 'x' }] }] }]) {
+    const res = await post('pack/stage', ada, { plugin: PACK, document: JSON.stringify({ ...team, ...bad }) });
+    assert.equal(res.status, 422, JSON.stringify(bad));
+  }
+});
+
+test('variables are replaced once at install in every text; an unknown one is kept and said; a value is never expanded again', async () => {
+  const { post } = await loaded();
+  const ada = account([...INSTALLER, 'skills:manage']);
+  const staged = await post('pack/stage', ada, { plugin: PACK, document: TEAM_DOCUMENT });
+  const target = { kind: 'new-project', project: 'vars-a', name: '{{team.name}} & co' };
+  const preview = await post('preview', ada, { token: staged.body.token, options: { target } });
+  assert.match((preview.body.preview as { warnings: string[] }).warnings.join('\n'), /\{\{secret\.key\}\}: not a variable Timon knows, left as written/);
+  // The names on their own, and which warning says them, for a screen that says it in its own words.
+  const unknown = (preview.body.preview as { unknownVariables?: { names: string[]; more: boolean; warning: string } }).unknownVariables;
+  assert.deepEqual(unknown?.names, ['{{secret.key}}']);
+  assert.equal(unknown?.more, false);
+  assert.ok((preview.body.preview as { warnings: string[] }).warnings.includes(unknown!.warning));
+  const res = await post('apply', ada, { token: staged.body.token, options: { target, packSha256: TEAM_SHA } });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const writer = (res.body.agents as Array<{ sourceRef: string; agent: string }>).find((a) => a.sourceRef === 'writer')!.agent;
+  const read = (file: string): string => readFileSync(join(agentDir(writer), file), 'utf8');
+  assert.equal(read('system-prompt.md').trim(), `Write for {{team.name}} & co (vars-a), team Writing team, as ${writer}. Keep {{secret.key}}.`);
+  assert.ok(read('SOUL.md').includes(`I am ${writer}.`));
+  assert.equal(read('USER.md').trim(), 'Team Writing team.');
+  assert.equal(loadConfig(writer).directives, 'Project vars-a.');
+  const skill = getAgent(writer)!.skills.find((s) => s.startsWith('pack-vars-skill'));
+  assert.ok(skill);
+  assert.match(readFileSync(skillFile(skill), 'utf8'), /For \{\{team\.name\}\} & co\./);
+  assert.deepEqual(dbApi.listRules({ scope: 'agent', agent: writer }).map((r) => r.text), ['Remember vars-a.']);
+  assert.ok(listTriggerRows().some((t) => t.name.startsWith(`${writer}:`) && JSON.stringify(t).includes('Check vars-a.')));
+});
+
+test('an exported pack carries the roles by agent key and the pipelines of its installation, and installs again', async () => {
+  const { post, base } = await loaded();
+  const ada = account();
+  const installed = await installTeam(post, ada, {}, { target: { kind: 'new-project', project: 'trip-a' } });
+  assert.equal(installed.status, 200, JSON.stringify(installed.body));
+  const body = { agents: Object.values(installed.names), pack: { id: 'trip-team', label: 'Trip team' } };
+  const preview = await post('export/pack/preview', ada, body);
+  assert.equal(preview.status, 200, JSON.stringify(preview.body));
+  assert.deepEqual(preview.body.roles, { code: 'writer', review: 'editor' });
+  assert.deepEqual(preview.body.pipelines, ['Draft and review']);
+  const off = await post('export/pack/preview', ada, { ...body, include: { roles: false, pipelines: false } });
+  assert.deepEqual([off.body.roles, off.body.pipelines], [{}, []]);
+
+  const res = await fetch(`${base}/export/pack`, { method: 'POST', headers: { ...ada, 'content-type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal(res.status, 200);
+  const document = strFromU8(unzipSync(new Uint8Array(await res.arrayBuffer()))['team.json']!);
+  const team = JSON.parse(document) as { roles: unknown; pipelines: Array<{ steps: Array<{ agent: string; prompt: string }> }> };
+  assert.deepEqual(team.roles, { code: 'writer', review: 'editor' });
+  assert.deepEqual(team.pipelines[0]!.steps.map((s) => [s.agent, s.prompt]), [['writer', 'Draft {{input.topic}}.'], ['editor', 'Review.']]);
+
+  // The exported document installs as a pack of its own: roles and pipeline come back.
+  const staged = await post('pack/stage', ada, { plugin: PACK, document, installation: 'new' });
+  assert.equal(staged.status, 201, JSON.stringify(staged.body));
+  const again = await post('apply', ada, {
+    token: staged.body.token,
+    options: { target: { kind: 'new-project', project: 'trip-b' }, packSha256: createHash('sha256').update(document).digest('hex') },
+  });
+  assert.equal(again.status, 200, JSON.stringify(again.body));
+  assert.deepEqual(again.body.pack && [(again.body.pack as { roles: string[] }).roles, (again.body.pack as { pipelines: Array<{ name: string }> }).pipelines.map((p) => p.name)], [['code', 'review'], ['Draft and review']]);
 });

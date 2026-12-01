@@ -424,7 +424,7 @@ export function apply() {}
 
 Source: `examples/plugin-team`. Manifest ID: `example-team`. Minimum API: **21**.
 
-API 21. A pure team pack: the package holds no JavaScript and no permission, only team.json, a timon-agent-import v1 document of three agents (an editor, a writer and a proofreader) in one team. The manifest names that file in timon.team.manifest. Each agent brings its identity, its instructions and a proposed role; the editor also brings a text-only skill, an MCP server reached over HTTP that names its secret without its value, and a weekly routine. Turning the pack on opens the team assistant, which asks where the team goes; the MCP server and the routine are created switched off. Replace the example address of the MCP server before you share a pack of your own.
+API 21. A pure team pack: the package holds no JavaScript and no permission, only team.json, a timon-agent-import v1 document of three agents (an editor, a writer and a proofreader) in one team. The manifest names that file in timon.team.manifest. Each agent brings its identity, its instructions and a proposed role; the editor also brings a text-only skill, an MCP server reached over HTTP that names its secret without its value, and a weekly routine. The document also names the project roles each agent holds and ships one pipeline of the three agents, and the identity of the editor writes `{{team.name}}` and `{{project.name}}`, replaced once at install. Turning the pack on opens the team assistant, which asks where the team goes; the MCP server and the routine are created switched off, the roles are set only on a project the team creates, and the pipeline runs only when somebody runs it. Replace the example address of the MCP server before you share a pack of your own.
 
 Permissions: none. Read the [related guide](team.md).
 
@@ -473,6 +473,24 @@ From `examples/plugin-team/team.json`, line 19 (excerpt):
           "enabledInSource": true
         }
       ],
+```
+
+From `examples/plugin-team/team.json`, line 64 (excerpt):
+
+```json
+  "roles": { "research": "editor", "code": "writer", "review": "proofreader" },
+  "pipelines": [
+    {
+      "name": "Brief to article",
+      "description": "The editor outlines the brief, the writer drafts it, the proofreader corrects the draft.",
+      "steps": [
+        { "id": "outline", "agent": "editor", "type": "research", "prompt": "Write the outline of this brief: {{input.brief}}" },
+        { "id": "draft", "agent": "writer", "type": "code", "prompt": "Write the draft from the outline of this brief: {{input.brief}}", "deps_on": ["outline"] },
+        { "id": "proofread", "agent": "proofreader", "type": "review", "prompt": "Proofread the draft of this brief: {{input.brief}}", "deps_on": ["draft"] }
+      ]
+    }
+  ]
+}
 ```
 
 ## A provider pack without code {#provider-pack}

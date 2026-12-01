@@ -13,7 +13,7 @@ import type { ApplyResponse, ImportPreview, PreviewAgent, TeamDocumentResponse }
 type State = typeof import('../../../plugins/agent-import/src/team-state.js');
 const loaded = await import('../../../plugins/agent-import/src/team-state.js') as State & { default?: State };
 const {
-  ADD_TEAM_EVENT, NO_WHERE, PICK_TEAM_EVENT, addTeamRequest, requestTeamPicker, leftToDo, memoryBox, packApplyOptions, packExportBody, packIdOf, packTarget, slugOf, withMemories,
+  ADD_TEAM_EVENT, NO_WHERE, PICK_TEAM_EVENT, addTeamRequest, requestTeamPicker, leftToDo, memoryBox, packApplyOptions, packExportBody, packIdOf, packRoles, packTarget, slugOf, unknownList, withMemories,
 } = loaded.default ?? loaded;
 
 const load = async (): Promise<TeamDocumentResponse> => ({ pluginId: 'writing-team', version: '1.0.0', sha256: 'a'.repeat(64), document: '{}' });
@@ -105,6 +105,16 @@ test('where the team goes: a project, a new project (its slug from its name), a 
   assert.equal(slugOf('a'.repeat(80)).length, 64);
 });
 
+test('the roles a team sets: as the daemon decides on a new project unless unticked, none elsewhere', async () => {
+  assert.equal(packRoles({ ...NO_WHERE, kind: 'new-project', name: 'Blog' }), undefined, 'ticked by default');
+  assert.deepEqual(packRoles({ ...NO_WHERE, kind: 'new-project', name: 'Blog', roles: false }), []);
+  assert.deepEqual(packRoles({ ...NO_WHERE, project: 'blog' }), [], 'an existing project: never');
+  assert.deepEqual(packRoles({ ...NO_WHERE, kind: 'workspace', workspace: 'Home' }), []);
+  // `apply` carries the choice, and nothing when the daemon decides.
+  assert.deepEqual((await packApplyOptions({}, { kind: 'project', project: 'blog' }, load, [])).roles, []);
+  assert.equal('roles' in await packApplyOptions({}, { kind: 'new-project', project: 'blog' }, load, undefined), false);
+});
+
 test('the memories box counts the agents brought, and one agent may drop its own', () => {
   assert.deepEqual(memoryBox(preview, {}), { count: 23, on: true });
   // Nova left out: its entries no longer count.
@@ -182,6 +192,13 @@ test('every string the team screens name exists in every locale the plugin carri
   }
   for (const step of ['where', 'agents', 'done']) keys.add(`team.step.${step}`);
   for (const kind of ['archive', 'pack']) keys.add(`export.kind.${kind}`);
+  for (const role of ['code', 'review', 'merge', 'research', 'doc', 'chore']) keys.add(`team.role.${role}`);
   assert.ok(keys.size > 40, `the scan found ${keys.size} keys`);
   for (const locale of locales) for (const key of keys) assert.ok(messages[locale]![key], `${locale}: ${key}`);
+});
+
+test('the unknown placeholders keep their ellipsis when the preview holds back others', () => {
+  const names = Array.from({ length: 10 }, (_, i) => `{{x${i}}}`);
+  assert.equal(unknownList({ names, more: true, warning: '' }), `${names.join(', ')}…`);
+  assert.equal(unknownList({ names: ['{{a}}'], more: false, warning: '' }), '{{a}}');
 });

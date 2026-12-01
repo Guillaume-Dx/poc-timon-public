@@ -456,7 +456,20 @@
       "pickDescription": "Pick an enabled team pack. Nothing is installed before the assistant's last step.",
       "pickEmpty": "No team pack is enabled.",
       "pickBrowse": "Find one in Plugins",
-      "pickLine": "{count, plural, one {# agent} other {# agents}} · {installed, plural, =0 {not set up yet} one {in # project} other {in # projects}}"
+      "pickLine": "{count, plural, one {# agent} other {# agents}} · {installed, plural, =0 {not set up yet} one {in # project} other {in # projects}}",
+      "roles": "Roles",
+      "rolesHint": "set on a new project the team creates",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Pipelines",
+      "removePipelinesHint": "Its pipelines go with them: {names}.",
+      "role": {
+        "code": "Coder",
+        "review": "Reviewer",
+        "merge": "Merger",
+        "research": "Researcher",
+        "doc": "Docs writer",
+        "chore": "Chores"
+      }
     }
   },
   "providersSettings": {

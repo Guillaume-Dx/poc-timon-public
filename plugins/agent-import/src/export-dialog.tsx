@@ -17,6 +17,7 @@ import {
 } from './export-state.js';
 import type { PackExportInclude, PackExportPreview } from './contract.js';
 import { packExportBody } from './team-state.js';
+import { roleLabel } from './role-label.js';
 import messages from './messages.json';
 
 const t = ui.createTranslator(messages);
@@ -210,7 +211,7 @@ function ExportBody({ api, kind }: { api: Api; kind: ExportKind }) {
 
   if (agents === null) return <p className="text-sm text-muted-foreground">{t('export.loading')}</p>;
   const everyone = agents.length > 0 && agents.every((a) => selected.includes(a.name));
-  const shownInclude: PackExportInclude = { memories: false, identityDocs: false, secretNames: false, ...packPreview?.include, ...include };
+  const shownInclude: PackExportInclude = { memories: false, identityDocs: false, secretNames: false, roles: true, pipelines: true, ...packPreview?.include, ...include };
   const packInvalid = kind === 'pack' && selected.length > 0 && selected.length <= EXPORT_DIALOG_MAX && (label.trim() !== '' || version.trim() !== '1.0.0') && packBody === null;
   const switchOf = (key: keyof PackExportInclude) => (checked: boolean) => setInclude((current) => ({ ...current, [key]: checked }));
   const scrubbed = packPreview?.scrubbed;
@@ -273,6 +274,20 @@ function ExportBody({ api, kind }: { api: Api; kind: ExportKind }) {
             <LeaveRow label={t('export.leaves.memories')} hint={t('export.leaves.memoriesHint')} checked={shownInclude.memories} disabled={busy} onChange={switchOf('memories')} />
             <LeaveRow label={t('export.leaves.docs')} checked={shownInclude.identityDocs} disabled={busy} onChange={switchOf('identityDocs')} />
             <LeaveRow label={t('export.leaves.secretNames')} checked={shownInclude.secretNames} disabled={busy} onChange={switchOf('secretNames')} />
+            <LeaveRow
+              label={t('export.leaves.roles')}
+              hint={shownInclude.roles && packPreview ? Object.keys(packPreview.roles).map(roleLabel).join(', ') || t('export.leaves.none') : undefined}
+              checked={shownInclude.roles}
+              disabled={busy}
+              onChange={switchOf('roles')}
+            />
+            <LeaveRow
+              label={t('export.leaves.pipelines')}
+              hint={shownInclude.pipelines && packPreview ? packPreview.pipelines.join(', ') || t('export.leaves.none') : undefined}
+              checked={shownInclude.pipelines}
+              disabled={busy}
+              onChange={switchOf('pipelines')}
+            />
           </ul>
           {previewing && <p role="status" className="text-xs text-muted-foreground">{t('export.leaves.loading')}</p>}
           {!previewing && scrubbed && scrubbed.paths + scrubbed.emails + scrubbed.tokens > 0 && (

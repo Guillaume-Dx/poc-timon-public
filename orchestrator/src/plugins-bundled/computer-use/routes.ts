@@ -1,12 +1,16 @@
 import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
-import { loadConfig, storedComputerUseAllApps, storedComputerUseApps, storedComputerUseExcludedApps, storedComputerUseMode, type ComputerUseApp, type ComputerUseMode } from '../../agent-config.js';
+import { hostname } from 'node:os';
+import { loadConfig, storedComputerUseAllApps, storedComputerUseApps, storedComputerUseExcludedApps, storedComputerUseMachine, storedComputerUseMode, type ComputerUseApp, type ComputerUseMode } from '../../agent-config.js';
 import { apiError } from '../../api-error.js';
 import { dbApi } from '../../db.js';
 import { scopedDb } from '../../users/scoped-db.js';
 import { isPersonAuth, requireAuth, viewerFromRequest } from '../../users/identity.js';
 import { proposeComputerUse, registerComputerUseProposalKind } from './proposals.js';
-import { callNativeComputer, computerErrorBody, NativeComputerError, type ComputerActor } from '../../native-computer-provider.js';
+import { callNativeComputer, computerErrorBody, isDesktopMissing, NativeComputerError, type ComputerActor } from '../../native-computer-provider.js';
+import { getDevice } from '../../users/devices.js';
+import { dispatchToHost, getHost } from './hosts.js';
+import { registerComputerHostRoutes } from './hosts-routes.js';
 
 // Logical points of the screenshot's frame: bounded so a bad value never reaches the desktop's input driver.
 const coord = z.number().finite().min(-100_000).max(100_000);
@@ -14,7 +18,7 @@ const empty = z.object({}).strict();
 const point = z.object({ x: coord, y: coord }).strict();
 
 /** The closed list of commands, each with the only arguments it accepts. */
-const SCHEMAS = {
+export const SCHEMAS = {
   status: empty,
   // `windowId`: an id from list_windows, or "front" for the window in front; only its rectangle is captured.
   screenshot: z.object({ maxWidth: z.number().int().min(64).max(4096).optional(), windowId: z.string().regex(/^[A-Za-z0-9:_.-]{1,64}$/).optional() }).strict(),
@@ -50,9 +54,9 @@ const SCHEMAS = {
   request_permissions: empty,
   restart_app: empty,
 } as const;
-type ComputerCommand = keyof typeof SCHEMAS;
+export type ComputerCommand = keyof typeof SCHEMAS;
 
-const isCommand = (value: string): value is ComputerCommand => Object.hasOwn(SCHEMAS, value);
+export const isComputerCommand = (value: string): value is ComputerCommand => Object.hasOwn(SCHEMAS, value);
 // A person's session may read the state, list the open windows (to fill the allowed applications) and use the stop switch; nothing else.
 const personCommands = new Set<ComputerCommand>(['status', 'list_windows', 'a11y_probe_app', 'stop', 'resume', 'request_permissions', 'restart_app']);
 // The user's switch: an agent never stops or resumes itself.
@@ -69,7 +73,7 @@ function refuse(error: ReturnType<typeof apiError>, status: number): never {
 /** Who the desktop sees behind a command: the daemon's reading of the authentication, never the caller's. */
 type AgentScope = { allowedApps: ComputerUseApp[]; mode: ComputerUseMode; allApps?: true; excludedApps?: string[] };
 
-function actorOf(req: Request, command: ComputerCommand): { actor: ComputerActor; scope?: AgentScope; agent?: string } {
+function actorOf(req: Request, command: ComputerCommand): { actor: ComputerActor; scope?: AgentScope; agent?: string; machine?: string } {
   if (isPersonAuth(req.auth)) {
     if (!personCommands.has(command)) refuse(apiError('computer_mission_token_required', 'A mission-bound token is required to control the computer.'), 403);
     return { actor: 'human' };
@@ -81,6 +85,7 @@ function actorOf(req: Request, command: ComputerCommand): { actor: ComputerActor
   const mission = scopedDb(viewerFromRequest(req)).getMission(req.auth.missionId);
   let enabled = false;
   let scope: AgentScope = { allowedApps: [], mode: 'foreground' };
+  let machine: string | null = null;
   try {
     const config = mission ? loadConfig(mission.agent_name) : null;
     enabled = config?.computer_use === true;
@@ -88,13 +93,14 @@ function actorOf(req: Request, command: ComputerCommand): { actor: ComputerActor
       scope = { allowedApps: storedComputerUseApps(config), mode: storedComputerUseMode(config) };
       // The exclusions always travel with the switch: the desktop refuses "All applications" without them.
       if (storedComputerUseAllApps(config)) Object.assign(scope, { allApps: true, excludedApps: storedComputerUseExcludedApps(config) });
+      machine = storedComputerUseMachine(config);
     }
   } catch { /* an unreadable config grants nothing */ }
   if (!enabled) refuse(apiError('computer_use_disabled', 'Computer use is turned off for this agent.'), 403);
   // Read here, from the agent's own config, and handed to the desktop with every command: the desktop refuses what is not listed.
   // The mode travels the same way: the desktop enforces it, the caller cannot choose it.
   // The agent's name only labels the pointer the desktop draws over the screen: it grants nothing.
-  return { actor: 'agent', scope, ...(mission ? { agent: mission.agent_name } : {}) };
+  return { actor: 'agent', scope, ...(mission ? { agent: mission.agent_name } : {}), ...(machine ? { machine } : {}) };
 }
 
 /** The agent and mission behind an agent's command, for the journal; null for a person or an unbound token. */
@@ -105,7 +111,13 @@ function journalContext(req: Request): { agent: string; missionId: string } | nu
 }
 
 /** What the journal keeps of the arguments: coordinates and keys yes, typed text and a set value never (only their length). */
-function journalArgs(command: ComputerCommand, body: unknown): Record<string, unknown> {
+export function journalArgs(command: ComputerCommand, body: unknown, machine?: string): Record<string, unknown> {
+  const args = reducedArgs(command, body);
+  // The computer the command was aimed at, by name: absent for the machine the agent runs on.
+  return machine ? { ...args, machine } : args;
+}
+
+function reducedArgs(command: ComputerCommand, body: unknown): Record<string, unknown> {
   const parsed = SCHEMAS[command].safeParse(body ?? {});
   if (!parsed.success) return { invalid: true };
   const args = parsed.data as Record<string, unknown>;
@@ -115,18 +127,48 @@ function journalArgs(command: ComputerCommand, body: unknown): Record<string, un
   return args;
 }
 
-function record(ctx: { agent: string; missionId: string } | null, command: ComputerCommand, body: unknown, started: number, result: string): void {
+function record(ctx: { agent: string; missionId: string } | null, command: ComputerCommand, body: unknown, started: number, result: string, machine?: string): void {
   if (!ctx) return;
   // A failing journal never blocks the command it describes.
   try {
-    dbApi.recordComputerJournal({ agent: ctx.agent, mission_id: ctx.missionId, command, args: journalArgs(command, body), result, duration_ms: Date.now() - started });
+    dbApi.recordComputerJournal({ agent: ctx.agent, mission_id: ctx.missionId, command, args: journalArgs(command, body, machine), result, duration_ms: Date.now() - started });
   } catch { /* nothing to do: the journal is best effort */ }
+}
+
+/** The target machine as a person knows it: the name its host announced, else its paired device's name, else the id. */
+function hostLabel(machine: string): string {
+  return getHost(machine)?.name ?? getDevice(machine)?.name ?? machine;
+}
+
+/**
+ * Puts the command in the host's queue and waits for its answer. The host's own refusals (codes and
+ * statuses) come back as they are; the typed text is scrubbed from their message, which ends in logs.
+ */
+async function callHost(
+  machine: string, name: string, command: ComputerCommand, args: Record<string, unknown>,
+  ctx: { agent: string; missionId: string },
+  scope: { allowedApps: ComputerUseApp[]; mode: ComputerUseMode; allApps?: true; excludedApps?: string[] },
+): Promise<unknown> {
+  const host = getHost(machine);
+  if (!host?.online) {
+    refuse(apiError('computer_host_offline', `The computer ${name} is not connected: open Timon on it and turn on sharing with this machine.`, { machine: name }), 503);
+  }
+  try {
+    return await dispatchToHost(machine, { agent: ctx.agent, missionId: ctx.missionId, command, args, allowedApps: scope.allowedApps });
+  } catch (error) {
+    if (!(error instanceof NativeComputerError)) throw error;
+    let message = error.body.error;
+    if (typeof args.text === 'string' && args.text) message = message.split(args.text).join('[redacted]');
+    if (typeof args.value === 'string' && args.value) message = message.split(args.value).join('[redacted]');
+    throw new NativeComputerError({ ...error.body, error: message }, error.status);
+  }
 }
 
 /** `call` is injected in HTTP tests; production never accepts a caller-selected endpoint. */
 export function registerComputerRoutes(app: Router, deps: { call?: typeof callNativeComputer } = {}): void {
   const call = deps.call ?? callNativeComputer;
   registerComputerUseProposalKind();
+  registerComputerHostRoutes(app);
   // Before `/:command`, which would read "proposals" as an unknown command.
   app.post('/api/computer/proposals', (req: Request, res: Response) => {
     if (!requireAuth(req, res)) return;
@@ -157,12 +199,13 @@ export function registerComputerRoutes(app: Router, deps: { call?: typeof callNa
     let ctx: ReturnType<typeof journalContext> = null;
     let known: ComputerCommand | null = null;
     let result = 'ok';
+    let machineName: string | undefined;
     try {
       const command = String(req.params.command);
-      if (!isCommand(command)) refuse(apiError('computer_command_unknown', 'Unknown computer command.'), 400);
+      if (!isComputerCommand(command)) refuse(apiError('computer_command_unknown', 'Unknown computer command.'), 400);
       known = command;
       ctx = journalContext(req);
-      const { actor, scope, agent } = actorOf(req, command);
+      const { actor, scope, agent, machine } = actorOf(req, command);
       // `actor` and every other key a caller adds are refused: the schema is strict, the body is only the arguments.
       const parsed = SCHEMAS[command].safeParse(req.body ?? {});
       if (!parsed.success) refuse(apiError('computer_args_invalid', 'Invalid arguments for this computer command.'), 400);
@@ -172,12 +215,26 @@ export function registerComputerRoutes(app: Router, deps: { call?: typeof callNa
         res.json({ ok: true, result: { waited: args.ms } });
         return;
       }
-      res.json({ ok: true, result: await call(command, args, actor, scope ? { ...scope, ...(agent ? { agent } : {}) } : {}) });
+      if (machine && ctx) {
+        machineName = hostLabel(machine);
+        res.json({ ok: true, result: await callHost(machine, machineName, command, args, ctx, scope ?? { allowedApps: [], mode: 'foreground' }) });
+        return;
+      }
+      try {
+        res.json({ ok: true, result: await call(command, args, actor, scope ? { ...scope, ...(agent ? { agent } : {}) } : {}) });
+      } catch (error) {
+        // An agent with no desktop to reach is told where it runs, and that it can aim at another computer.
+        if (actor === 'agent' && isDesktopMissing(error)) {
+          const here = hostname();
+          throw new NativeComputerError(apiError('computer_unavailable', `${(error as NativeComputerError).body.error} This agent runs on ${here}; to control another computer, set its target machine.`), 503);
+        }
+        throw error;
+      }
     } catch (error) {
       result = computerErrorBody(error).code;
       res.status(error instanceof NativeComputerError ? error.status : 400).json(computerErrorBody(error));
     } finally {
-      if (known) record(ctx, known, req.body, started, result);
+      if (known) record(ctx, known, req.body, started, result, machineName);
     }
   });
 }

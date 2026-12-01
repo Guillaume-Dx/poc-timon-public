@@ -7,7 +7,9 @@ import type { PluginContext } from '@timon-ai/sdk';
 import { applyPlan } from './apply.js';
 import type { ApplyResponse, ImportOptions, ImportPreview, PackPreview, PreviewProject } from './contract.js';
 import { MANIFEST_FILE, ManifestError, parseManifestText, type AgentImportManifest } from './manifest.js';
-import { applyPack, createInstallations, packManifest, packOptions, resolveTarget } from './pack.js';
+import {
+  applyPack, createInstallations, packManifest, packOptions, packVariables, planPipelines, planRoles, resolveTarget,
+} from './pack.js';
 import { planImport, type EngineContext } from './plan.js';
 import { ReaderError, compileGlob, globMatches, type SourceTree } from './readers/policy.js';
 import { readZipFile } from './readers/zip.js';
@@ -125,11 +127,15 @@ export function createEngine(ctx: PluginContext): Engine {
       // An update stays on its project; a first install shows the target chosen so far.
       const before = pack.fresh ? null : await installations.get(owner, pack.id, pack.installation);
       const project = before ? before.project : options.target ? await resolveTarget(ctx, options.target, pack, false) : null;
-      const { preview } = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project }, memories());
-      return { ...preview, projects: await projectsOf(ctx) };
+      const variables = await packVariables(ctx, project, options.target, pack);
+      const plan = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project, variables }, memories());
+      const names = new Map(plan.agents.map((a) => [a.source.key, a.finalName]));
+      const warnings = [...plan.preview.warnings];
+      const roles = await planRoles(ctx, manifest, names, project, before?.target ?? options.target?.kind ?? null, options.roles, warnings);
+      return { ...plan.preview, warnings, roles, pipelines: planPipelines(manifest, names), projects: await projectsOf(ctx) };
     }),
-    applyPack: (manifest, options, pack, owner) => serial(() => applyPack(ctx, installations, owner, pack, options.target, async (project) => {
-      const plan = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project }, memories());
+    applyPack: (manifest, options, pack, owner) => serial(() => applyPack(ctx, installations, records, owner, pack, manifest, options, async (project, variables) => {
+      const plan = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project, variables }, memories());
       const provenance = { id: pack.id, version: pack.version, author: pack.author, label: pack.label, installation: pack.installation };
       return applyPlan(engineCtx, records, { ...plan, provenance });
     })),

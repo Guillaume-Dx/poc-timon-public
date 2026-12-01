@@ -46,9 +46,30 @@ export type TeamWhere = {
   cwd: string;
   /** The workspace's name, for `workspace`. */
   workspace: string;
+  /** "Set the project's roles from the pack", for `new-project`. */
+  roles: boolean;
 };
 
-export const NO_WHERE: TeamWhere = { kind: 'project', project: '', name: '', cwd: '', workspace: '' };
+export const NO_WHERE: TeamWhere = { kind: 'project', project: '', name: '', cwd: '', workspace: '', roles: true };
+
+/**
+ * The roles `apply` sets: on a new project, as the daemon decides (every role
+ * the pack names, the project having none) unless the box is unticked; none
+ * in an existing project or a workspace, where the assistant says so.
+ */
+export function packRoles(where: TeamWhere): string[] | undefined {
+  return where.kind === 'new-project' && where.roles ? undefined : [];
+}
+
+/** The unknown placeholders as the assistant lists them, `…` when the preview holds back others. */
+export function unknownList(unknown: NonNullable<ImportPreview['unknownVariables']>): string {
+  return unknown.names.join(', ') + (unknown.more ? '…' : '');
+}
+
+/** The options of a team pack's preview or `apply`: the target and the roles, when chosen. */
+export function withPackChoices(options: ImportOptions, target: PackTarget | null, roles: string[] | undefined): ImportOptions {
+  return { ...options, ...(target ? { target } : {}), ...(roles ? { roles } : {}) };
+}
 
 /** A project slug from a name: what `new-project` registers. */
 export function slugOf(name: string): string {
@@ -113,9 +134,10 @@ export async function packApplyOptions(
   options: ImportOptions,
   target: PackTarget | null,
   load: () => Promise<TeamDocumentResponse>,
+  roles?: string[],
 ): Promise<ImportOptions> {
   const served = await load();
-  return { ...options, ...(target ? { target } : {}), packSha256: served.sha256 };
+  return { ...withPackChoices(options, target, roles), packSha256: served.sha256 };
 }
 
 /** One thing left to do once the team is installed, with the agent it concerns. */

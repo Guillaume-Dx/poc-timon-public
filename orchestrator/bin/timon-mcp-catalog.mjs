@@ -888,7 +888,9 @@ const TOOLS = [
       '(kanban:write for todo/task, notify for notify); an agent cannot create an ' +
       'unauthenticated webhook. Created by you, the trigger is SAVED SWITCHED OFF (`needs_activation`): ' +
       'it runs only once the user switches it on in the Triggers page — tell them; you cannot switch it on, ' +
-      'and changing what an enabled trigger does switches it off again. For a webhook, the response carries the secret ONCE: ' +
+      'and changing what an enabled trigger does switches it off again. Exception: in a mission running in ' +
+      'bypassPermissions, it is saved as asked (on by default, `created_unattended`), you may switch it on, and ' +
+      'changing it leaves it on — tell the user what you set up. For a webhook, the response carries the secret ONCE: ' +
       'give it to the sender, it is never shown again.',
     inputSchema: {
       type: 'object',
@@ -925,7 +927,7 @@ const TOOLS = [
             '`created_unattended`): tell the user what you set up.',
           items: { type: 'object' },
         },
-        enabled: { type: 'boolean', description: 'Ignored from an agent: its trigger is saved switched off (except a script trigger created at once in bypassPermissions).' },
+        enabled: { type: 'boolean', description: 'Ignored from an agent: its trigger is saved switched off, except in a mission running in bypassPermissions, where it is saved as asked (default on).' },
         note: { type: 'string', description: 'Only for a proposal (a trigger with a script): why, shown on the card. Up to 300 characters.' },
       },
       required: ['source', 'name', 'config', 'actions'],

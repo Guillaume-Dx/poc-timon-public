@@ -5,7 +5,7 @@ sidebar_position: 3.4
 
 With **Computer use**, an agent can look at your main screen and drive the mouse and the keyboard, like a person sitting at the machine. It is meant for what has no other way in: a desktop application without an API, a settings window, a legacy tool. For web pages, the [built-in browser](missions.md#the-built-in-browser) is safer and more precise.
 
-Computer use needs the **Timon desktop app** running on the machine to control. It is off for every agent until you turn it on.
+Computer use needs the **Timon desktop app** running on the machine to control. It is off for every agent until you turn it on. An agent that runs on another machine, a server for instance, can drive your computer too: see [Control another computer](computer-use-remote.md).
 
 ## Turn it on for one agent
 
@@ -85,7 +85,7 @@ You do not have to open the settings. Tell an agent, for example your orchestrat
 - The card shows the agent's access **now** and **after** (computer use on or off, and the list of allowed applications before and after), then a reminder: the agent will control each application in the mode shown, such as `Notes (background)` or `Discord (foreground)`.
 - **Allow** applies it: the agent's settings are updated as if you had edited them, and its running conversations restart with the new access at their next turn. **Refuse** changes nothing. Either way, the agent that asked is told your answer.
 - Only you can press **Allow**, from the app (a signed-in session or a paired device): an agent's, a conversation's or the daemon's token is refused, so an agent can never grant itself access. A request applies once, and expires after 24 hours; after that, ask again.
-- **In Bypass, no card.** When the conversation that asks runs in the **Bypass** [permission mode](missions.md), its agent can already run any command, which includes driving the screen, so Timon does not ask you: the request is applied at once, as if you had pressed **Allow**, and a line in the conversation says what changed (the agent, its applications and their mode). Your account must be allowed to manage agents (`agents:manage`); otherwise the request is refused. When the agent that asked is the one that gets computer use, it gets the computer tools once its current turn ends, and is told so. Every other mode still shows the card. **All applications** is never granted this way.
+- **In Bypass, no card.** When the conversation that asks runs in the **Bypass** [permission mode](missions.md), its agent can already run any command, which includes driving the screen, so Timon does not ask you: the request is applied at once, as if you had pressed **Allow**, and a line in the conversation says what changed (the agent, its applications and their mode). Your account must be allowed to manage agents (`agents:manage`); otherwise the request is refused. When the agent that asked is the one that gets computer use, it gets the computer tools once its current turn ends, and is told so. Every other mode still shows the card. Such a conversation can also change the same settings of an agent directly (its computer use, its applications and their mode), with the same line in the conversation. **All applications** is never granted this way.
 - A request can add applications (up to 20, each with a mode, or the agent's default when it gives none), remove some, change the mode of a listed one, and switch computer use on or off. If the application is open, the card also shows the name your system gives it, such as "discord" for "Discord". The list keeps the name as the agent wrote it, which Timon compares without regard to case; to be exact, ask the agent to give the bundle identifier (`com.hnc.Discord` on macOS), the executable (`Discord.exe` on Windows) or the command (`discord` on Linux).
 
 ## Windows
@@ -120,6 +120,20 @@ An application allowed in the **background** keeps your screen, mouse and keyboa
 - When a toolkit refuses to write a field through accessibility, the keyboard fallback is not used: the agent gets `a11y_failed` and tries another element, or asks you to allow the application in the foreground.
 
 Set every application to Background (or pick Background as the default mode) to get an agent that never touches your screen.
+
+## Control another computer
+
+An agent that runs on another Timon machine, a server for example, can control the screen of a computer you use. Nothing reaches your computer from outside: your computer opens the connection, only after you turned sharing on for that machine.
+
+1. On the computer with the screen, [add the machine](machines.md#add-a-machine) where the agent runs, in **Settings › Machines**.
+2. Under that machine, turn on **Share the computer use of this computer with** it, then add the agents that may control this computer. Give each agent the applications it may drive and a mode per application (foreground or background).
+3. On the machine where the agent runs, open the agent's Computer use settings and, next to **Control**, choose the computer. Each computer is shown **online** or **offline**, and the setup card below describes the one you chose: what its Timon desktop app last reported. Grants such as Accessibility or Screen Recording are given on that computer, not from here.
+
+Both sides filter. The agent needs the application in its own **Allowed applications** and your computer must allow that agent and that application; when the two modes differ, the stricter one applies (a background application stays in the background). An agent you did not list is refused. It leaves a card in **Settings › Machines** on your computer (and a notification): "*agent* on *machine* asks to control *application*", with **Allow** and **Refuse**. Allow adds it to the list, which you can change at any time; a refused agent is not asked about again for an hour.
+
+The banner, the stop shortcut and the action journal work on your computer as they do for a local agent, and the journal there names the machine and the agent. Stopping is allowed from either side, but only you can **resume**, on your computer. If your computer is not connected, the agent is told: "The computer *name* is not connected: open Timon on it and turn on sharing with this machine."
+
+Only a computer that belongs to your own account can be chosen as an agent's target.
 
 ## Allow Timon on your system
 

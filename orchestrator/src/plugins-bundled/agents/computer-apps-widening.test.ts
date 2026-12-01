@@ -163,6 +163,25 @@ test("an agent's token cannot move an application from background to foreground,
   assert.equal(bad.status, 400);
 });
 
+test("an agent's token cannot set or clear computer_use_machine, a person can, and a bad id is refused", async () => {
+  const set = await call('PATCH', '/api/agents/apps.lead/config', { bearer: leadToken, body: { computer_use_machine: 'dev-mac' } });
+  assert.equal(set.status, 403, JSON.stringify(set.json));
+  assert.match(JSON.stringify(set.json), /computer_use_machine/);
+  assert.equal(stored('apps.lead').computer_use_machine, undefined);
+  const ok = await call('PATCH', '/api/agents/apps.lead/config', { bearer: TOKEN, body: { computer_use_machine: 'dev-mac' } });
+  assert.equal(ok.status, 200, JSON.stringify(ok.json));
+  assert.equal(stored('apps.lead').computer_use_machine, 'dev-mac');
+  const unchanged = await call('PATCH', '/api/agents/apps.lead/config', { bearer: leadToken, body: { computer_use_machine: 'dev-mac' } });
+  assert.equal(unchanged.status, 200, 'sending it unchanged is accepted');
+  const clear = await call('PATCH', '/api/agents/apps.lead/config', { bearer: leadToken, body: { computer_use_machine: null } });
+  assert.equal(clear.status, 403, JSON.stringify(clear.json));
+  const bad = await call('PATCH', '/api/agents/apps.lead/config', { bearer: TOKEN, body: { computer_use_machine: '../x y' } });
+  assert.equal(bad.status, 400, JSON.stringify(bad.json));
+  const cleared = await call('PATCH', '/api/agents/apps.lead/config', { bearer: TOKEN, body: { computer_use_machine: null } });
+  assert.equal(cleared.status, 200);
+  assert.equal(stored('apps.lead').computer_use_machine, undefined);
+});
+
 test('"All applications" is turned on by a person only: an agent\'s token and the daemon\'s are refused', async () => {
   const agentToken = await call('PATCH', '/api/agents/apps.stranger/config', { bearer: leadToken, body: { computer_use_all_apps: true } });
   assert.equal(agentToken.status, 403, JSON.stringify(agentToken.json));

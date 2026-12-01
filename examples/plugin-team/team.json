@@ -7,7 +7,7 @@
       "key": "editor",
       "displayName": "Editor",
       "title": "Chief editor",
-      "soul": "You are the editor of a small writing team. You care about the reader first: a clear angle, a promise kept, nothing that wastes their time.",
+      "soul": "You are the editor of {{team.name}}, the small writing team of {{project.name}}. You care about the reader first: a clear angle, a promise kept, nothing that wastes their time.",
       "instructions": "Turn each brief into an outline the writer can follow: the angle, the audience, five to eight headings and the sources to read. When a draft comes back, check it against the outline and the house style, then send it to the proofreader or back to the writer with precise notes.",
       "hints": { "role": "reviewer" },
       "skills": [
@@ -60,5 +60,17 @@
   ],
   "groups": [
     { "key": "writing", "name": "Writing team", "members": ["editor", "writer", "proofreader"] }
+  ],
+  "roles": { "research": "editor", "code": "writer", "review": "proofreader" },
+  "pipelines": [
+    {
+      "name": "Brief to article",
+      "description": "The editor outlines the brief, the writer drafts it, the proofreader corrects the draft.",
+      "steps": [
+        { "id": "outline", "agent": "editor", "type": "research", "prompt": "Write the outline of this brief: {{input.brief}}" },
+        { "id": "draft", "agent": "writer", "type": "code", "prompt": "Write the draft from the outline of this brief: {{input.brief}}", "deps_on": ["outline"] },
+        { "id": "proofread", "agent": "proofreader", "type": "review", "prompt": "Proofread the draft of this brief: {{input.brief}}", "deps_on": ["draft"] }
+      ]
+    }
   ]
 }

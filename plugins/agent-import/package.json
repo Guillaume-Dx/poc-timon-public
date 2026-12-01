@@ -55,6 +55,7 @@
       "triggers:write",
       "kanban:write",
       "missions:spawn",
+      "pipelines:write",
       "events:subscribe",
       "events:register",
       "events:publish"

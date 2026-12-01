@@ -137,6 +137,8 @@ test('zoo 1: the perfect pure pack is admitted as data and previewed agent by ag
         skillNames: [], mcpServerNames: [], routineNames: [] },
     ],
     secretNames: ['OPENAI_KEY', 'SEARCH_TOKEN'],
+    roles: [],
+    pipelines: [],
     warnings: [],
   });
 });

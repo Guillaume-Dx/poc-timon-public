@@ -17,7 +17,9 @@
  * can drive the screen on its own. Asking there adds a click and no safety, so
  * when its account holds `agents:manage` (what a click on Allow needs) the
  * proposal is applied at once, with a line in the mission's conversation
- * instead of a card. Every other mode keeps the card.
+ * instead of a card. Every other mode keeps the card. Writing the same fields
+ * through the agent config routes gets the same answer there
+ * (`bypassScreenGrantFor`, users/privileged-overrides.ts).
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -30,8 +32,8 @@ import {
 import { killRunningForAgent, patchAgentConfig, relaunchBeforeNextMessage } from '../../agent.js';
 import { agentDir } from '../../paths.js';
 import { apiError } from '../../api-error.js';
-import { bus } from '../../bus.js';
-import { dbApi, type LayoutProposalRow, type LayoutProposalStatus, type MissionRow } from '../../db.js';
+import { recordComputerUseGranted } from '../../computer-use-granted.js';
+import type { LayoutProposalRow, LayoutProposalStatus, MissionRow } from '../../db.js';
 import { deliverLate } from '../../late-delivery.js';
 import { missionPermissionState } from '../../mission-permission-mode.js';
 import { overrideAuthority } from '../../users/privileged-overrides.js';
@@ -47,7 +49,7 @@ export const COMPUTER_USE_PROPOSAL_KIND = 'computer-use';
 export const COMPUTER_USE_PROPOSAL_TTL_MS = 24 * 60 * 60 * 1000;
 export const COMPUTER_USE_PROPOSAL_APPS_MAX = 20;
 /** The line a proposal applied without asking leaves in the mission's conversation. */
-export const COMPUTER_USE_GRANTED_EVENT = 'computer_use_granted';
+export { COMPUTER_USE_GRANTED_EVENT } from '../../computer-use-granted.js';
 
 const AppName = z.string().trim().min(1).max(COMPUTER_USE_APP_MAX_LENGTH);
 const Mode = z.enum(['foreground', 'background']);
@@ -208,14 +210,7 @@ function grantWithoutAsking(req: Request, mission: MissionRow, grant: Grant, bef
   const enabled = grant.enable ?? before.enabled;
   patchAgentConfig(grant.agent, { computer_use: enabled, computer_use_apps: apps });
   killRunningForAgent(grant.agent, { except: mission.id });
-  const payload = {
-    agent: grant.agent, enabled, apps,
-    before: { enabled: before.enabled, apps: before.apps },
-    note: grant.note ?? null,
-    mode: 'bypassPermissions',
-  };
-  const event = dbApi.insertEvent(mission.id, COMPUTER_USE_GRANTED_EVENT, payload);
-  bus.publish({ kind: 'event', missionId: mission.id, type: COMPUTER_USE_GRANTED_EVENT, timestamp: event.timestamp, payload });
+  recordComputerUseGranted(mission.id, { agent: grant.agent, enabled, apps, before: { enabled: before.enabled, apps: before.apps }, note: grant.note ?? null });
   auditRequest(req, 'computer.proposal.granted_unguarded', grant.agent);
   const listing = apps.length ? apps.map((entry) => `${entry.app} (${entry.mode})`).join(', ') : 'none';
   const detail = `${grant.agent}: computer use ${enabled ? 'on' : 'off'}, allowed applications: ${listing}`;

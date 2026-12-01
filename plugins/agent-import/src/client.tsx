@@ -19,7 +19,7 @@ import {
   IMPORT_ELEMENTS, type AddTeamRequest, type AgentChoice, type ApplyResponse, type HermesDetectResponse, type ImportElement,
   type ImportResultStatus, type PackPreview, type PackTarget, type PreviewAgent, type PreviewResponse, type StageResponse,
 } from './contract.js';
-import { packApplyOptions } from './team-state.js';
+import { packApplyOptions, withPackChoices } from './team-state.js';
 import { AddTeamEntry, listenForTeams } from './team-assistant.js';
 import {
   IMPORT_ROLES, applySummary, failureOf, fileFailure, importOptions, mergeChoices, projectOptions, requestBody, shownChoice,
@@ -163,8 +163,8 @@ export type Controls = {
   setChoices(choices: Record<string, AgentChoice>): void;
   /** A team pack's staging, once previewed; `null` for any other import. */
   pack: PackPreview | null;
-  /** Where a team pack goes: sent with the next preview and with `apply`. */
-  setTarget(target: PackTarget | null): void;
+  /** Where a team pack goes and the roles it sets (`ImportOptions.roles`): sent with the next preview and with `apply`. */
+  setTarget(target: PackTarget | null, roles?: string[]): void;
   /** Previews the current choices again; `false` when the daemon refused them (the error is shown). */
   refresh(): Promise<boolean>;
   apply(): Promise<void>;
@@ -187,6 +187,7 @@ export function AgentImportProvider({ api, team, children }: { api: Api; team?: 
   const [dirty, setDirty] = React.useState(false);
   const [pack, setPack] = React.useState<PackPreview | null>(null);
   const target = React.useRef<PackTarget | null>(null);
+  const roles = React.useRef<string[] | undefined>(undefined);
   const token = React.useRef<string | null>(null);
   const latest = React.useRef(state);
   latest.current = state;
@@ -275,7 +276,10 @@ export function AgentImportProvider({ api, team, children }: { api: Api; team?: 
     setState((current) => ({ ...current, choices }));
   }, []);
 
-  const setTarget = React.useCallback((next: PackTarget | null) => { target.current = next; }, []);
+  const setTarget = React.useCallback((next: PackTarget | null, nextRoles?: string[]) => {
+    target.current = next;
+    roles.current = nextRoles;
+  }, []);
 
   const refresh = React.useCallback(async () => {
     const held = token.current;
@@ -284,7 +288,7 @@ export function AgentImportProvider({ api, team, children }: { api: Api; team?: 
     setState((current) => ({ ...current, busy: true, error: null }));
     try {
       const options = importOptions(now.sourceId, now.preview, now.choices);
-      const body = requestBody(held, now.ready, team && target.current ? { ...options, target: target.current } : options);
+      const body = requestBody(held, now.ready, team && target.current ? withPackChoices(options, target.current, roles.current) : options);
       const answer = await post('preview', body) as PreviewResponse;
       setDirty(false);
       setState((current) => ({
@@ -324,7 +328,7 @@ export function AgentImportProvider({ api, team, children }: { api: Api; team?: 
     if (team) {
       // Before the token is spent: a pack that cannot be read now leaves the preview to try again.
       try {
-        options = await packApplyOptions(options, target.current, team.load);
+        options = await packApplyOptions(options, target.current, team.load, roles.current);
       } catch {
         setState((current) => ({ ...current, busy: false, error: t('team.errors.unavailable') }));
         return;

@@ -109,7 +109,34 @@ export type ImportPreview = {
    * or absent when the daemon cannot list them: the slug is then typed.
    */
   projects?: PreviewProject[];
+  /**
+   * A team pack only: the `{{…}}` its texts write that are not a variable
+   * (ten at most, `more` when there are others), left as written, and the
+   * warning of `warnings` that says so, which a screen saying it in its own
+   * words leaves out.
+   */
+  unknownVariables?: { names: string[]; more: boolean; warning: string };
+  /** A team pack only: the project roles it names, and whether the install sets each one. */
+  roles?: PackRolePreview[];
+  /** A team pack only: the pipelines it creates once its agents exist. */
+  pipelines?: PackPipelinePreview[];
 };
+
+/** A project role a team pack names. */
+export type PackRolePreview = {
+  /** A task role: `code`, `review`, `merge`, `research`, `doc` or `chore`. */
+  role: string;
+  /** The agent's key in the pack, and the Timon name it gets. */
+  agentKey: string;
+  agent: string;
+  /** Who holds the role in the target project now; `null`: nobody, or no project chosen yet. */
+  current: string | null;
+  /** Whether `apply` sets it: `ImportOptions.roles`, else on only for a project without any role. */
+  selected: boolean;
+};
+
+/** A pipeline a team pack ships: created at install, run only when somebody runs it. */
+export type PackPipelinePreview = { name: string; steps: number; agents: string[] };
 
 export type PreviewResponse = {
   archive: StagedArchive;
@@ -150,6 +177,13 @@ export type ImportOptions = {
   target?: PackTarget;
   /** A team pack only: the SHA-256 of the document the preview showed (`PackPreview.sha256`); `apply` refuses another. */
   packSha256?: string;
+  /**
+   * A team pack only: the project roles to set, among those it names. Absent:
+   * all of them when the target project has no role at all, none otherwise,
+   * so a role already held is replaced only when asked. A workspace
+   * installation sets none.
+   */
+  roles?: string[];
 };
 
 /**
@@ -231,7 +265,12 @@ export type PackInstallation = PackProvenance & {
   installedAt: number;
   /** The agents it made that still exist, by Timon name: "From <label> <version>" on their card. */
   agents: Array<{ name: string; sourceRef: string }>;
+  /** The pipelines it created that still exist: removed with its agents. */
+  pipelines: PackPipelineRef[];
 };
+
+/** A pipeline a team pack created, to name and open it. */
+export type PackPipelineRef = { id: string; name: string };
 
 /** `GET packs`: the installations of the calling account. */
 export type PackInstallationsResponse = { installations: PackInstallation[] };
@@ -252,6 +291,10 @@ export type PackExportInclude = {
   identityDocs: boolean;
   /** The names of the secrets the MCP servers need (never a value). */
   secretNames: boolean;
+  /** The roles the exported agents hold in their project, by agent key. */
+  roles: boolean;
+  /** The pipelines this plugin made (from installed packs) whose every step is an exported agent. */
+  pipelines: boolean;
 };
 
 /** Body of `export/pack/preview` and `export/pack`: which agents, the pack's card, and what travels. */
@@ -297,6 +340,10 @@ export type PackExportPreview = {
   agents: PackExportAgent[];
   /** Replaced in every text: absolute paths, email addresses, tokens shaped like a credential. */
   scrubbed: { paths: number; emails: number; tokens: number };
+  /** The project roles the pack carries: role → agent key. */
+  roles: Record<string, string>;
+  /** The names of the pipelines it carries. */
+  pipelines: string[];
   warnings: string[];
 };
 
@@ -320,8 +367,8 @@ export type ImportResultAgent = {
 export type ApplyResponse = {
   agents: ImportResultAgent[];
   warnings: string[];
-  /** A team pack only: the installation it made or updated. */
-  pack?: PackProvenance & { project: string };
+  /** A team pack only: the installation it made or updated, the roles it set and the pipelines it created. */
+  pack?: PackProvenance & { project: string; roles: string[]; pipelines: PackPipelineRef[] };
 };
 
 export type AgentImportErrorCode =

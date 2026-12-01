@@ -305,6 +305,7 @@ import {
   storedComputerUseApps,
   storedComputerUseExcludedApps,
   storedComputerUseMode,
+  storedComputerUseMachine,
   type ComputerUseApp,
   type ComputerUseMode,
 } from './agent-config.js';
@@ -5234,6 +5235,8 @@ export type AgentSummary = {
   computer_use_apps: ComputerUseApp[];
   /** 'background' = accessibility only, the user's screen, mouse and keyboard are never touched. */
   computer_use_mode: ComputerUseMode;
+  /** Device id of the machine whose screen this agent controls; null = the machine it runs on. */
+  computer_use_machine: string | null;
   /** Every application is allowed but the excluded ones; only a person turns it on. */
   computer_use_all_apps: boolean;
   /** Never driven while `computer_use_all_apps` is on; the defaults until a person edits them. */
@@ -5287,6 +5290,7 @@ export function getAgent(name: string): AgentDetails | null {
     computer_use: cfg.computer_use === true,
     computer_use_apps: storedComputerUseApps(cfg),
     computer_use_mode: storedComputerUseMode(cfg),
+    computer_use_machine: storedComputerUseMachine(cfg),
     computer_use_all_apps: storedComputerUseAllApps(cfg),
     computer_use_excluded_apps: storedComputerUseExcludedApps(cfg),
   };
@@ -5376,10 +5380,12 @@ export function upsertAgent(input: {
     // them would take the delegation rights away without anyone asking.
     // The mascot look and the avatar mode are picked elsewhere too
     // (onboarding, the Avatar tab, `agent_update look`, `agent_set_look`).
-    for (const key of ['reports_to', 'team', 'orchestrator', 'orchestrates', 'directives', 'created_by', 'uid', 'look', 'avatar', 'extra_dirs', 'computer_use', 'computer_use_apps', 'computer_use_mode', 'computer_use_all_apps', 'computer_use_excluded_apps'] as const) {
+    for (const key of ['reports_to', 'team', 'orchestrator', 'orchestrates', 'directives', 'created_by', 'uid', 'look', 'avatar', 'extra_dirs', 'computer_use', 'computer_use_apps', 'computer_use_mode', 'computer_use_all_apps', 'computer_use_excluded_apps', 'computer_use_machine'] as const) {
       if (!(key in config) && current[key] !== undefined) (config as Record<string, unknown>)[key] = current[key];
     }
   }
+  // Null or an empty id points the agent back at its own machine: the key is dropped, not stored.
+  if ('computer_use_machine' in config && storedComputerUseMachine(config) === null) delete config.computer_use_machine;
   settleLook(config, before?.config.look);
   settleAvatar(config);
   // No roleless agents. A FRESH agent created without an explicit role —
@@ -5523,6 +5529,7 @@ export function patchAgentConfig(
   if ('look' in patch && fields.look === undefined) delete next.look;
   if ('avatar' in patch && fields.avatar === undefined) delete next.avatar;
   delete next.skills;
+  if ('computer_use_machine' in patch && storedComputerUseMachine(next) === null) delete next.computer_use_machine;
   writeSkillsOf(name, sentSkills, current.skills);
   writeFileSync(agentConfig(name), JSON.stringify(next, null, 2));
   const changed = changedConfigKeys(current, next);
@@ -6325,6 +6332,7 @@ export function listAgents(): AgentSummary[] {
       computer_use: cfg.computer_use === true,
       computer_use_apps: storedComputerUseApps(cfg),
       computer_use_mode: storedComputerUseMode(cfg),
+      computer_use_machine: storedComputerUseMachine(cfg),
       computer_use_all_apps: storedComputerUseAllApps(cfg),
       computer_use_excluded_apps: storedComputerUseExcludedApps(cfg),
     });

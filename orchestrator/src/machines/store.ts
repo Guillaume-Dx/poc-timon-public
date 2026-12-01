@@ -12,6 +12,7 @@
  *  - The URL has passed `parseMachineUrl` before it is written here.
  */
 import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
 import { db } from '../db.js';
 import { machineTokenIdentity } from '../secrets/sealed-columns.js';
 import { openWithVault, sealWithVault } from '../secrets/store.js';
@@ -40,6 +41,9 @@ export type MachineRow = {
   last_ok_at: number | null;
   created_at: number;
   updated_at: number;
+  computer_share: number;
+  /** JSON of `ComputerHostPolicy['agents']`; null = nobody. */
+  computer_policy: string | null;
 };
 
 /** What a listing shows: never the token, sealed or not. */
@@ -86,6 +90,10 @@ CREATE TABLE IF NOT EXISTS machines (
 );
 CREATE INDEX IF NOT EXISTS idx_machines_owner ON machines(owner_user_id);
 `);
+  // Computer use shared with this machine (remote computer-use, host side). Off and empty until a person turns it on.
+  const cols = (db.prepare(`PRAGMA table_info(machines)`).all() as { name: string }[]).map((c) => c.name);
+  if (!cols.includes('computer_share')) db.exec(`ALTER TABLE machines ADD COLUMN computer_share INTEGER NOT NULL DEFAULT 0`);
+  if (!cols.includes('computer_policy')) db.exec(`ALTER TABLE machines ADD COLUMN computer_policy TEXT`);
   schemaReady = true;
 }
 
@@ -209,4 +217,49 @@ export function recordMachineStatus(
     return;
   }
   db.prepare(`UPDATE machines SET status = ?, last_checked_at = ? WHERE id = ?`).run(seen.status, now, id);
+}
+
+/** What this machine's agents may do on THIS computer. Written by a person only (`machines/http.ts`). */
+const policyAgentSchema = z.object({
+  agent: z.string().trim().min(1).max(200),
+  apps: z.array(z.object({
+    app: z.string().trim().min(1).max(200),
+    mode: z.enum(['foreground', 'background']),
+  }).strict()).max(200),
+}).strict();
+export const computerHostPolicySchema = z.object({
+  share: z.boolean(),
+  agents: z.array(policyAgentSchema).max(200),
+}).strict();
+export type ComputerHostPolicy = z.infer<typeof computerHostPolicySchema>;
+
+/** A row's policy, read defensively: an unreadable value grants nothing. */
+export function machineComputerPolicy(row: Pick<MachineRow, 'computer_share' | 'computer_policy'>): ComputerHostPolicy {
+  try {
+    const parsed = z.array(policyAgentSchema).safeParse(JSON.parse(row.computer_policy ?? '[]'));
+    return { share: row.computer_share === 1, agents: parsed.success ? parsed.data : [] };
+  } catch {
+    return { share: row.computer_share === 1, agents: [] };
+  }
+}
+
+export function setMachineComputerPolicy(ownerUserId: string, id: string, policy: ComputerHostPolicy, now: number = Date.now()): MachineRow | undefined {
+  ensureMachineSchema();
+  db.prepare(`UPDATE machines SET computer_share = ?, computer_policy = ?, updated_at = ? WHERE id = ? AND owner_user_id = ?`)
+    .run(policy.share ? 1 : 0, JSON.stringify(policy.agents), now, id, ownerUserId);
+  return getOwnedMachine(ownerUserId, id);
+}
+
+/** Machines whose person turned sharing on, owner still active. Server side only. */
+export function listSharedMachines(): MachineRow[] {
+  ensureMachineSchema();
+  return db.prepare(
+    `SELECT m.* FROM machines m JOIN users u ON u.id = m.owner_user_id
+      WHERE u.status = 'active' AND m.computer_share = 1 ORDER BY m.created_at ASC`,
+  ).all() as MachineRow[];
+}
+
+export function getMachineById(id: string): MachineRow | undefined {
+  ensureMachineSchema();
+  return db.prepare(`SELECT * FROM machines WHERE id = ?`).get(id) as MachineRow | undefined;
 }

@@ -132,6 +132,56 @@ const GroupSchema = z.strictObject({
   color: z.string().max(64).nullable().optional(),
 });
 
+/** The task roles of a project, as the import's `TASK_ROLES`. */
+const TASK_ROLES = ['code', 'review', 'merge', 'research', 'doc', 'chore'] as const;
+const PIPELINE_STEPS_MAX = 25;
+
+const RolesSchema = z.strictObject({
+  code: Key.optional(),
+  review: Key.optional(),
+  merge: Key.optional(),
+  research: Key.optional(),
+  doc: Key.optional(),
+  chore: Key.optional(),
+});
+
+const StepId = z.string().regex(/^[a-z0-9._-]{1,64}$/);
+const PipelineStepSchema = z.strictObject({
+  id: StepId,
+  agent: Key,
+  prompt: z.string().max(20_000),
+  type: z.enum(TASK_ROLES).optional(),
+  deps_on: z.array(StepId).max(PIPELINE_STEPS_MAX).optional(),
+  priority: z.int().min(1).max(5).optional(),
+});
+
+/**
+ * Every step can start once the steps it waits for are done: no cycle, which
+ * the daemon refuses when it creates the pipeline (`pipelines.ts`).
+ */
+function runsInOrder(steps: ReadonlyArray<{ id: string; deps_on?: string[] | undefined }>): boolean {
+  const done = new Set<string>();
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const s of steps) {
+      if (!done.has(s.id) && (s.deps_on ?? []).every((d) => done.has(d))) {
+        done.add(s.id);
+        moved = true;
+      }
+    }
+  }
+  return done.size === new Set(steps.map((s) => s.id)).size;
+}
+
+const PipelineSchema = z.strictObject({
+  name: str(1, 200).regex(/\S/),
+  description: z.string().max(2000).nullable().optional(),
+  steps: z.array(PipelineStepSchema).min(1).max(PIPELINE_STEPS_MAX)
+    .refine((steps) => new Set(steps.map((s) => s.id)).size === steps.length, 'two steps share an id')
+    .refine((steps) => steps.every((s) => (s.deps_on ?? []).every((d) => d !== s.id && steps.some((o) => o.id === d))), 'a step depends on a step the pipeline does not have')
+    .refine(runsInOrder, 'its steps wait for each other in a cycle'),
+});
+
 const TeamDocumentSchema = z.strictObject({
   format: z.literal(TEAM_DOCUMENT_FORMAT),
   version: z.literal(TEAM_DOCUMENT_VERSION),
@@ -144,7 +194,11 @@ const TeamDocumentSchema = z.strictObject({
     .refine((agents) => new Set(agents.map((a) => a.sourceRef)).size === agents.length, 'two agents share a sourceRef'),
   groups: z.array(GroupSchema).max(100).optional(),
   warnings: z.array(z.string().max(500)).max(200).optional(),
-});
+  roles: RolesSchema.optional(),
+  pipelines: z.array(PipelineSchema).max(20).optional(),
+})
+  .refine((m) => Object.values(m.roles ?? {}).every((key) => m.agents.some((a) => a.key === key)), 'roles: a role names an agent key the document does not have')
+  .refine((m) => (m.pipelines ?? []).every((p) => p.steps.every((s) => m.agents.some((a) => a.key === s.agent))), 'pipelines: a step names an agent key the document does not have');
 
 export type TeamDocument = z.infer<typeof TeamDocumentSchema>;
 

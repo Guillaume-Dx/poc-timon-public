@@ -412,7 +412,20 @@
       "pickDescription": "Kies een ingeschakeld teampakket. Er wordt niets geïnstalleerd vóór de laatste stap van de assistent.",
       "pickEmpty": "Er is geen teampakket ingeschakeld.",
       "pickBrowse": "Zoek er een in Plugins",
-      "pickLine": "{count, plural, one {# agent} other {# agents}} · {installed, plural, =0 {nog niet ingesteld} one {in # project} other {in # projecten}}"
+      "pickLine": "{count, plural, one {# agent} other {# agents}} · {installed, plural, =0 {nog niet ingesteld} one {in # project} other {in # projecten}}",
+      "roles": "Rollen",
+      "rolesHint": "ingesteld in een nieuw project dat het team aanmaakt",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Pijplijnen",
+      "removePipelinesHint": "Zijn pijplijnen gaan met ze mee: {names}.",
+      "role": {
+        "code": "Programmeur",
+        "review": "Reviewer",
+        "merge": "Samenvoeger",
+        "research": "Onderzoek",
+        "doc": "Documentatie",
+        "chore": "Klusjes"
+      }
     }
   },
   "providersSettings": {

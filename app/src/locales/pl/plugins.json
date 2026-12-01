@@ -412,7 +412,20 @@
       "pickDescription": "Wybierz włączony pakiet zespołu. Nic nie zostanie zainstalowane przed ostatnim krokiem asystenta.",
       "pickEmpty": "Żaden pakiet zespołu nie jest włączony.",
       "pickBrowse": "Znajdź go we wtyczkach",
-      "pickLine": "{count, plural, one {# agent} few {# agentów} many {# agentów} other {# agenta}} · {installed, plural, =0 {jeszcze nie zainstalowano} one {w # projekcie} few {w # projektach} many {w # projektach} other {w # projektu}}"
+      "pickLine": "{count, plural, one {# agent} few {# agentów} many {# agentów} other {# agenta}} · {installed, plural, =0 {jeszcze nie zainstalowano} one {w # projekcie} few {w # projektach} many {w # projektach} other {w # projektu}}",
+      "roles": "Role",
+      "rolesHint": "ustawiane w nowym projekcie tworzonym przez zespół",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Potoki",
+      "removePipelinesHint": "Jego potoki zostaną usunięte razem z nimi: {names}.",
+      "role": {
+        "code": "Programista",
+        "review": "Recenzent",
+        "merge": "Scalający",
+        "research": "Research",
+        "doc": "Dokumentacja",
+        "chore": "Drobne zadania"
+      }
     }
   },
   "providersSettings": {

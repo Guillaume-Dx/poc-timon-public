@@ -22,7 +22,7 @@ const { runPluginRequest } = await import('./als.js');
 const { dbApi } = await import('../db.js');
 const { agentDir } = await import('../paths.js');
 const { hashPassword } = await import('../users/password.js');
-const { createPipeline, runPipeline } = await import('../pipelines.js');
+const { createPipeline, getPipeline, pipelineVisibleTo, runPipeline } = await import('../pipelines.js');
 const { MAX_PLUGIN_OPEN_RUNS, MAX_PLUGIN_PIPELINES } = await import('./pipelines-facade.js');
 const { TimonConfigSchema } = await import('../config/schema.js');
 const { setConfig, resetConfig } = await import('../config/load.js');
@@ -309,4 +309,33 @@ test('a plugin has a bounded number of runs open at once, whoever answers for th
     await other.dispose();
     await dispose();
   }
+});
+
+test('created in a person\'s request, a pipeline is theirs: they see it, the plugin manages it there and in a job, never in another account\'s request', async () => {
+  const { plugin, dispose } = await pluginWith(['pipelines:read', 'pipelines:write'], 'acme-person');
+  const asAdaPerson = <T>(fn: () => Promise<T>) => runPluginRequest({ ...request(ada), person: true as const }, fn);
+  const asBobPerson = <T>(fn: () => Promise<T>) => runPluginRequest({ ...request(bob), person: true as const }, fn);
+  const made = await asAdaPerson(() => plugin.pipelines.create(flow('Ada\'s flow')));
+  const row = dbApi.getPipeline(made.id)!;
+  assert.equal(row.owner_user_id, ada.id);
+  assert.equal(row.plugin_id, 'acme-person');
+  assert.equal(made.mine, true);
+  assert.ok(pipelineVisibleTo(getPipeline(made.id)!, { id: ada.id, isSuperadmin: false, permissions: [] }), 'on Ada\'s Pipelines page');
+
+  // Bob's request: neither listed nor deletable through the plugin.
+  assert.equal(await asBobPerson(() => plugin.pipelines.get(made.id)), undefined);
+  assert.equal(await asBobPerson(() => plugin.pipelines.delete(made.id)), false);
+  assert.equal((await plugin.pipelines.get(made.id))?.mine, true, 'a job still manages it');
+
+  // The cap counts per owner: Ada's pipelines never use up Bob's share, nor the plugin's own.
+  for (let i = 1; i < MAX_PLUGIN_PIPELINES; i++) await asAdaPerson(() => plugin.pipelines.create(flow(`ada ${i}`)));
+  await assert.rejects(asAdaPerson(() => plugin.pipelines.create(flow('ada one more'))), code('quota'));
+  assert.equal((await asBobPerson(() => plugin.pipelines.create(flow('bob 1')))).mine, true);
+  assert.equal(dbApi.getPipeline((await plugin.pipelines.create(flow('job 1'))).id)!.owner_user_id, 'plugin:acme-person');
+
+  // A request no person made (an agent's token) stays the plugin's.
+  const agent = await runPluginRequest(request(ada), () => plugin.pipelines.create(flow('agent flow')));
+  assert.equal(dbApi.getPipeline(agent.id)!.owner_user_id, 'plugin:acme-person');
+  assert.equal(await asAdaPerson(() => plugin.pipelines.delete(made.id)), true);
+  await dispose();
 });

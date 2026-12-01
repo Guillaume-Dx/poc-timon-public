@@ -73,6 +73,8 @@ const EXPECTED_TEAM = {
     },
   ],
   secretNames: ['OPENAI_KEY', 'SEARCH_TOKEN'],
+  roles: [],
+  pipelines: [],
   warnings: ['Memories were left out.'],
 };
 
@@ -131,4 +133,15 @@ test('the names on the sheet: controls removed, long ones cut, a dozen at most, 
   assert.deepEqual(agent?.skillNames, skills.slice(0, 12).map((s) => s.id));
   assert.equal(agent?.routines, 3);
   assert.deepEqual(agent?.routineNames, ['Daily digest', `${'r'.repeat(59)}…`]);
+});
+
+test('the roles a pack names and the pipelines it ships: by agent display name, steps counted', () => {
+  const preview = sheet().stagePath(pack({
+    ...DOCUMENT,
+    roles: { code: 'writer', review: 'editor' },
+    pipelines: [{ name: 'Draft and review', steps: [{ id: 'draft', agent: 'writer', prompt: 'Draft.' }, { id: 'review', agent: 'editor', prompt: 'Review.', deps_on: ['draft'] }] }],
+  }));
+  assert.equal(preview.manifestError, null);
+  assert.deepEqual(preview.team?.roles, [{ role: 'code', agent: 'Writer' }, { role: 'review', agent: 'Editor' }]);
+  assert.deepEqual(preview.team?.pipelines, [{ name: 'Draft and review', steps: 2 }]);
 });

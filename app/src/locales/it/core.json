@@ -1993,6 +1993,7 @@
     "effortNotApplied": "{backend} non ha accettato il livello di ragionamento {effort}: {reason}. Si applica il livello predefinito del modello.",
     "sessionlessTurn": "{backend} non conserva sessioni: ogni messaggio parte senza i turni precedenti.",
     "triggerCreatedUnattended": "Trigger «{name}» creato senza scheda, perché questa conversazione è in Bypass. Esegue {scripts}. Controllalo o disattivalo nella pagina Trigger.",
+    "triggerCreatedUnattendedNoScript": "Trigger «{name}» creato e attivato senza scheda, perché questa conversazione è in Bypass. Controllalo o disattivalo nella pagina Trigger.",
     "computerUseGranted": "Computer use consentito per {agent} senza chiedere, perché questa conversazione è in modalità Bypass: {apps}.",
     "computerUseGrantedOff": "Computer use disattivato per {agent} senza chiedere, perché questa conversazione è in modalità Bypass.",
     "askUserUnrenderable": "Non è stato possibile mostrare il modulo di domande dell’agente — {defect}",

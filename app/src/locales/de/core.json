@@ -1993,6 +1993,7 @@
     "effortNotApplied": "{backend} hat die Denkstufe {effort} nicht übernommen: {reason}. Es gilt die Standardstufe des Modells.",
     "sessionlessTurn": "{backend} hält keine Sitzung: Jede Nachricht beginnt ohne die früheren Turns.",
     "triggerCreatedUnattended": "Trigger „{name}“ ohne Karte erstellt, da diese Unterhaltung im Modus Umgehen läuft. Er führt {scripts} aus. Prüfe ihn oder schalte ihn auf der Seite Trigger aus.",
+    "triggerCreatedUnattendedNoScript": "Trigger „{name}“ ohne Karte erstellt und eingeschaltet, da diese Unterhaltung im Modus Umgehen läuft. Prüfe ihn oder schalte ihn auf der Seite Trigger aus.",
     "computerUseGranted": "Computer Use für {agent} ohne Rückfrage erlaubt, da diese Unterhaltung im Modus Umgehen läuft: {apps}.",
     "computerUseGrantedOff": "Computer Use für {agent} ohne Rückfrage ausgeschaltet, da diese Unterhaltung im Modus Umgehen läuft.",
     "askUserUnrenderable": "Das Frageformular des Agenten konnte nicht angezeigt werden — {defect}",

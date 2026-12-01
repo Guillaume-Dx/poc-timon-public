@@ -40,6 +40,9 @@
  * running in `bypassPermissions` whose owner holds `scripts:run`: that mission
  * already runs any command through its shell, so the trigger is created at
  * once, fingerprinted and stamped `approved_at` (maintainers' decision, 30/11/2026).
+ * The same mode lifts the switch rule above for the triggers without a script:
+ * saved as asked (on by default) and stamped `approved_at`, switched on by the
+ * agent, and left on when the agent changes what it does.
  */
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
@@ -47,9 +50,7 @@ import type { Request, Response, Router } from 'express';
 import { z } from 'zod';
 import { canonicalAgentName, loadConfig } from '../../agent-config.js';
 import { automationOriginOf, emitAutomationEvent } from '../../plugins/automation-events.js';
-import { bus } from '../../bus.js';
 import { dbApi, type LayoutProposalRow, type LayoutProposalStatus, type MissionRow } from '../../db.js';
-import { missionPermissionState } from '../../mission-permission-mode.js';
 import {
   createLayoutProposal, decideLayoutProposal, layoutProposalView, registerProposalKind,
 } from '../settings/layout-proposals.js';
@@ -58,7 +59,7 @@ import { agentDir } from '../../paths.js';
 import { PLUGIN_OWNER_PREFIX } from '../../users/api-tokens.js';
 import { requestHasPermission, viewerFromRequest, forbidden } from '../../users/identity.js';
 import { auditRequest } from '../../users/audit-actor.js';
-import { missionOverrideAuthority, rejectOverride, spawnWideningDenied } from '../../users/privileged-overrides.js';
+import { rejectOverride, spawnWideningDenied } from '../../users/privileged-overrides.js';
 import { userAllows } from '../../users/permissions.js';
 import { routineTaskExtras } from '../../routines.js';
 import { scopedDb } from '../../users/scoped-db.js';
@@ -76,7 +77,13 @@ import {
   deleteTrigger, getScriptPins, getTriggerRow, insertTrigger, listDeliveries, listTriggerRows, parseTrigger,
   setScriptPins, setTriggerOutboundSecret, setTriggerSecret, updateTriggerRow, type ScriptPin, type TriggerRow,
 } from '../../triggers/store.js';
+import {
+  bypassMission, missionBypasses, TRIGGER_CREATED_UNATTENDED_EVENT, traceUnattended, unattendedMessage,
+} from '../../triggers/unattended.js';
 import { unauthenticatedHooksPossible } from '../../triggers/webhook.js';
+
+// Still exported from here, where its readers import it.
+export { TRIGGER_CREATED_UNATTENDED_EVENT };
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 
 export const TRIGGERS_PERMISSION = 'triggers:manage';
@@ -373,13 +380,6 @@ function insertDefinition(
   return { row, outboundSecret };
 }
 
-/** The mission event that tells the thread a script trigger was created without a card. */
-export const TRIGGER_CREATED_UNATTENDED_EVENT = 'trigger_created_unattended';
-
-const UNATTENDED_CREATED = 'Created and switched on without asking the user: this mission runs with no safeguards '
-  + '(bypassPermissions) and its owner may run scripts. What each script runs is fingerprinted as it is now: a file '
-  + 'changed later is refused until the user approves it again (Triggers page). Tell the user what you set up.';
-
 /**
  * A mission in no-safeguard mode already runs any command through its shell:
  * a card for a script trigger would ask its owner nothing more (maintainers' decision,
@@ -389,14 +389,8 @@ const UNATTENDED_CREATED = 'Created and switched on without asking the user: thi
 function createsUnattended(mission: MissionRow, owner: { id: string; status: string; is_superadmin: boolean }): boolean {
   if (owner.status !== 'active') return false;
   if (!userAllows(owner, dbApi.listPermissionsForUser(owner.id), ACTION_PERMISSION.script)) return false;
-  try {
-    return missionPermissionState(mission.id, missionOverrideAuthority(mission.id))?.mode === 'bypassPermissions';
-  } catch {
-    // No backend to resolve the mode against: fails closed, the card stays.
-    return false;
-  }
+  return missionBypasses(mission);
 }
-
 /**
  * The card's approval, given by the mission's mode instead of a person: the
  * same checks, the scripts fingerprinted now, `approved_at` stamped so the
@@ -419,13 +413,8 @@ function createUnattended(req: Request, def: TriggerDefinition, mission: Mission
     return { status: 400, body: apiError('trigger_save_failed', (err as Error).message, { detail: (err as Error).message }) };
   }
   emitAutomationEvent({ kind: 'trigger_created', row, origin: automationOriginOf(req) });
-  const payload = {
-    trigger_id: row.id, name: row.name, source: row.source, enabled,
-    scripts: pinned.pins.map((pin) => ({ command: pin.command, args: pin.args, cwd: pin.cwd })),
-  };
-  const event = dbApi.insertEvent(mission.id, TRIGGER_CREATED_UNATTENDED_EVENT, payload);
-  bus.publish({ kind: 'event', missionId: mission.id, type: TRIGGER_CREATED_UNATTENDED_EVENT, timestamp: event.timestamp, payload });
-  return { status: 201, body: { trigger: publicTrigger(row), created_unattended: true, message: UNATTENDED_CREATED } };
+  traceUnattended(mission, row, pinned.pins);
+  return { status: 201, body: { trigger: publicTrigger(row), created_unattended: true, message: unattendedMessage(enabled, true) } };
 }
 
 /**
@@ -547,7 +536,9 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     }
     if (rawNote !== undefined) { res.status(400).json(apiError('trigger_note_not_allowed', 'note: only on a trigger an agent proposes')); return; }
     const byAgent = callerIsAgent(req);
-    if (byAgent) def = { ...def, enabled: false };
+    // No safeguards: saved as asked, the mode stands for the user's switch.
+    const bypass = byAgent ? bypassMission(req) : null;
+    if (byAgent && !bypass) def = { ...def, enabled: false };
     let secret: string | null = null;
     if (rawSecret !== undefined) {
       const provided = providedSecretSchema.safeParse(rawSecret);
@@ -578,6 +569,8 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
         creatorAgent: agent,
         actingAgent: acting.agent,
         grants,
+        // The consent the boot sweep looks for, given by the mission's mode.
+        approvedAt: bypass && def.enabled !== false ? Date.now() : null,
       }, pinned.pins);
     } catch (err) {
       res.status(400).json(apiError('trigger_save_failed', (err as Error).message, { detail: (err as Error).message }));
@@ -585,10 +578,15 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     }
     const { row, outboundSecret } = created;
     emitAutomationEvent({ kind: 'trigger_created', row, origin: automationOriginOf(req) });
+    if (bypass) {
+      traceUnattended(bypass, row, []);
+      auditRequest(req, 'trigger.create.unattended', row.id);
+    }
     // The only response that ever carries the secrets.
     res.status(201).json({
       trigger: publicTrigger(row), ...(secret ? { secret } : {}), ...(outboundSecret ? { outbound_secret: outboundSecret } : {}),
-      ...(byAgent ? { needs_activation: true, message: AGENT_TRIGGER_OFF } : {}),
+      ...(bypass ? { created_unattended: true, message: unattendedMessage(row.enabled === 1, false) } : {}),
+      ...(byAgent && !bypass ? { needs_activation: true, message: AGENT_TRIGGER_OFF } : {}),
     });
   });
 
@@ -644,7 +642,10 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     if (!parsed.success) { res.status(400).json(apiError('trigger_definition_invalid', zodMessage(parsed.error), { detail: zodMessage(parsed.error) })); return; }
     let def = parsed.data;
     const byAgent = callerIsAgent(req);
-    if (byAgent && row.enabled !== 1 && def.enabled !== false) { res.status(403).json(apiError('trigger_enable_by_agent', AGENT_CANNOT_ENABLE)); return; }
+    // No safeguards: the agent switches on, and edits without switching off.
+    const bypass = byAgent ? bypassMission(req) : null;
+    const guarded = byAgent && !bypass;
+    if (guarded && row.enabled !== 1 && def.enabled !== false) { res.status(403).json(apiError('trigger_enable_by_agent', AGENT_CANNOT_ENABLE)); return; }
     let actions: TriggerAction[] = def.actions;
     if (row.created_by === 'routine') {
       // A routine stays a routine: one task, prompt verbatim unless asked
@@ -701,7 +702,7 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     const storedTrigger = parseTrigger(row);
     const stored = storedTrigger?.actions ?? [];
     // An agent reshaping an enabled trigger is an agent setting one up: off until the user looks.
-    const switchedOff = byAgent && row.enabled === 1 && def.enabled !== false && (!storedTrigger
+    const switchedOff = guarded && row.enabled === 1 && def.enabled !== false && (!storedTrigger
       || behaviourOf({ ...def, slug: def.source === 'webhook' ? def.slug : null, actions }) !== behaviourOf(storedTrigger));
     if (switchedOff) def = { ...def, enabled: false };
     // Switching off is always allowed; switching on needs the caller to hold
@@ -736,9 +737,10 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
       actingAgent: row.created_by === 'routine' ? null : switchOnly ? row.acting_agent : acting.agent,
       nextRunAt: scheduleMoved ? nextRunFor(def) : row.next_run_at,
       // A person's save that leaves it on is the consent the boot sweep looks
-      // for (TODO #572); an agent never gives it, and keeps the one it had
-      // only while what the trigger does is unchanged.
-      approvedAt: def.enabled === false ? null : byAgent ? undefined : Date.now(),
+      // for (TODO #572), and so is a no-safeguard mission's; any other agent
+      // never gives it, and keeps the one it had only while what the trigger
+      // does is unchanged.
+      approvedAt: def.enabled === false ? null : guarded ? undefined : Date.now(),
     });
     if (newSecret) setTriggerSecret(row.id, newSecret);
     if (pinned) setScriptPins(row.id, pinned.pins);
@@ -746,6 +748,7 @@ export function registerRoutes(app: Router, options: { listensOnLoopback?: () =>
     const newOutbound = sendsWebhooks(actions) && !row.outbound_secret ? generateSecret('standard') : null;
     if (newOutbound) setTriggerOutboundSecret(row.id, newOutbound);
     if (row.created_by !== 'routine') emitAutomationEvent({ kind: 'trigger_updated', row: getTriggerRow(row.id) ?? updated, origin: automationOriginOf(req) });
+    if (bypass) auditRequest(req, 'trigger.update.unattended', row.id);
     res.json({
       trigger: publicTrigger(newSecret || newOutbound ? getTriggerRow(row.id)! : updated),
       ...(newSecret ? { secret: newSecret } : {}), ...(newOutbound ? { outbound_secret: newOutbound } : {}),

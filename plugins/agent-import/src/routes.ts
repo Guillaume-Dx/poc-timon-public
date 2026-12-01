@@ -50,7 +50,7 @@ import { createRecords } from './records.js';
 import { booleanSetting, MANIFEST_MAX_BYTES, readManifestFromZip, type Engine } from './engine.js';
 import { detectHermes, HERMES_DEFAULT_PROFILE, HERMES_PROFILE_RE } from './hermes/detect.js';
 import { readHermesManifest } from './hermes/source.js';
-import { MANIFEST_FILE, ManifestError } from './manifest.js';
+import { MANIFEST_FILE, ManifestError, TASK_ROLES } from './manifest.js';
 import { ReaderError } from './readers/policy.js';
 import {
   buildExport, buildPackExport, EXPORT_MAX_AGENTS, ExportError, PACK_ID_RE, PACK_INCLUDE_DEFAULTS, PACK_VERSION_RE, previewPackExport,
@@ -95,6 +95,7 @@ const OptionsSchema = z.strictObject({
   agents: z.optional(z.array(AgentChoiceSchema).check(z.maxLength(100))),
   target: z.optional(TargetSchema),
   packSha256: z.optional(z.string().check(z.regex(/^[a-f0-9]{64}$/))),
+  roles: z.optional(z.array(z.enum(TASK_ROLES)).check(z.maxLength(TASK_ROLES.length))),
 });
 /** The shape of `timon.id`. */
 const PluginIdSchema = z.string().check(z.regex(/^[a-z0-9-]{3,40}$/));
@@ -138,6 +139,8 @@ const PackExportSchema = z.strictObject({
     memories: z.optional(z.boolean()),
     identityDocs: z.optional(z.boolean()),
     secretNames: z.optional(z.boolean()),
+    roles: z.optional(z.boolean()),
+    pipelines: z.optional(z.boolean()),
   })),
 });
 
@@ -327,7 +330,7 @@ export function mountRoutes(ctx: PluginContext, staging: Staging, engine: Engine
   router.get('/packs', (_req, res) => {
     (async () => {
       const owner = reader();
-      const body: PackInstallationsResponse = { installations: await listInstallations(installations, records, owner) };
+      const body: PackInstallationsResponse = { installations: await listInstallations(ctx, installations, records, owner) };
       res.json(body);
     })().catch((err: unknown) => answerError(res, 'packs', err));
   });

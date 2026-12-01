@@ -118,6 +118,35 @@
     },
     "localOnly": {
       "remoteSessions": "These are the remote API tokens of this computer, not of the machine this interface is switched to."
+    },
+    "sharing": {
+      "switch": "Share the computer use of this computer with {name}",
+      "hint": "Lets agents of {name} control this computer's screen, only the agents and applications listed below. Off by default; you can stop it at any time with the stop button.",
+      "agentsTitle": "Agents of {name} allowed to control this computer",
+      "agentsHint": "An agent also needs the application in its own list on {name}: the stricter mode of the two applies.",
+      "noAgents": "No agent is allowed yet. An agent that asks will appear here for you to allow or refuse.",
+      "noApps": "No application yet: this agent can do nothing.",
+      "addAgentLabel": "Agent name",
+      "addAgentPlaceholder": "Agent name on that machine",
+      "addAgent": "Allow agent",
+      "removeAgent": "Remove",
+      "addAppLabel": "Add an application for {agent}",
+      "addAppPlaceholder": "Application name",
+      "addApp": "Add",
+      "removeApp": "Remove {app}",
+      "modeFor": "Mode for {app}",
+      "modeForeground": "foreground",
+      "modeBackground": "background",
+      "request": "{agent} on {machine} asks to control {apps}",
+      "requestNoApp": "this computer",
+      "requestHint": "Allowing adds it to the list below, with these applications and modes. You can change or remove it later.",
+      "requestBadge": "Computer-use request",
+      "allow": "Allow",
+      "refuse": "Refuse",
+      "allowed": "{agent} is allowed.",
+      "refused": "{agent} was refused.",
+      "saveFailed": "Could not save the sharing settings.",
+      "answerFailed": "Could not apply your answer: the request may have expired."
     }
   }
 }

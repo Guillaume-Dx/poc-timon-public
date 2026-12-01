@@ -180,7 +180,7 @@ test('a pack carries no folder, path, email or token, and only what the user tic
     agents: Array<{ name: string; carries: Record<string, unknown>; leftOut: Record<string, unknown> }>; scrubbed: Record<string, number>;
   };
   assert.deepEqual(p.files, ['package.json', 'README.md', 'team.json']);
-  assert.deepEqual(p.include, { memories: false, identityDocs: false, secretNames: false });
+  assert.deepEqual(p.include, { memories: false, identityDocs: false, secretNames: false, roles: true, pipelines: true });
   assert.equal(p.pack.signed, false);
   assert.equal(p.fileName, 'team-private-1.0.0.zip');
   assert.deepEqual(p.agents.map((a) => a.name), [name], 'the team, and only it');

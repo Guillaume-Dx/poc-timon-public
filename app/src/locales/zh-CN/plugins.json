@@ -422,7 +422,20 @@
       "pickDescription": "选择一个已启用的团队包。在助手的最后一步之前不会安装任何内容。",
       "pickEmpty": "没有已启用的团队包。",
       "pickBrowse": "在插件中查找",
-      "pickLine": "{count, plural, other {# 个智能体}} · {installed, plural, =0 {尚未设置} other {在 # 个项目中}}"
+      "pickLine": "{count, plural, other {# 个智能体}} · {installed, plural, =0 {尚未设置} other {在 # 个项目中}}",
+      "roles": "角色",
+      "rolesHint": "在团队新建的项目中设置",
+      "roleHeldBy": "{role}：{agent}",
+      "pipelines": "流水线",
+      "removePipelinesHint": "其流水线将一并删除：{names}。",
+      "role": {
+        "code": "编码",
+        "review": "审阅",
+        "merge": "合并",
+        "research": "调研",
+        "doc": "文档",
+        "chore": "杂务"
+      }
     }
   },
   "providersSettings": {

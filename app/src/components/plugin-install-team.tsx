@@ -7,7 +7,7 @@
  * the preview, before anything is installed: nothing is created until the
  * agent import's assistant, after the install.
  */
-import { Clock, KeyRound, Plug, Sparkles } from 'lucide-react';
+import { Clock, KeyRound, Plug, Sparkles, UserCheck, Workflow } from 'lucide-react';
 import { TeamAvatars } from '@/components/team-avatars';
 import type { TeamPreview } from '@/lib/plugin-install';
 import { t } from '@/lib/i18n';
@@ -54,6 +54,27 @@ export function PluginInstallTeam({ team }: { team: TeamPreview }): React.ReactE
             </dd>
           </div>
         )}
+        {(team.roles?.length ?? 0) > 0 && (
+          <div className="flex items-baseline gap-1.5">
+            <dt className="m-0 w-24 shrink-0 text-muted-foreground">{t('pluginsPage.team.roles')}</dt>
+            <dd className="m-0 flex min-w-0 flex-1 flex-wrap items-baseline gap-1 text-[11px] text-muted-foreground">
+              {team.roles!.map(({ role, agent }) => (
+                <Chip key={role} icon={<UserCheck className="size-3" aria-hidden />}>{t('pluginsPage.team.roleHeldBy', { role: roleLabel(role), agent })}</Chip>
+              ))}
+              <span className="text-muted-foreground/70">{t('pluginsPage.team.rolesHint')}</span>
+            </dd>
+          </div>
+        )}
+        {(team.pipelines?.length ?? 0) > 0 && (
+          <div className="flex items-baseline gap-1.5">
+            <dt className="m-0 w-24 shrink-0 text-muted-foreground">{t('pluginsPage.team.pipelines')}</dt>
+            <dd className="m-0 flex min-w-0 flex-1 flex-wrap items-baseline gap-1 text-[11px] text-muted-foreground">
+              {team.pipelines!.map((pipeline, index) => (
+                <Chip key={`${pipeline.name}-${index}`} icon={<Workflow className="size-3" aria-hidden />} off>{pipeline.name}</Chip>
+              ))}
+            </dd>
+          </div>
+        )}
         <div className="flex items-baseline gap-1.5">
           <dt className="m-0 w-24 shrink-0 text-muted-foreground">{t('pluginsPage.team.startsWith')}</dt>
           <dd className="m-0 min-w-0 flex-1 text-muted-foreground/70">{t('pluginsPage.team.startsWithValue')}</dd>
@@ -64,6 +85,13 @@ export function PluginInstallTeam({ team }: { team: TeamPreview }): React.ReactE
       ))}
     </section>
   );
+}
+
+const TASK_ROLES = ['code', 'review', 'merge', 'research', 'doc', 'chore'] as const;
+
+/** "Coder" for `code`; a role this app does not know is shown as written. */
+export function roleLabel(role: string): string {
+  return (TASK_ROLES as readonly string[]).includes(role) ? t(`pluginsPage.team.role.${role as (typeof TASK_ROLES)[number]}`) : role;
 }
 
 /** One chip per name, then "+N more" for what the preview did not name; a count alone from an older daemon. */

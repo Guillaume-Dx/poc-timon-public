@@ -1993,6 +1993,7 @@
     "effortNotApplied": "{backend} nie przyjął poziomu rozumowania {effort}: {reason}. Obowiązuje domyślny poziom modelu.",
     "sessionlessTurn": "{backend} nie przechowuje sesji: każda wiadomość zaczyna się bez wcześniejszych tur.",
     "triggerCreatedUnattended": "Wyzwalacz „{name}” utworzono bez karty, bo ta rozmowa działa w trybie Pomiń. Uruchamia {scripts}. Sprawdź go lub wyłącz na stronie Wyzwalacze.",
+    "triggerCreatedUnattendedNoScript": "Wyzwalacz „{name}” utworzono i włączono bez karty, bo ta rozmowa działa w trybie Pomiń. Sprawdź go lub wyłącz na stronie Wyzwalacze.",
     "computerUseGranted": "Computer use dozwolone dla {agent} bez pytania, ponieważ ta rozmowa działa w trybie Pomiń: {apps}.",
     "computerUseGrantedOff": "Computer use wyłączone dla {agent} bez pytania, ponieważ ta rozmowa działa w trybie Pomiń.",
     "askUserUnrenderable": "Nie udało się wyświetlić formularza pytań agenta — {defect}",

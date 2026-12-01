@@ -20,6 +20,8 @@ const routine = (i: number) => ({ name: `R${i}`, instruction: 'x', schedule: { k
 const server = (i: number) => ({ name: `m${i}`, transport: 'http' });
 const memory = () => ({ text: 'm', kind: 'preference' });
 const docFile = (i: number) => ({ name: `D${i}.md`, content: 'x' });
+const step = (i: number) => ({ id: `s${i}`, agent: 'editor', prompt: 'x' });
+const pipeline = (i: number) => ({ name: `P${i}`, steps: [step(0)] });
 
 /** [what, a document at the limit, the same one past it]. */
 const LIMITS: Array<[string, (n: number) => unknown, number]> = [
@@ -46,6 +48,13 @@ const LIMITS: Array<[string, (n: number) => unknown, number]> = [
   ['source app length', (n) => doc({}, { source: { app: 'a'.repeat(n) } }), 64],
   ['warning length', (n) => doc({}, { warnings: ['w'.repeat(n)] }), 500],
   ['MCP url length', (n) => doc({ mcpServers: [{ ...server(0), url: 'u'.repeat(n) }] }), 2048],
+  ['pipelines', (n) => doc({}, { pipelines: many(n, pipeline) }), 20],
+  ['steps per pipeline', (n) => doc({}, { pipelines: [{ name: 'P', steps: many(n, step) }] }), 25],
+  ['pipeline name length', (n) => doc({}, { pipelines: [{ ...pipeline(0), name: 'p'.repeat(n) }] }), 200],
+  ['pipeline description length', (n) => doc({}, { pipelines: [{ ...pipeline(0), description: 'd'.repeat(n) }] }), 2000],
+  ['step prompt length', (n) => doc({}, { pipelines: [{ name: 'P', steps: [{ ...step(0), prompt: 'p'.repeat(n) }] }] }), 20_000],
+  ['step id length', (n) => doc({}, { pipelines: [{ name: 'P', steps: [{ ...step(0), id: 's'.repeat(n) }] }] }), 64],
+  ['step priority', (n) => doc({}, { pipelines: [{ name: 'P', steps: [{ ...step(0), priority: n }] }] }), 5],
 ];
 
 const daemon = (value: unknown): boolean => { try { parseTeamDocument(JSON.stringify(value)); return true; } catch { return false; } };
@@ -74,6 +83,13 @@ test('both readers agree on shapes: strict objects, required source, ids, avatar
     ['companion file outside the package', doc({ skills: [{ ...skill(0), companionFiles: ['../x'] }] })],
     ['schedule kind', doc({ routines: [{ ...routine(0), schedule: { kind: 'yearly' } }] })],
     ['system-prompt.md as a document', doc({ docs: [{ name: 'system-prompt.md', content: 'x' }] })],
+    ['a role naming an unknown agent key', doc({}, { roles: { code: 'ghost' } })],
+    ['a role Timon does not have', doc({}, { roles: { orchestrator: 'editor' } })],
+    ['a step naming an unknown agent key', doc({}, { pipelines: [{ name: 'P', steps: [{ ...step(0), agent: 'ghost' }] }] })],
+    ['a step depending on a missing step', doc({}, { pipelines: [{ name: 'P', steps: [{ ...step(0), deps_on: ['s9'] }] }] })],
+    ['two steps sharing an id', doc({}, { pipelines: [{ name: 'P', steps: [step(0), step(0)] }] })],
+    ['a step type that is not a task type', doc({}, { pipelines: [{ name: 'P', steps: [{ ...step(0), type: 'deploy' }] }] })],
+    ['a blank pipeline name', doc({}, { pipelines: [{ ...pipeline(0), name: '   ' }] })],
   ];
   for (const [what, value] of cases) {
     assert.deepEqual({ daemon: daemon(value), import: plugin(value) }, { daemon: false, import: false }, what);
@@ -81,6 +97,10 @@ test('both readers agree on shapes: strict objects, required source, ids, avatar
   const full = doc({
     avatar: { mime: 'image/png', dataBase64: 'iVBORw==' }, hints: { main: true, hasHistory: false, deliveries: ['telegram'] },
     routines: [{ ...routine(0), timezone: null, schedule: { kind: 'weekly', days: ['mon', 3], time: '09:30' } }],
-  }, { source: { app: 'timon', exportedAt: '2026-01-01T00:00:00Z' } });
+  }, {
+    source: { app: 'timon', exportedAt: '2026-01-01T00:00:00Z' },
+    roles: { code: 'editor', review: 'editor' },
+    pipelines: [{ name: 'Write', description: null, steps: [step(0), { ...step(1), type: 'review', deps_on: ['s0'], priority: 2 }] }],
+  });
   assert.deepEqual({ daemon: daemon(full), import: plugin(full) }, { daemon: true, import: true });
 });

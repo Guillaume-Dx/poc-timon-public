@@ -15,6 +15,8 @@ import { rejectOverride, spawnWideningDenied } from '../../users/privileged-over
 import { loadConfig, type AgentConfig } from '../../agent-config.js';
 import { readSkillsAllowedTools } from '../../skills.js';
 import { apiError, type ApiErrorBody } from '../../api-error.js';
+import { bypassMission, traceUnattended, unattendedMessage } from '../../triggers/unattended.js';
+import { auditRequest } from '../../users/audit-actor.js';
 
 /**
  * A routine is a schedule trigger (same rows, same Triggers page): the routes
@@ -68,6 +70,13 @@ function taskRefusal(req: Request, agent: string): ApiErrorBody | null {
  * and its revoked token: like a trigger (TODO #529), what an agent sets up is
  * born off and runs once a person switched it on. An agent cannot switch one
  * on, and changing what an enabled one does switches it off.
+ *
+ * A mission running with no safeguards (`bypassPermissions`) lifts that rule,
+ * as for a trigger: its shell already runs any command, so its routine is
+ * saved as asked (on by default), switched on by the agent, and left on when
+ * the agent reshapes it; traced in the mission thread and audited
+ * (maintainers' decision, 30/11/2026). Its row carries no acting agent, so the
+ * boot sweep of the agents' unapproved triggers never reaches it.
  */
 const AGENT_ROUTINE_OFF = 'Saved switched off: a routine an agent sets up only runs once the user switches it on '
   + '(Triggers page). Tell the user it is waiting for them; do not create it again.';
@@ -202,6 +211,8 @@ export function registerRoutes(app: Router): void {
     const widening = extrasWidening(req, extras.value, body.agent_name, null);
     if (widening) { rejectOverride(req, res, 'routine.override_denied', `agent:${body.agent_name}`, widening); return; }
     const byAgent = callerIsAgent(req);
+    const bypass = byAgent ? bypassMission(req) : null;
+    const guarded = byAgent && !bypass;
     try {
       const r = createRoutine({
         name: body.name,
@@ -209,13 +220,21 @@ export function registerRoutes(app: Router): void {
         prompt: body.prompt,
         task_type: body.task_type as TaskType | undefined,
         cron_expr: body.cron_expr,
-        enabled: byAgent ? false : body.enabled,
+        enabled: guarded ? false : body.enabled,
         project: body.project ?? null,
         ownerUserId: req.auth?.user?.id ?? null,
         ...extras.value,
       });
       emitAutomationEvent({ kind: 'routine_created', row: r, origin: automationOriginOf(req) });
-      res.status(201).json({ routine: r, ...(byAgent ? { needs_activation: true, message: AGENT_ROUTINE_OFF } : {}) });
+      if (bypass) {
+        traceUnattended(bypass, { id: r.id, name: r.name, source: 'schedule', enabled: r.enabled }, []);
+        auditRequest(req, 'routine.create.unattended', r.id);
+      }
+      res.status(201).json({
+        routine: r,
+        ...(bypass ? { created_unattended: true, message: unattendedMessage(r.enabled === 1, false) } : {}),
+        ...(guarded ? { needs_activation: true, message: AGENT_ROUTINE_OFF } : {}),
+      });
     } catch (err) {
       res.status(400).json(apiError('routine_save_failed', (err as Error).message, { detail: (err as Error).message }));
     }
@@ -263,7 +282,9 @@ export function registerRoutes(app: Router): void {
     const widening = extrasWidening(req, judged, agent, reassigned ? null : r);
     if (widening) { rejectOverride(req, res, 'routine.override_denied', `agent:${agent}`, widening); return; }
     let switchedOff = false;
-    if (callerIsAgent(req)) {
+    // No safeguards: the agent switches on, and edits without switching off.
+    const bypass = callerIsAgent(req) ? bypassMission(req) : null;
+    if (callerIsAgent(req) && !bypass) {
       if (r.enabled !== 1 && fields.enabled === true) {
         res.status(403).json(apiError('routine_enable_by_agent', 'an agent cannot switch a routine on: the user does it (Triggers page)'));
         return;
@@ -276,6 +297,7 @@ export function registerRoutes(app: Router): void {
     try {
       const updated = updateRoutine(r.id, fields);
       emitAutomationEvent({ kind: 'routine_updated', row: updated, origin: automationOriginOf(req) });
+      if (bypass) auditRequest(req, 'routine.update.unattended', r.id);
       res.json({ routine: updated, ...(switchedOff ? { needs_activation: true, message: AGENT_ROUTINE_OFF } : {}) });
     } catch (err) {
       res.status(400).json(apiError('routine_save_failed', (err as Error).message, { detail: (err as Error).message }));

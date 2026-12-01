@@ -61,7 +61,7 @@ The import routes need a signed-in account allowed to create agents
 
 | `GET agents` | — | `{ agents: [{ name, role, project }] }`: what the account may export |
 | `POST export` | `{ "agents": ["name", …] }` (1 to 100) or `{ "all": true }` | the zip itself (`application/zip`), `X-Timon-Agents: <count>`; `404 not_found` for an unknown agent, `413 too_large` past one manifest |
-| `POST export/pack/preview` | `PackExportRequest`: one of `agents`, `all` or `team` (a team id), `pack: { id, label, description?, author?, version? }`, `include?: { memories?, identityDocs?, secretNames? }` | `PackExportPreview`: the zip's entries, per agent what it carries and what stays here, the count of paths, emails and tokens replaced; `404` for an unknown agent or team |
+| `POST export/pack/preview` | `PackExportRequest`: one of `agents`, `all` or `team` (a team id), `pack: { id, label, description?, author?, version? }`, `include?: { memories?, identityDocs?, secretNames?, roles?, pipelines? }` | `PackExportPreview`: the zip's entries, per agent what it carries and what stays here, the count of paths, emails and tokens replaced; `404` for an unknown agent or team |
 | `POST export/pack` | the same body | the zip of a pure team pack (`application/zip`), named `<id>-<version>.zip` |
 
 `agents`, `export` and the two `export/pack` routes need an account allowed
@@ -89,7 +89,34 @@ an import, with stricter rules (`PackRules` in `src/plan.ts`):
   ignored: every agent is put on the target's project, whose folder is its;
 - `hints.backend` / `hints.model`: shown as `suggestedBackend` /
   `suggestedModel`, never applied;
-- secrets by name only, returned as `secretsToProvide` (preview and result).
+- secrets by name only, returned as `secretsToProvide` (preview and result);
+- `roles` (task role → agent key): `preview.roles` lists each one with the
+  agent it would go to and who holds it now; `apply` sets the ones
+  `ImportOptions.roles` names, else all of them only when the project has no
+  role at all, so a role is never replaced silently. A workspace target sets
+  none; on a project the import did not register, `ctx.projects.setRole`
+  refuses (a superadmin aside), so the preview says to set them by hand.
+  The result lists the roles set in `pack.roles`;
+- variables (`src/variables.ts`): `{{project.name}}`, `{{project.slug}}`,
+  `{{team.name}}`, `{{agent.name}}`, replaced once at install in every text
+  written (soul, instructions, directives, documents, skills, routine
+  instructions, memories), in one pass: a value holding braces is not
+  expanded again, and in pipeline prompts, where `{{agent.name}}` is the
+  step's agent and `{{input.…}}` stays for the run. An unknown `{{…}}`
+  stays and is named in the preview's warnings. A text that grows past its
+  manifest limit (`TEXT_MAX` in `src/manifest.ts`) is cut to it, and the
+  preview names the agent or pipeline and the field: apply never fails on it;
+- `pipelines`: created with `ctx.pipelines.create` (permission
+  `pipelines:write`) once the agents exist, steps on the agents their keys
+  became, among every agent of the installation that still exists (an
+  update leaving one out keeps its pipelines). Created in the person's
+  request, they belong to that person (the daemon records the import as
+  their creator), so the Pipelines page shows them. Their ids are kept on the
+  installation (`pipelines` of the `pack-install:` record): an update
+  replaces them, `packs/remove` deletes them, with `removeAgents` or
+  without (no record would track them any more). `preview.pipelines` lists them; the result's `pack.pipelines`
+  and each installation of `GET packs` give those created that still exist
+  as `{ id, name }`, so a screen can open them.
 
 The pack is the daemon's word: `pack/stage` refuses an id that is not an
 active team pack `ctx.plugins.list()` shows the account, and takes its
@@ -120,8 +147,10 @@ author, label and installation it comes from (`pack` in `records.ts`).
 `GET packs` lists every installation with its agents, so a card can say
 "From <label> <version>", and `packs/remove` reaches exactly those agents.
 Removing an installation keeps its agents by default; with `removeAgents`
-they are moved to the agent trash (`ctx.agents.delete`, never purged), and
-the installation is kept while one could not be moved.
+they are moved to the agent trash (`ctx.agents.delete`, never purged), the
+roles they held on a project the import registered are cleared
+(`ctx.projects.setRole(…, null)`), and the installation is kept while one
+could not be moved.
 
 **What provenance does not prove.** The document reaches `pack/stage` from
 the person's browser, and no plugin facade serves it to the agent import, so

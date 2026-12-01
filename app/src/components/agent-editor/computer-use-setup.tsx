@@ -48,19 +48,22 @@ function Line({ label, state, children }: { label: string; state: ComputerCheck;
 }
 
 export function ComputerUseSetupView({
-  setup, busy, onAllow, onRestart,
+  setup, busy, onAllow, onRestart, remoteName,
 }: {
   setup: ComputerSetup;
   busy: boolean;
   onAllow: () => void;
   onRestart: () => void;
+  /** The setup is another computer's: its grants are given there, so no button acts on this one. */
+  remoteName?: string;
 }): React.ReactElement {
   const mac = setup.platform === 'darwin';
   const rows = COMPUTER_CHECK_KEYS.filter((key) => setup.checks[key] !== undefined);
-  const grantMissing = mac && (setup.checks.accessibility === 'missing' || setup.checks.screen === 'missing');
+  const grantMissing = !remoteName && mac && (setup.checks.accessibility === 'missing' || setup.checks.screen === 'missing');
   return (
     <div data-computer-use-setup className="mt-2 rounded-lg bg-muted/30 px-3.5 py-3">
-      <div className="text-[13px] font-medium">{t('computerSetup.title')}</div>
+      <div className="text-[13px] font-medium">{remoteName ? t('computerSetup.titleRemote', { name: remoteName }) : t('computerSetup.title')}</div>
+      {remoteName && <p className="mt-0.5 text-[11.5px] text-muted-foreground">{t('computerSetup.remoteHint', { name: remoteName })}</p>}
       <ul className="mt-1.5">
         {rows.map((key) => {
           const state = setup.checks[key]!;
@@ -68,7 +71,7 @@ export function ComputerUseSetupView({
           const label = key === 'inputTool' ? t(mac ? 'computerSetup.inputToolMac' : 'computerSetup.inputToolLinux') : t(`computerSetup.${key}`);
           return (
             <Line key={key} label={label} state={state}>
-              {key === 'desktop' && <p className="text-[11.5px] text-muted-foreground">{t(setup.reachable ? 'computerSetup.desktopNoScreen' : 'computerSetup.desktopHint')}</p>}
+              {key === 'desktop' && <p className="text-[11.5px] text-muted-foreground">{t(setup.reachable ? 'computerSetup.desktopNoScreen' : remoteName ? 'computerSetup.desktopHintRemote' : 'computerSetup.desktopHint')}</p>}
               {path && <p className="text-[11.5px] text-muted-foreground">{t('computerSetup.pathLead')} {t(path)}</p>}
               {key === 'inputTool' && !mac && (
                 <div className="text-[11.5px] text-muted-foreground">
@@ -101,7 +104,7 @@ export function ComputerUseSetupView({
           <span className="text-[11.5px] text-muted-foreground">{t('computerSetup.allowHint')}</span>
         </div>
       )}
-      {setup.needsRestart ? (
+      {remoteName ? null : setup.needsRestart ? (
         <div className="mt-2 flex flex-wrap items-center gap-2" data-computer-use-restart>
           <Button size="sm" variant="outline" disabled={busy} onClick={onRestart}>{t('computerSetup.restart')}</Button>
           <span className="text-[11.5px] text-muted-foreground">{t('computerSetup.restartHint')}</span>

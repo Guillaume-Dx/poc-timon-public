@@ -48,6 +48,9 @@ export type AgentConfig = {
   /** How the agent drives the screen: `background` = accessibility only, never the user's screen,
    *  mouse or keyboard. Absent = `foreground`. Changing it is a person's act, like `computer_use_apps`. */
   computer_use_mode?: ComputerUseMode;
+  /** Device id of the host (a machine of the fleet that shares its screen) this agent controls, or absent
+   *  for the machine the agent runs on. Pointing an agent at another computer is a person's act. */
+  computer_use_machine?: string | null;
   /** Every application is allowed, the unlisted ones in `computer_use_mode`, minus `computer_use_excluded_apps`.
    *  Absent = off. Only a person at the screen (a session or a paired device) turns it on: an agent's,
    *  a mission's and the daemon's token cannot (`personOnlyComputerRefusal`). */
@@ -404,6 +407,19 @@ export function storedComputerUseMode(cfg: Pick<AgentConfig, 'computer_use_mode'
 /** Why a `computer_use_mode` value is not acceptable, or null. */
 export function computerUseModeRefusal(value: unknown): string | null {
   return value === 'foreground' || value === 'background' ? null : "computer_use_mode must be 'foreground' or 'background'";
+}
+
+/** The target machine as stored, read defensively: a non-empty id, or null for this machine. */
+export function storedComputerUseMachine(cfg: Pick<AgentConfig, 'computer_use_machine'>): string | null {
+  const raw: unknown = cfg.computer_use_machine;
+  return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null;
+}
+
+/** Why a `computer_use_machine` value is not acceptable, or null. Null or an empty string clears it. */
+export function computerUseMachineRefusal(value: unknown): string | null {
+  if (value === null || value === '') return null;
+  if (typeof value === 'string' && value.trim() !== '' && value.length <= 200 && /^[A-Za-z0-9:_.-]+$/.test(value.trim())) return null;
+  return 'computer_use_machine must be the id of a machine (letters, digits, - _ . :), or null for this machine';
 }
 
 export const COMPUTER_USE_APPS_MAX = 100;

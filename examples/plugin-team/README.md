@@ -14,6 +14,12 @@ working as one team.
 - Two text-only skills, an MCP server reached over HTTP that names the secret
   it needs (`secretNames`) without its value, and a weekly routine.
 - A group, which becomes the team the three agents belong to.
+- The project roles the team holds (`roles`): the editor researches, the
+  writer writes, the proofreader reviews.
+- A pipeline of the three agents (`pipelines`), "Brief to article", run with
+  a `brief` input.
+- Two variables in the editor's identity, `{{team.name}}` and
+  `{{project.name}}`, replaced once, when the team is installed.
 
 ## Try it
 
@@ -37,6 +43,8 @@ terminal: `timon team install example-team --new-project writing`.
 - Skills are text only: no companion files, no code.
 - MCP servers and routines arrive switched off, whatever the document says;
   a backend or a model is a suggestion, never applied.
+- Roles are set only on a project the team creates; the pipeline is created
+  without a schedule and runs only when somebody runs it.
 
 Replace the example address of the MCP server with a real one, or remove the
 server, before you share your own pack. Sign it with `timon plugin sign`.

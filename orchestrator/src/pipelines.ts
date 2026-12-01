@@ -44,6 +44,8 @@ export type Pipeline = {
   definition: PipelineDefinition;
   /** Who created it; `null` = a system row. */
   owner_user_id: string | null;
+  /** The plugin that created it for a person; `null` otherwise (a plugin's own row is owned by `plugin:<id>`). */
+  plugin_id: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -57,6 +59,7 @@ function asPipeline(row: PipelineRow): Pipeline {
     description: row.description,
     definition: JSON.parse(row.definition) as PipelineDefinition,
     owner_user_id: row.owner_user_id ?? null,
+    plugin_id: row.plugin_id ?? null,
     created_at: row.created_at,
     updated_at: row.updated_at,
   };
@@ -117,6 +120,7 @@ export function createPipeline(input: {
   description?: string | null;
   definition: PipelineDefinition;
   ownerUserId?: string | null;
+  pluginId?: string | null;
 }): Pipeline {
   validateDefinition(input.definition);
   const now = Date.now();
@@ -126,6 +130,7 @@ export function createPipeline(input: {
     description: input.description ?? null,
     definition: JSON.stringify(input.definition),
     owner_user_id: input.ownerUserId ?? null,
+    plugin_id: input.pluginId ?? null,
     created_at: now,
     updated_at: now,
   };

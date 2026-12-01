@@ -2526,6 +2526,16 @@ var MANIFEST_FILE = "timon-agent-import.json";
 var SOURCE_KEY_RE = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 var SKILL_ID_RE = /^[a-z0-9._-]{1,100}$/;
 var Key = string2().check(_regex(SOURCE_KEY_RE));
+var TEXT_MAX = {
+  soul: 2e5,
+  instructions: 2e5,
+  directives: 2e4,
+  doc: 2e5,
+  skill: 1048576,
+  routine: 1e5,
+  memory: 4e3,
+  prompt: 2e4
+};
 var SECRET_PATH_RE = /(^|\/)(\.env[^/]*|[^/]*\.env|[^/]*\.(pem|key|p12|pfx)|id_[a-z0-9_-]+(\.pub)?|auth\.json|credentials\.json)$/i;
 function isSafeRelativePath(value) {
   if (value === "" || value.includes("\0") || value.includes("\\")) return false;
@@ -2552,7 +2562,7 @@ var ScheduleSchema = discriminatedUnion("kind", [
 ]);
 var RoutineSchema = strictObject({
   name: string2().check(_minLength(1), _maxLength(80)),
-  instruction: string2().check(_minLength(1), _maxLength(1e5)),
+  instruction: string2().check(_minLength(1), _maxLength(TEXT_MAX.routine)),
   schedule: ScheduleSchema,
   timezone: optional(nullable(string2().check(_maxLength(64)))),
   /** Imported routines start in the state they had at the source (the maintainer, 02/11/2026). */
@@ -2561,7 +2571,7 @@ var RoutineSchema = strictObject({
 var SkillSchema = strictObject({
   id: string2().check(_regex(SKILL_ID_RE)),
   /** The `SKILL.md` text. */
-  content: string2().check(_minLength(1), _maxLength(1048576)),
+  content: string2().check(_minLength(1), _maxLength(TEXT_MAX.skill)),
   /** Files beside `SKILL.md` (references, scripts): not imported in v1, so the skill is not either. */
   companionFiles: optional(array(Rel).check(_maxLength(200))),
   hasCode: optional(boolean2())
@@ -2577,13 +2587,13 @@ var McpServerSchema = strictObject({
   secretNames: optional(SecretNames)
 });
 var MemorySchema = strictObject({
-  text: string2().check(_minLength(1), _maxLength(4e3)),
+  text: string2().check(_minLength(1), _maxLength(TEXT_MAX.memory)),
   kind: _enum(["preference", "decision", "pitfall"])
 });
 var DOC_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\.md$/;
 var DocSchema = strictObject({
   name: string2().check(_regex(DOC_NAME_RE), refine((n) => n.toLowerCase() !== "system-prompt.md", "the system prompt is `instructions`")),
-  content: string2().check(_minLength(1), _maxLength(2e5))
+  content: string2().check(_minLength(1), _maxLength(TEXT_MAX.doc))
 });
 var AvatarSchema = strictObject({
   mime: _enum(["image/png", "image/jpeg", "image/webp", "image/gif"]),
@@ -2620,11 +2630,11 @@ var AgentSchema = strictObject({
   displayName: string2().check(_minLength(1), _maxLength(100)),
   title: optional(string2().check(_maxLength(120))),
   /** Identity: becomes `SOUL.md`. */
-  soul: optional(nullable(string2().check(_maxLength(2e5)))),
+  soul: optional(nullable(string2().check(_maxLength(TEXT_MAX.soul)))),
   /** Working instructions: become the system prompt. */
-  instructions: optional(nullable(string2().check(_maxLength(2e5)))),
+  instructions: optional(nullable(string2().check(_maxLength(TEXT_MAX.instructions)))),
   /** Extra directives added after the role's (a Timon agent's `directives`). */
-  directives: optional(nullable(string2().check(_maxLength(2e4)))),
+  directives: optional(nullable(string2().check(_maxLength(TEXT_MAX.directives)))),
   /**
    * Identity documents written as they are (`SOUL.md`, `USER.md`…): a
    * `SOUL.md` here is the agent's SOUL.md verbatim, instead of the one
@@ -2650,6 +2660,50 @@ var GroupSchema = strictObject({
   members: array(Key).check(_maxLength(100)),
   color: optional(nullable(string2().check(_maxLength(64))))
 });
+var TASK_ROLES = ["code", "review", "merge", "research", "doc", "chore"];
+var PIPELINES_MAX = 20;
+var PIPELINE_STEPS_MAX = 25;
+var RolesSchema = strictObject({
+  code: optional(Key),
+  review: optional(Key),
+  merge: optional(Key),
+  research: optional(Key),
+  doc: optional(Key),
+  chore: optional(Key)
+});
+var StepId = string2().check(_regex(/^[a-z0-9._-]{1,64}$/));
+var PipelineStepSchema = strictObject({
+  id: StepId,
+  agent: Key,
+  prompt: string2().check(_maxLength(TEXT_MAX.prompt)),
+  type: optional(_enum(TASK_ROLES)),
+  deps_on: optional(array(StepId).check(_maxLength(PIPELINE_STEPS_MAX))),
+  priority: optional(int().check(_gte(1), _lte(5)))
+});
+function runsInOrder(steps) {
+  const done = /* @__PURE__ */ new Set();
+  for (let moved = true; moved; ) {
+    moved = false;
+    for (const s of steps) {
+      if (!done.has(s.id) && (s.deps_on ?? []).every((d) => done.has(d))) {
+        done.add(s.id);
+        moved = true;
+      }
+    }
+  }
+  return done.size === new Set(steps.map((s) => s.id)).size;
+}
+var PipelineSchema = strictObject({
+  name: string2().check(_minLength(1), _maxLength(200), _regex(/\S/)),
+  description: optional(nullable(string2().check(_maxLength(2e3)))),
+  steps: array(PipelineStepSchema).check(
+    _minLength(1),
+    _maxLength(PIPELINE_STEPS_MAX),
+    refine((steps) => new Set(steps.map((s) => s.id)).size === steps.length, "two steps share an id"),
+    refine((steps) => steps.every((s) => (s.deps_on ?? []).every((d) => d !== s.id && steps.some((o) => o.id === d))), "a step depends on a step the pipeline does not have"),
+    refine(runsInOrder, "its steps wait for each other in a cycle")
+  )
+});
 var AgentImportManifestSchema = strictObject({
   format: literal(MANIFEST_FORMAT),
   version: literal(MANIFEST_VERSION),
@@ -2665,8 +2719,15 @@ var AgentImportManifestSchema = strictObject({
   ),
   groups: optional(array(GroupSchema).check(_maxLength(100))),
   /** What the adapter could not carry, in words for the user. */
-  warnings: optional(array(string2().check(_maxLength(500))).check(_maxLength(200)))
-});
+  warnings: optional(array(string2().check(_maxLength(500))).check(_maxLength(200))),
+  /** A team pack only: the project roles it fills. Optional (v1 evolution rule). */
+  roles: optional(RolesSchema),
+  /** A team pack only: pipelines of its agents. Optional (v1 evolution rule). */
+  pipelines: optional(array(PipelineSchema).check(_maxLength(PIPELINES_MAX)))
+}).check(
+  refine((m) => Object.values(m.roles ?? {}).every((key) => m.agents.some((a) => a.key === key)), "roles: a role names an agent key the document does not have"),
+  refine((m) => (m.pipelines ?? []).every((p) => p.steps.every((s) => m.agents.some((a) => a.key === s.agent))), "pipelines: a step names an agent key the document does not have")
+);
 var ManifestError = class extends Error {
   constructor(message) {
     super(message);
@@ -4037,6 +4098,54 @@ function sourceRefAliases(sourceApp, agent) {
   return [legacySourceRef(match[1], agent.displayName)];
 }
 
+// src/variables.ts
+var PACK_VARIABLES = ["project.name", "project.slug", "team.name", "agent.name"];
+var PLACEHOLDER_RE = /\{\{\s*([^{}\s]{1,64})\s*\}\}/g;
+var isVariable = (name2) => PACK_VARIABLES.includes(name2);
+function expandText(text, values, unknown) {
+  return text.replace(PLACEHOLDER_RE, (whole, name2) => {
+    if (!isVariable(name2)) {
+      unknown.add(whole);
+      return whole;
+    }
+    return values[name2] ?? whole;
+  });
+}
+var RUN_INPUT_RE = /^\{\{\s*input\./;
+function expandPipelines(pipelines, values, names, unknown, cut) {
+  return pipelines.map((p) => ({
+    ...p,
+    steps: p.steps.map((s) => {
+      const agent = names.get(s.agent);
+      const found = /* @__PURE__ */ new Set();
+      const prompt = expandText(s.prompt, agent === void 0 ? values : { ...values, "agent.name": agent }, found);
+      for (const name2 of found) if (!RUN_INPUT_RE.test(name2)) unknown.add(name2);
+      return { ...s, prompt: fitText(prompt, TEXT_MAX.prompt, `pipeline "${p.name}", step ${s.id}`, cut) };
+    })
+  }));
+}
+function fitText(text, max2, field, cut) {
+  if (text.length <= max2) return text;
+  cut.push(field);
+  const last = text.charCodeAt(max2 - 1);
+  const end = last >= 55296 && last <= 56319 ? max2 - 1 : max2;
+  return text.slice(0, end);
+}
+function expandAgent(agent, values, unknown, cut = []) {
+  const x = (text, max2, field) => fitText(expandText(text, values, unknown), max2, field, cut);
+  const maybe = (text, max2, field) => typeof text === "string" ? x(text, max2, field) : text;
+  return {
+    ...agent,
+    soul: maybe(agent.soul, TEXT_MAX.soul, "soul"),
+    instructions: maybe(agent.instructions, TEXT_MAX.instructions, "instructions"),
+    directives: maybe(agent.directives, TEXT_MAX.directives, "directives"),
+    ...agent.docs ? { docs: agent.docs.map((d) => ({ ...d, content: x(d.content, TEXT_MAX.doc, `document ${d.name}`) })) } : {},
+    ...agent.skills ? { skills: agent.skills.map((s) => ({ ...s, content: x(s.content, TEXT_MAX.skill, `skill ${s.id}`) })) } : {},
+    ...agent.routines ? { routines: agent.routines.map((r, i) => ({ ...r, instruction: x(r.instruction, TEXT_MAX.routine, `routine ${i + 1}`) })) } : {},
+    ...agent.memories ? { memories: agent.memories.map((m, i) => ({ ...m, text: x(m.text, TEXT_MAX.memory, `memory ${i + 1}`) })) } : {}
+  };
+}
+
 // src/plan.ts
 var MEMORY_RULES_PER_AGENT = 64;
 var ROUTINE_PROMPT_MAX = 2e4;
@@ -4234,18 +4343,19 @@ async function planImport(ctx, records, manifest, options = {}, pack, memoryByDe
   };
   const plans = [];
   const extra = /* @__PURE__ */ new Map();
-  for (const source of manifest.agents) {
-    const choice = choices.get(source.sourceRef);
+  const unknownVariables = /* @__PURE__ */ new Set();
+  for (const raw of manifest.agents) {
+    const choice = choices.get(raw.sourceRef);
     const notes = [];
-    const aliases = sourceRefAliases(sourceApp, source);
-    const found = await records.find(sourceApp, source.sourceRef, caller, aliases);
+    const aliases = sourceRefAliases(sourceApp, raw);
+    const found = await records.find(sourceApp, raw.sourceRef, caller, aliases);
     const record2 = found?.record ?? null;
     const current = record2 ? byName.get(lower(record2.agent)) : void 0;
     const previous = record2 && current && current.mine ? record2 : null;
     let action = previous ? "update" : "create";
     let finalName = previous ? current.name : "";
     if (!previous) {
-      let base = clipAgentName(`${prefix}.${source.key}`, AGENT_NAME_MAX_BYTES);
+      let base = clipAgentName(`${prefix}.${raw.key}`, AGENT_NAME_MAX_BYTES);
       if (choice?.name !== void 0) {
         const chosen = choice.name.normalize("NFC");
         if (validAgentName(chosen)) base = chosen;
@@ -4266,6 +4376,9 @@ async function planImport(ctx, records, manifest, options = {}, pack, memoryByDe
       notes.push(`Already imported as ${finalName}: the name stays.`);
     }
     if (action !== "skip") taken.add(lower(finalName));
+    const cut = [];
+    const source = pack?.variables ? expandAgent(raw, { ...pack.variables, "agent.name": finalName }, unknownVariables, cut) : raw;
+    if (cut.length > 0) notes.push(`${finalName}: ${listOf(cut)} grew past the length a pack may carry once its variables were replaced, and is cut to it.`);
     if (choice?.include === false) {
       action = "skip";
       notes.push("Left out.");
@@ -4492,9 +4605,22 @@ async function planImport(ctx, records, manifest, options = {}, pack, memoryByDe
     plans.push(agentPlan);
     extra.set(agentPlan, { cwdSuggestion, backendMissing, modelMissing, activeRoutines });
   }
+  if (pack?.variables && manifest.pipelines?.length) {
+    const cut = [];
+    expandPipelines(manifest.pipelines, pack.variables, new Map(plans.map((p) => [p.source.key, p.finalName])), unknownVariables, cut);
+    if (cut.length > 0) warnings.push(`${listOf(cut)}: the prompt grew past the length a pack may carry once its variables were replaced, and is cut to it.`);
+  }
+  let unknown;
+  if (unknownVariables.size > 0) {
+    const names = [...unknownVariables].slice(0, 10);
+    const more = unknownVariables.size > names.length;
+    unknown = { names, more, warning: `The pack writes ${listOf(names)}${more ? "\u2026" : ""}: not a variable Timon knows, left as written.` };
+    warnings.push(unknown.warning);
+  }
   const preview = {
     source: { app: sourceApp, exportedAt: manifest.source.exportedAt ?? null },
     warnings,
+    ...unknown ? { unknownVariables: unknown } : {},
     agents: plans.map((p) => {
       const elements = Object.fromEntries(IMPORT_ELEMENTS.map((e) => [e, { count: p.counts[e], selected: p.selected[e] }]));
       const choice = choices.get(p.source.sourceRef);
@@ -4549,7 +4675,9 @@ var InstallationSchema = strictObject({
   project: string2(),
   target: _enum(TARGET_KINDS),
   sha256: string2(),
-  installedAt: number2()
+  installedAt: number2(),
+  /** The pipelines it created: removed with its agents, replaced by an update. Absent on older records. */
+  pipelines: optional(array(string2()))
 });
 var digest2 = (...parts) => createHash4("sha256").update(parts.join("\0")).digest("hex");
 var sha256Of = (text) => createHash4("sha256").update(text, "utf8").digest("hex");
@@ -4628,6 +4756,96 @@ function packManifest(manifest, pack, owner) {
 function packOptions(options, pack) {
   return { ...options, prefix: pack.prefix };
 }
+async function packVariables(ctx, slug, target, pack) {
+  const team = pack.label ?? pack.id;
+  if (slug === null) return { "team.name": team };
+  const project = await ctx.projects.get(slug);
+  const name2 = project ? project.name ?? slug : target?.kind === "new-project" ? target.name ?? slug : team;
+  return { "team.name": team, "project.slug": slug, "project.name": name2 };
+}
+var clip = (text) => text.slice(0, 200);
+var messageOf = (err2) => clip(err2 instanceof Error ? err2.message : "unknown error");
+async function planRoles(ctx, manifest, names, project, kind, asked, warnings) {
+  const named = TASK_ROLES.flatMap((role) => {
+    const key = manifest.roles?.[role];
+    return key ? [{ role, key }] : [];
+  });
+  if (named.length === 0) return [];
+  let current = {};
+  let settable = kind !== "workspace";
+  if (!settable) warnings.push("This pack names project roles: a workspace installation sets none. Set them in the project's settings.");
+  const row = project !== null ? await ctx.projects.get(project) : void 0;
+  if (row) {
+    current = await ctx.projects.roles(row.slug);
+    if (settable && !row.mine && ctx.user()?.is_superadmin !== true) {
+      settable = false;
+      warnings.push("This pack names project roles, but the import sets roles only on a project it registered: set them in the project's settings.");
+    }
+  }
+  const empty = Object.keys(current).length === 0;
+  return named.map(({ role, key }) => ({
+    role,
+    agentKey: key,
+    agent: names.get(key) ?? key,
+    current: current[role]?.agent ?? null,
+    selected: settable && (asked ? asked.includes(role) : empty)
+  }));
+}
+function planPipelines(manifest, names) {
+  return (manifest.pipelines ?? []).map((p) => ({
+    name: p.name,
+    steps: p.steps.length,
+    agents: [...new Set(p.steps.map((s) => names.get(s.agent) ?? s.agent))]
+  }));
+}
+async function installExtras(ctx, manifest, options, installed, project, kind, previous, variables) {
+  const warnings = [];
+  const names = new Map(manifest.agents.flatMap((a) => {
+    const name2 = installed.get(a.sourceRef);
+    return name2 ? [[a.key, name2]] : [];
+  }));
+  const roles = [];
+  for (const plan of await planRoles(ctx, manifest, names, project, kind, options.roles, warnings)) {
+    if (!plan.selected) continue;
+    const agent = names.get(plan.agentKey);
+    if (!agent) {
+      warnings.push(`Role ${plan.role}: its agent was not installed, the role is not set.`);
+      continue;
+    }
+    try {
+      await ctx.projects.setRole(project, plan.role, { agent });
+      roles.push(plan.role);
+    } catch (err2) {
+      warnings.push(`Role ${plan.role} could not be set: ${messageOf(err2)}`);
+    }
+  }
+  for (const id of previous) {
+    try {
+      await ctx.pipelines.delete(id);
+    } catch (err2) {
+      ctx.log.warn("a pipeline of a team pack could not be removed:", messageOf(err2));
+    }
+  }
+  const pipelines = [];
+  for (const pipeline of expandPipelines(manifest.pipelines ?? [], variables, names, /* @__PURE__ */ new Set(), [])) {
+    const missing = pipeline.steps.find((s) => !names.has(s.agent));
+    if (missing) {
+      warnings.push(`Pipeline "${clip(pipeline.name)}": step ${missing.id} has no installed agent, not created.`);
+      continue;
+    }
+    try {
+      const made = await ctx.pipelines.create({
+        name: pipeline.name,
+        description: pipeline.description ?? null,
+        steps: pipeline.steps.map((s) => ({ ...s, agent: names.get(s.agent) }))
+      });
+      pipelines.push({ id: made.id, name: made.name });
+    } catch (err2) {
+      warnings.push(`Pipeline "${clip(pipeline.name)}" could not be created: ${messageOf(err2)}`);
+    }
+  }
+  return { roles, pipelines, warnings };
+}
 async function resolveTarget(ctx, target, pack, create) {
   if (target.kind === "project") {
     if (!await ctx.projects.get(target.project)) throw new PackError("not_found", "No project of that name is visible to your account.");
@@ -4660,7 +4878,8 @@ async function checkBeforeApply(ctx, pack, options) {
     throw new PackError("archive_changed", "The team pack was updated since the preview: open it again.");
   }
 }
-async function applyPack(ctx, installations, owner, pack, target, run) {
+async function applyPack(ctx, installations, records, owner, pack, manifest, options, run) {
+  const target = options.target;
   const before = await installations.get(owner, pack.id, pack.installation);
   if (pack.fresh && before) throw new PackError("already_installed", "This installation was made meanwhile: open the team again.");
   if (!pack.fresh && !before) throw new PackError("not_found", "This installation of the team no longer exists.");
@@ -4674,8 +4893,12 @@ async function applyPack(ctx, installations, owner, pack, target, run) {
     project = await resolveTarget(ctx, target, pack, true);
     kind = target.kind;
   }
-  const result = await run(project);
+  const variables = await packVariables(ctx, project, target, pack);
+  const result = await run(project, variables);
+  let extras = { roles: [], pipelines: [], warnings: [] };
   if (result.agents.some((a) => a.status === "created" || a.status === "updated")) {
+    const installed = new Map((await records.byPack(owner, pack.id, pack.installation)).map((r) => [r.sourceRef, r.agent]));
+    extras = await installExtras(ctx, manifest, options, installed, project, kind, before?.pipelines ?? [], variables);
     await installations.put({
       pack: pack.id,
       version: pack.version,
@@ -4686,18 +4909,42 @@ async function applyPack(ctx, installations, owner, pack, target, run) {
       project,
       target: kind,
       sha256: pack.sha256,
-      installedAt: Date.now()
+      installedAt: Date.now(),
+      pipelines: extras.pipelines.map((p) => p.id)
     });
   }
   return {
     ...result,
-    pack: { id: pack.id, version: pack.version, author: pack.author, label: pack.label, installation: pack.installation, project }
+    warnings: [...result.warnings, ...extras.warnings],
+    pack: {
+      id: pack.id,
+      version: pack.version,
+      author: pack.author,
+      label: pack.label,
+      installation: pack.installation,
+      project,
+      roles: extras.roles,
+      pipelines: extras.pipelines
+    }
   };
 }
-async function listInstallations(installations, records, owner) {
+async function listInstallations(ctx, installations, records, owner) {
+  const list2 = await installations.list(owner);
+  let names = /* @__PURE__ */ new Map();
+  if (list2.some((i) => i.pipelines?.length)) {
+    try {
+      names = new Map((await ctx.pipelines.list()).filter((p) => p.mine).map((p) => [p.id, p.name]));
+    } catch (err2) {
+      ctx.log.warn("the pipelines of team packs could not be read:", messageOf(err2));
+    }
+  }
   const out = [];
-  for (const i of await installations.list(owner)) {
+  for (const i of list2) {
     const agents = (await records.byPack(owner, i.pack, i.installation)).map((r) => ({ name: r.agent, sourceRef: r.sourceRef }));
+    const pipelines = (i.pipelines ?? []).flatMap((id) => {
+      const name2 = names.get(id);
+      return name2 !== void 0 ? [{ id, name: name2 }] : [];
+    });
     out.push({
       id: i.pack,
       version: i.version,
@@ -4708,15 +4955,27 @@ async function listInstallations(installations, records, owner) {
       target: i.target,
       sha256: i.sha256,
       installedAt: i.installedAt,
-      agents
+      agents,
+      pipelines
     });
   }
   return out;
 }
-async function removeInstallation(ctx, installations, records, owner, request) {
-  if (!await installations.get(owner, request.pack, request.installation)) {
-    throw new PackError("not_found", "No installation of this team has that number.");
+async function clearRoles(ctx, slug, agents) {
+  const gone = new Set(agents.map((a) => a.toLowerCase()));
+  try {
+    const row = await ctx.projects.get(slug);
+    if (!row?.mine) return;
+    for (const [role, spec] of Object.entries(await ctx.projects.roles(row.slug))) {
+      if (spec && gone.has(spec.agent.toLowerCase())) await ctx.projects.setRole(row.slug, role, null);
+    }
+  } catch (err2) {
+    ctx.log.warn("a role of a removed team pack could not be cleared:", messageOf(err2));
   }
+}
+async function removeInstallation(ctx, installations, records, owner, request) {
+  const installation = await installations.get(owner, request.pack, request.installation);
+  if (!installation) throw new PackError("not_found", "No installation of this team has that number.");
   const trashed = [];
   const failed = [];
   if (request.removeAgents === true) {
@@ -4728,6 +4987,14 @@ async function removeInstallation(ctx, installations, records, owner, request) {
         ctx.log.warn(`agent ${record2.agent} of a team pack could not be moved to the trash:`, err2 instanceof Error ? err2.message : "unknown error");
         failed.push(record2.agent);
       }
+    }
+    if (trashed.length > 0) await clearRoles(ctx, installation.project, trashed);
+  }
+  for (const id of installation.pipelines ?? []) {
+    try {
+      await ctx.pipelines.delete(id);
+    } catch (err2) {
+      ctx.log.warn("a pipeline of a team pack could not be removed:", messageOf(err2));
     }
   }
   if (failed.length === 0) await installations.del(owner, request.pack, request.installation);
@@ -5399,7 +5666,7 @@ var CODE_DIR = /^(scripts|bin)$/i;
 var HHMM2 = /^([01]\d|2[0-3]):[0-5]\d$/;
 var isObject2 = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var isInt = (value, min, max2) => typeof value === "number" && Number.isInteger(value) && value >= min && value <= max2;
-var clip = (text, max2) => text.length > max2 ? text.slice(0, max2) : text;
+var clip2 = (text, max2) => text.length > max2 ? text.slice(0, max2) : text;
 function refuse(where, what) {
   throw new ManifestError(`Not a valid agent export: ${where}: ${what}.`);
 }
@@ -5477,7 +5744,7 @@ function decodeSchedule(schedule) {
     }
     case "custom":
       if (typeof schedule.expression !== "string" || !schedule.expression.trim()) return no("its cron expression is empty");
-      return ok({ kind: "cron", expression: clip(schedule.expression.trim(), 200) });
+      return ok({ kind: "cron", expression: clip2(schedule.expression.trim(), 200) });
     case "advanced":
       return advancedCron(schedule);
     case "once":
@@ -5494,7 +5761,7 @@ function decodeRoutines(raw, owner, warnings) {
   }
   const out = [];
   raw.forEach((item, index) => {
-    const label = isObject2(item) && typeof item.name === "string" && item.name.trim() ? `"${clip(item.name.trim(), MAX.routineName)}"` : `#${index + 1}`;
+    const label = isObject2(item) && typeof item.name === "string" && item.name.trim() ? `"${clip2(item.name.trim(), MAX.routineName)}"` : `#${index + 1}`;
     if (!isObject2(item) || typeof item.name !== "string" || !item.name.trim()) {
       warnings.push(`${owner}: routine ${label} has no name, not imported.`);
       return;
@@ -5524,7 +5791,7 @@ function decodeRoutines(raw, owner, warnings) {
       return;
     }
     out.push({
-      name: clip(item.name.trim(), MAX.routineName),
+      name: clip2(item.name.trim(), MAX.routineName),
       instruction,
       schedule: schedule.value,
       timezone,
@@ -5570,7 +5837,7 @@ function decodeSkill(tree, path, owner, warnings) {
   const folder = path.split("/").pop() ?? "";
   const id = skillIdOf(folder);
   if (!SKILL_ID_RE.test(id)) {
-    warnings.push(`${owner}: skill "${clip(folder, 100)}" has no usable name, not imported.`);
+    warnings.push(`${owner}: skill "${clip2(folder, 100)}" has no usable name, not imported.`);
     return null;
   }
   const prefix = `${path}/`;
@@ -5669,7 +5936,7 @@ function openbotToManifest(tree) {
     if (typeof item.name !== "string" || !item.name.trim()) refuse(`${where}.name`, "missing");
     if (typeof item.description !== "string") refuse(`${where}.description`, "missing");
     const name2 = item.name.trim();
-    const owner = `Agent "${clip(name2, MAX.displayName)}"`;
+    const owner = `Agent "${clip2(name2, MAX.displayName)}"`;
     const key = uniqueKey(slugKey(sourceKey) || "agent", takenKeys);
     keys.set(sourceKey, key);
     const avatarPath = agentPath(item.avatar, sourceKey, `${where}.avatar`);
@@ -5694,11 +5961,11 @@ function openbotToManifest(tree) {
     if (filesPath !== null) warnings.push(`${owner}: the working files (${filesPath}) are not imported.`);
     const agent = {
       key,
-      displayName: clip(name2, MAX.displayName),
+      displayName: clip2(name2, MAX.displayName),
       soul: description || null,
       sourceRef: `${OPENBOT_SOURCE_ID}:${sourceKey}`
     };
-    if (title) agent.title = clip(title, MAX.title);
+    if (title) agent.title = clip2(title, MAX.title);
     const memories = decodeMemories(item.memories, owner, warnings);
     if (memories.length > 0) agent.memories = memories.map((text) => ({ text, kind: "decision" }));
     if (skills.length > 0) agent.skills = skills;
@@ -5733,7 +6000,7 @@ function decodeChannels(raw, keys, agents, warnings) {
     seen.add(item.key);
     if (typeof item.name !== "string" || !item.name.trim()) refuse(`${where}.name`, "missing");
     if (!Array.isArray(item.members)) refuse(`${where}.members`, "expected a list");
-    const name2 = clip(item.name.trim(), MAX.groupName);
+    const name2 = clip2(item.name.trim(), MAX.groupName);
     const owner = `Group "${name2}"`;
     const members2 = [];
     let unknown = 0;
@@ -5763,7 +6030,7 @@ function decodeChannels(raw, keys, agents, warnings) {
     const instructions = typeof item.instructions === "string" ? item.instructions.trim() : "";
     if (instructions) warnings.push(`${owner}: its instructions are not carried over, a Timon team holds none.`);
     const routines = Array.isArray(item.routines) ? item.routines.map((r, i) => isObject2(r) && typeof r.name === "string" && r.name.trim() ? r.name.trim() : `#${i + 1}`) : [];
-    if (routines.length > 0) warnings.push(`${owner}: its routines are not imported (${listNames(routines.map((r) => clip(r, MAX.routineName)))}).`);
+    if (routines.length > 0) warnings.push(`${owner}: its routines are not imported (${listNames(routines.map((r) => clip2(r, MAX.routineName)))}).`);
     const memories = Array.isArray(item.memories) ? item.memories.filter((m) => typeof m === "string" && m.trim()).length : 0;
     if (memories > 0) warnings.push(`${owner}: its ${memories} memories are not imported.`);
     groups.push({ key: uniqueKey(slugKey(item.key) || "group", takenKeys), name: name2, members: members2 });
@@ -5893,11 +6160,15 @@ function createEngine(ctx) {
     previewPack: (manifest, options, pack, owner) => serial(async () => {
       const before = pack.fresh ? null : await installations.get(owner, pack.id, pack.installation);
       const project = before ? before.project : options.target ? await resolveTarget(ctx, options.target, pack, false) : null;
-      const { preview } = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project }, memories());
-      return { ...preview, projects: await projectsOf(ctx) };
+      const variables = await packVariables(ctx, project, options.target, pack);
+      const plan = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project, variables }, memories());
+      const names = new Map(plan.agents.map((a) => [a.source.key, a.finalName]));
+      const warnings = [...plan.preview.warnings];
+      const roles = await planRoles(ctx, manifest, names, project, before?.target ?? options.target?.kind ?? null, options.roles, warnings);
+      return { ...plan.preview, warnings, roles, pipelines: planPipelines(manifest, names), projects: await projectsOf(ctx) };
     }),
-    applyPack: (manifest, options, pack, owner) => serial(() => applyPack(ctx, installations, owner, pack, options.target, async (project) => {
-      const plan = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project }, memories());
+    applyPack: (manifest, options, pack, owner) => serial(() => applyPack(ctx, installations, records, owner, pack, manifest, options, async (project, variables) => {
+      const plan = await planImport(engineCtx, records, packManifest(manifest, pack, owner), packOptions(options, pack), { project, variables }, memories());
       const provenance = { id: pack.id, version: pack.version, author: pack.author, label: pack.label, installation: pack.installation };
       return applyPlan(engineCtx, records, { ...plan, provenance });
     }))
@@ -8696,7 +8967,7 @@ function textOf(bytes) {
 }
 var isRecord = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 var str = (value) => typeof value === "string" && value.trim() ? value.trim() : null;
-var clip2 = (text, max2) => text.length > max2 ? `${text.slice(0, max2 - 1)}\u2026` : text;
+var clip3 = (text, max2) => text.length > max2 ? `${text.slice(0, max2 - 1)}\u2026` : text;
 function soulText(raw) {
   const text = raw.replace(/<!--[\s\S]*?(-->|$)/g, "").trim();
   if (!text) return null;
@@ -8814,7 +9085,7 @@ function configOf(tree, warn) {
   }
   return {
     timezone,
-    model: model ? clip2(model, LIMITS.model) : null,
+    model: model ? clip3(model, LIMITS.model) : null,
     mcpServers: isRecord(doc.mcp_servers) ? doc.mcp_servers : {}
   };
 }
@@ -8824,7 +9095,7 @@ function namesOf(value) {
 function mcpServersOf(config2, warn) {
   const servers = [];
   for (const [rawName, entry] of Object.entries(config2.mcpServers)) {
-    const name2 = clip2(rawName.trim() || "mcp", 100);
+    const name2 = clip3(rawName.trim() || "mcp", 100);
     if (servers.length >= LIMITS.mcpServers) {
       warn(`more than ${LIMITS.mcpServers} MCP servers: ${name2} and the next ones are not imported.`);
       break;
@@ -8847,18 +9118,18 @@ function mcpServersOf(config2, warn) {
         warn(`MCP server ${name2} has no usable address: not imported.`);
         continue;
       }
-      const names = [...secrets].map((s) => clip2(s, LIMITS.secretName)).slice(0, LIMITS.secretNames);
+      const names = [...secrets].map((s) => clip3(s, LIMITS.secretName)).slice(0, LIMITS.secretNames);
       servers.push({ name: name2, transport: "http", url: clean, ...names.length > 0 ? { secretNames: names } : {} });
       continue;
     }
     if (command) {
       const rawArgs = Array.isArray(entry.args) ? entry.args.filter((a) => typeof a === "string") : [];
-      const args = redactArgs(rawArgs.slice(0, LIMITS.mcpArgs), secrets).map((a) => clip2(a, LIMITS.mcpArg));
-      const names = [...secrets].map((s) => clip2(s, LIMITS.secretName)).slice(0, LIMITS.secretNames);
+      const args = redactArgs(rawArgs.slice(0, LIMITS.mcpArgs), secrets).map((a) => clip3(a, LIMITS.mcpArg));
+      const names = [...secrets].map((s) => clip3(s, LIMITS.secretName)).slice(0, LIMITS.secretNames);
       servers.push({
         name: name2,
         transport: "stdio",
-        command: clip2(redactArgs([command], secrets)[0] ?? REDACTED, LIMITS.mcpCommand),
+        command: clip3(redactArgs([command], secrets)[0] ?? REDACTED, LIMITS.mcpCommand),
         ...args.length > 0 ? { args } : {},
         ...names.length > 0 ? { secretNames: names } : {}
       });
@@ -8918,7 +9189,7 @@ function deliveriesOf(job) {
       const origin = isRecord(job.origin) ? str(job.origin.platform) : null;
       platform = origin ? origin.toLowerCase() : "origin";
     }
-    out.push(clip2(platform, LIMITS.delivery));
+    out.push(clip3(platform, LIMITS.delivery));
   }
   return out;
 }
@@ -8945,7 +9216,7 @@ function routinesOf(tree, timezone, warn) {
   for (const job of jobs) {
     index += 1;
     if (!isRecord(job)) continue;
-    const name2 = clip2(str(job.name) ?? str(job.id) ?? `Job ${index}`, LIMITS.routineName);
+    const name2 = clip3(str(job.name) ?? str(job.id) ?? `Job ${index}`, LIMITS.routineName);
     for (const platform of deliveriesOf(job)) deliveries.add(platform);
     if (job.no_agent === true || str(job.script)) {
       warn(`job "${name2}" runs a script: not imported (Timon does not run imported scripts).`);
@@ -8970,7 +9241,7 @@ function routinesOf(tree, timezone, warn) {
       break;
     }
     const skills = Array.isArray(job.skills) ? job.skills.filter((s) => typeof s === "string") : [];
-    if (skills.length > 0) warn(`job "${name2}" preloads skills (${clip2(skills.join(", "), 200)}): the routine does not.`);
+    if (skills.length > 0) warn(`job "${name2}" preloads skills (${clip3(skills.join(", "), 200)}): the routine does not.`);
     if (isRecord(job.repeat) && typeof job.repeat.times === "number") {
       warn(`job "${name2}" runs a limited number of times in Hermes: in Timon it repeats until turned off.`);
     }
@@ -8995,7 +9266,7 @@ function keyOf(name2, taken) {
 var REPORTED = /* @__PURE__ */ new Set(["link", "hard-link", "special", "too-large", "unportable-name", "case-collision"]);
 function agentOf(profile, key, warnings) {
   const isDefault = profile.name === "default";
-  const displayName = isDefault ? "Hermes" : clip2(profile.name, 100);
+  const displayName = isDefault ? "Hermes" : clip3(profile.name, 100);
   const warn = scoped(warnings, displayName);
   const tree = profile.tree;
   const left = tree.skipped.filter((s) => REPORTED.has(s.reason) && !s.path.startsWith("skills/"));
@@ -9040,7 +9311,7 @@ function agentOf(profile, key, warnings) {
   const { routines, deliveries } = routinesOf(tree, config2.timezone, warn);
   if (profile.envSkipped) warn(`.env was not read (${profile.envSkipped}): its variable names are not listed.`);
   if (profile.envTruncated) warn(`.env names more than ${LIMITS.secretNames} variables: only the first ones are listed.`);
-  const secretNames = [...new Set(profile.envNames)].slice(0, LIMITS.secretNames).map((n) => clip2(n, LIMITS.secretName));
+  const secretNames = [...new Set(profile.envNames)].slice(0, LIMITS.secretNames).map((n) => clip3(n, LIMITS.secretName));
   const hints = {
     ...config2.model ? { model: config2.model } : {},
     ...deliveries.length > 0 ? { deliveries } : {},
@@ -9064,7 +9335,7 @@ function hermesToManifest(profiles, options = {}) {
   const warnings = [];
   const recorder = {
     warn(text) {
-      if (warnings.length < LIMITS.warnings) warnings.push(clip2(text, LIMITS.warning));
+      if (warnings.length < LIMITS.warnings) warnings.push(clip3(text, LIMITS.warning));
     }
   };
   const taken = /* @__PURE__ */ new Set();
@@ -9127,7 +9398,7 @@ var ExportError = class extends Error {
 var INSTANCE_KEY = "export:instance";
 var WARNINGS_MAX2 = 200;
 var WARNING_CHARS2 = 500;
-var TEXT_MAX = 2e5;
+var TEXT_MAX2 = 2e5;
 var ROUTINE_NAME_MAX = 80;
 var ROUTINE_PROMPT_MAX2 = 1e5;
 var SKILL_MAX = 1048576;
@@ -9165,7 +9436,7 @@ function publicUrl(raw) {
   url.hash = "";
   return { url: url.href, stripped };
 }
-var clip3 = (text, max2) => text.length > max2 ? `${text.slice(0, max2 - 1)}\u2026` : text;
+var clip4 = (text, max2) => text.length > max2 ? `${text.slice(0, max2 - 1)}\u2026` : text;
 function stamp(date3) {
   const p = (n) => String(n).padStart(2, "0");
   return `${date3.getFullYear()}${p(date3.getMonth() + 1)}${p(date3.getDate())}-${p(date3.getHours())}${p(date3.getMinutes())}${p(date3.getSeconds())}`;
@@ -9180,7 +9451,7 @@ async function collect(ctx, request, policy, now) {
     names = [];
     for (const asked of request.agents) {
       const name2 = byLower.get(asked.toLowerCase());
-      if (!name2) throw new ExportError("not_found", `No agent named ${clip3(asked, 100)}.`);
+      if (!name2) throw new ExportError("not_found", `No agent named ${clip4(asked, 100)}.`);
       if (!names.includes(name2)) names.push(name2);
     }
   }
@@ -9196,7 +9467,7 @@ async function collect(ctx, request, policy, now) {
   const records = createRecords(ctx.storage.kv);
   const warnings = [];
   const warn = (text2) => {
-    if (warnings.length < WARNINGS_MAX2) warnings.push(clip3(text2, WARNING_CHARS2));
+    if (warnings.length < WARNINGS_MAX2) warnings.push(clip4(text2, WARNING_CHARS2));
   };
   const text = (value) => policy.pack ? scrubText(value, policy.scrubbed) : value;
   const keys = /* @__PURE__ */ new Set();
@@ -9215,9 +9486,9 @@ async function collect(ctx, request, policy, now) {
     const key = keyOf2(displayName, keys);
     const leftOut = { workingFolder: false, docs: [], memories: 0, secretNames: 0, localServers: [] };
     let systemPrompt = def.systemPrompt;
-    if (systemPrompt.length > TEXT_MAX) {
-      warn(`${displayName}: its instructions are longer than ${TEXT_MAX} characters and are cut.`);
-      systemPrompt = systemPrompt.slice(0, TEXT_MAX);
+    if (systemPrompt.length > TEXT_MAX2) {
+      warn(`${displayName}: its instructions are longer than ${TEXT_MAX2} characters and are cut.`);
+      systemPrompt = systemPrompt.slice(0, TEXT_MAX2);
     }
     const docs = [];
     for (const doc of def.docs) {
@@ -9226,8 +9497,8 @@ async function collect(ctx, request, policy, now) {
         leftOut.docs.push(doc.name);
         continue;
       }
-      if (doc.content.length > TEXT_MAX) {
-        warn(`${displayName}: ${doc.name} is longer than ${TEXT_MAX} characters, left out.`);
+      if (doc.content.length > TEXT_MAX2) {
+        warn(`${displayName}: ${doc.name} is longer than ${TEXT_MAX2} characters, left out.`);
         continue;
       }
       if (docs.length >= 32) {
@@ -9255,7 +9526,7 @@ async function collect(ctx, request, policy, now) {
       const skill = SKILL_ID_RE.test(id) ? await ctx.skills.get(id).catch(() => void 0) : void 0;
       const sharedId = text(id);
       if (!skill) {
-        warn(`${displayName}: skill ${clip3(sharedId, 100)} could not be read, left out.`);
+        warn(`${displayName}: skill ${clip4(sharedId, 100)} could not be read, left out.`);
         continue;
       }
       if (sharedId !== id) {
@@ -9284,10 +9555,10 @@ async function collect(ctx, request, policy, now) {
     for (const id of def.mcpServers) {
       const server = await ctx.mcpServers.get(id).catch(() => void 0);
       if (!server) {
-        warn(`${displayName}: MCP server ${clip3(text(id), 100)} could not be read, left out.`);
+        warn(`${displayName}: MCP server ${clip4(text(id), 100)} could not be read, left out.`);
         continue;
       }
-      const label = clip3(text(server.name ?? server.id), 100);
+      const label = clip4(text(server.name ?? server.id), 100);
       const transport = server.transport;
       if (transport.type === "http") {
         const pathSecrets = /* @__PURE__ */ new Set();
@@ -9315,14 +9586,14 @@ async function collect(ctx, request, policy, now) {
     const routines = [];
     for (const routine of def.routines) {
       if (!routine.prompt.trim() || routine.prompt.length > ROUTINE_PROMPT_MAX2) {
-        warn(`${displayName}: routine "${clip3(text(routine.name), ROUTINE_NAME_MAX)}" has an empty or too long instruction, left out.`);
+        warn(`${displayName}: routine "${clip4(text(routine.name), ROUTINE_NAME_MAX)}" has an empty or too long instruction, left out.`);
         continue;
       }
       if (routines.length >= 64) break;
       routines.push({
-        name: clip3(text(routine.name), ROUTINE_NAME_MAX) || "Routine",
+        name: clip4(text(routine.name), ROUTINE_NAME_MAX) || "Routine",
         instruction: text(routine.prompt),
-        schedule: { kind: "cron", expression: clip3(routine.cron, 200) },
+        schedule: { kind: "cron", expression: clip4(routine.cron, 200) },
         timezone: routine.tz,
         enabledInSource: routine.enabled
       });
@@ -9335,7 +9606,7 @@ async function collect(ctx, request, policy, now) {
     if (def.team) {
       const teamName = text(def.team.name);
       const entry = teams.get(def.team.id) ?? {
-        group: { key: keyOf2(teamName, groupKeys), name: clip3(teamName, 160), color: def.team.color, members: [] },
+        group: { key: keyOf2(teamName, groupKeys), name: clip4(teamName, 160), color: def.team.color, members: [] },
         members: []
       };
       entry.members.push(key);
@@ -9353,7 +9624,7 @@ async function collect(ctx, request, policy, now) {
     };
     agents.push({
       key,
-      displayName: clip3(displayName, 100),
+      displayName: clip4(displayName, 100),
       instructions: text(systemPrompt),
       ...def.directives ? { directives: text(def.directives.slice(0, 2e4)) } : {},
       ...docs.length ? { docs } : {},
@@ -9366,7 +9637,7 @@ async function collect(ctx, request, policy, now) {
       // A shared pack names no machine: its refs are the pack's own, still stable across a rename.
       sourceRef: policy.pack ? packSourceRef(policy.id, instance, def) : exportSourceRef(instance, def)
     });
-    summaries.push({ name: def.name, leftOut });
+    summaries.push({ name: def.name, project: def.project ?? null, leftOut });
   }
   if (agents.length === 0) throw new ExportError("invalid", "There is no agent to export.");
   const groups = [...teams.values()].map(({ group, members: members2 }) => ({ ...group, members: members2 }));
@@ -9401,7 +9672,53 @@ async function buildExport(ctx, request, now = /* @__PURE__ */ new Date()) {
   const archive = zipSync({ [MANIFEST_FILE]: strToU8(text) }, { level: 6, mtime: now });
   return { manifest, archive, fileName: `timon-agents-${stamp(now)}.zip` };
 }
-var PACK_INCLUDE_DEFAULTS = { memories: false, identityDocs: false, secretNames: false };
+var PACK_INCLUDE_DEFAULTS = { memories: false, identityDocs: false, secretNames: false, roles: true, pipelines: true };
+async function rolesOf(ctx, collected, warn) {
+  const keyOf3 = new Map(collected.agents.map((a, i) => [a.name.toLowerCase(), collected.draft.agents[i].key]));
+  const roles = {};
+  for (const slug of new Set(collected.agents.flatMap((a) => a.project ? [a.project] : []))) {
+    try {
+      const held = await ctx.projects.roles(slug);
+      for (const role of TASK_ROLES) {
+        const key = held[role] ? keyOf3.get(held[role].agent.toLowerCase()) : void 0;
+        if (key && !roles[role]) roles[role] = key;
+      }
+    } catch {
+      warn("The roles of a project could not be read: they are left out.");
+    }
+  }
+  return roles;
+}
+async function pipelinesOf(ctx, collected, text, warn) {
+  const ids = new Set((await createInstallations(ctx.storage.kv).list(ctx.user()?.id ?? null)).flatMap((i) => i.pipelines ?? []));
+  if (ids.size === 0) return [];
+  const keyOf3 = new Map(collected.agents.map((a, i) => [a.name.toLowerCase(), collected.draft.agents[i].key]));
+  const out = [];
+  try {
+    for (const p of await ctx.pipelines.list()) {
+      if (!p.mine || !ids.has(p.id) || !p.steps.every((s) => keyOf3.has(s.agent.toLowerCase()))) continue;
+      if (out.length >= PIPELINES_MAX) {
+        warn(`A pack carries ${PIPELINES_MAX} pipelines at most: the others are left out.`);
+        break;
+      }
+      out.push({
+        name: clip4(text(p.name), 200),
+        description: p.description ? clip4(text(p.description), 2e3) : null,
+        steps: p.steps.map((s) => ({
+          id: s.id,
+          agent: keyOf3.get(s.agent.toLowerCase()),
+          prompt: clip4(text(s.prompt), 2e4),
+          ...s.type ? { type: s.type } : {},
+          ...s.deps_on?.length ? { deps_on: s.deps_on } : {},
+          ...s.priority !== void 0 ? { priority: s.priority } : {}
+        }))
+      });
+    }
+  } catch {
+    warn("The pipelines could not be read: they are left out.");
+  }
+  return out;
+}
 var plain = (value) => value.replace(/[\r\n]+/g, " ").replace(/[<>`*_[\]#|]/g, "").trim();
 function readme(card, agents) {
   const lines = [`# ${plain(card.label)}`, ""];
@@ -9439,6 +9756,17 @@ async function packFiles(ctx, request, defaults, now) {
   const scrubbed = { paths: 0, emails: 0, tokens: 0 };
   const selection = "team" in request ? { team: request.team } : "all" in request ? { all: true } : { agents: request.agents };
   const collected = await collect(ctx, selection, { pack: true, id: card.id, include, scrubbed }, now);
+  const warn = (line) => {
+    if (collected.warnings.length < WARNINGS_MAX2) collected.warnings.push(clip4(line, WARNING_CHARS2));
+  };
+  const roles = include.roles ? await rolesOf(ctx, collected, warn) : {};
+  const pipelines = include.pipelines ? await pipelinesOf(ctx, collected, (value) => scrubText(value, scrubbed), warn) : [];
+  collected.draft = {
+    ...collected.draft,
+    ...Object.keys(roles).length ? { roles } : {},
+    ...pipelines.length ? { pipelines } : {},
+    ...collected.warnings.length ? { warnings: collected.warnings } : {}
+  };
   const { manifest, text } = finish(collected);
   const groupOf = new Map((manifest.groups ?? []).flatMap((g) => g.members.map((m) => [m, g.name])));
   const agents = manifest.agents.map((a, i) => ({
@@ -9494,6 +9822,8 @@ async function packFiles(ctx, request, defaults, now) {
       include,
       agents,
       scrubbed: { ...scrubbed },
+      roles: { ...manifest.roles },
+      pipelines: (manifest.pipelines ?? []).map((p) => p.name),
       warnings: manifest.warnings ?? []
     }
   };
@@ -9789,7 +10119,8 @@ var OptionsSchema = strictObject({
   prefix: optional(string2().check(_regex(/^[a-z0-9](?:[a-z0-9-]{0,28}[a-z0-9])?$/))),
   agents: optional(array(AgentChoiceSchema).check(_maxLength(100))),
   target: optional(TargetSchema),
-  packSha256: optional(string2().check(_regex(/^[a-f0-9]{64}$/)))
+  packSha256: optional(string2().check(_regex(/^[a-f0-9]{64}$/))),
+  roles: optional(array(_enum(TASK_ROLES)).check(_maxLength(TASK_ROLES.length)))
 });
 var PluginIdSchema = string2().check(_regex(/^[a-z0-9-]{3,40}$/));
 var PackRemoveSchema = strictObject({
@@ -9824,7 +10155,9 @@ var PackExportSchema = strictObject({
   include: optional(strictObject({
     memories: optional(boolean2()),
     identityDocs: optional(boolean2()),
-    secretNames: optional(boolean2())
+    secretNames: optional(boolean2()),
+    roles: optional(boolean2()),
+    pipelines: optional(boolean2())
   }))
 });
 var ZIP_TYPES = /* @__PURE__ */ new Set(["application/zip", "application/x-zip-compressed", "application/octet-stream"]);
@@ -9994,7 +10327,7 @@ function mountRoutes(ctx, staging, engine) {
   router.get("/packs", (_req, res) => {
     (async () => {
       const owner = reader();
-      const body = { installations: await listInstallations(installations, records, owner) };
+      const body = { installations: await listInstallations(ctx, installations, records, owner) };
       res.json(body);
     })().catch((err2) => answerError(res, "packs", err2));
   });
@@ -10175,7 +10508,12 @@ export {
   OPENBOT_WANTS,
   PACK_INCLUDE_DEFAULTS,
   PICK_TEAM_EVENT,
+  PIPELINES_MAX,
+  PIPELINE_STEPS_MAX,
+  PipelineSchema,
+  PipelineStepSchema,
   ROUTINE_PROMPT_MAX,
+  RolesSchema,
   RoutineSchema,
   SKILL_ID_RE,
   SOURCE_KEY_RE,
@@ -10185,6 +10523,8 @@ export {
   STAGE_TTL_MS,
   ScheduleSchema,
   SkillSchema,
+  TASK_ROLES,
+  TEXT_MAX,
   appliedEventId,
   apply,
   applyPlan,

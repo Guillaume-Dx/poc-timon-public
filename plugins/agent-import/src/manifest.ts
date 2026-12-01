@@ -25,6 +25,14 @@ export const SKILL_ID_RE = /^[a-z0-9._-]{1,100}$/;
 
 const Key = z.string().check(z.regex(SOURCE_KEY_RE));
 
+/**
+ * The longest texts a document carries. A team pack's text that grows past
+ * one once its variables are replaced is cut to it (`variables.ts`).
+ */
+export const TEXT_MAX = {
+  soul: 200_000, instructions: 200_000, directives: 20_000, doc: 200_000, skill: 1_048_576, routine: 100_000, memory: 4000, prompt: 20_000,
+} as const;
+
 /** Secrets, keys and tokens never travel in a package, not even as a path. */
 const SECRET_PATH_RE = /(^|\/)(\.env[^/]*|[^/]*\.env|[^/]*\.(pem|key|p12|pfx)|id_[a-z0-9_-]+(\.pub)?|auth\.json|credentials\.json)$/i;
 
@@ -58,7 +66,7 @@ export const ScheduleSchema = z.discriminatedUnion('kind', [
 
 export const RoutineSchema = z.strictObject({
   name: z.string().check(z.minLength(1), z.maxLength(80)),
-  instruction: z.string().check(z.minLength(1), z.maxLength(100_000)),
+  instruction: z.string().check(z.minLength(1), z.maxLength(TEXT_MAX.routine)),
   schedule: ScheduleSchema,
   timezone: z.optional(z.nullable(z.string().check(z.maxLength(64)))),
   /** Imported routines start in the state they had at the source (the maintainer, 02/11/2026). */
@@ -68,7 +76,7 @@ export const RoutineSchema = z.strictObject({
 export const SkillSchema = z.strictObject({
   id: z.string().check(z.regex(SKILL_ID_RE)),
   /** The `SKILL.md` text. */
-  content: z.string().check(z.minLength(1), z.maxLength(1_048_576)),
+  content: z.string().check(z.minLength(1), z.maxLength(TEXT_MAX.skill)),
   /** Files beside `SKILL.md` (references, scripts): not imported in v1, so the skill is not either. */
   companionFiles: z.optional(z.array(Rel).check(z.maxLength(200))),
   hasCode: z.optional(z.boolean()),
@@ -87,7 +95,7 @@ export const McpServerSchema = z.strictObject({
 });
 
 export const MemorySchema = z.strictObject({
-  text: z.string().check(z.minLength(1), z.maxLength(4000)),
+  text: z.string().check(z.minLength(1), z.maxLength(TEXT_MAX.memory)),
   kind: z.enum(['preference', 'decision', 'pitfall']),
 });
 
@@ -95,7 +103,7 @@ export const MemorySchema = z.strictObject({
 export const DOC_NAME_RE = /^[A-Za-z0-9_][A-Za-z0-9_.-]{0,95}\.md$/;
 export const DocSchema = z.strictObject({
   name: z.string().check(z.regex(DOC_NAME_RE), z.refine((n) => n.toLowerCase() !== 'system-prompt.md', 'the system prompt is `instructions`')),
-  content: z.string().check(z.minLength(1), z.maxLength(200_000)),
+  content: z.string().check(z.minLength(1), z.maxLength(TEXT_MAX.doc)),
 });
 
 /** Inline picture, at most ~2 MiB once decoded (what `ctx.agents.setAvatar` takes). */
@@ -136,11 +144,11 @@ export const AgentSchema = z.strictObject({
   displayName: z.string().check(z.minLength(1), z.maxLength(100)),
   title: z.optional(z.string().check(z.maxLength(120))),
   /** Identity: becomes `SOUL.md`. */
-  soul: z.optional(z.nullable(z.string().check(z.maxLength(200_000)))),
+  soul: z.optional(z.nullable(z.string().check(z.maxLength(TEXT_MAX.soul)))),
   /** Working instructions: become the system prompt. */
-  instructions: z.optional(z.nullable(z.string().check(z.maxLength(200_000)))),
+  instructions: z.optional(z.nullable(z.string().check(z.maxLength(TEXT_MAX.instructions)))),
   /** Extra directives added after the role's (a Timon agent's `directives`). */
-  directives: z.optional(z.nullable(z.string().check(z.maxLength(20_000)))),
+  directives: z.optional(z.nullable(z.string().check(z.maxLength(TEXT_MAX.directives)))),
   /**
    * Identity documents written as they are (`SOUL.md`, `USER.md`…): a
    * `SOUL.md` here is the agent's SOUL.md verbatim, instead of the one
@@ -169,6 +177,68 @@ export const GroupSchema = z.strictObject({
   color: z.optional(z.nullable(z.string().check(z.maxLength(64)))),
 });
 
+/** The task roles of a Timon project, as `ctx.projects.setRole` takes them. */
+export const TASK_ROLES = ['code', 'review', 'merge', 'research', 'doc', 'chore'] as const;
+export type TaskRole = (typeof TASK_ROLES)[number];
+/** What `ctx.pipelines.create` takes: 25 steps a pipeline. */
+export const PIPELINES_MAX = 20;
+export const PIPELINE_STEPS_MAX = 25;
+
+/**
+ * Which agent of the document holds each task role of the project it is
+ * installed in (a team pack only). Values are agent `key`s.
+ */
+export const RolesSchema = z.strictObject({
+  code: z.optional(Key),
+  review: z.optional(Key),
+  merge: z.optional(Key),
+  research: z.optional(Key),
+  doc: z.optional(Key),
+  chore: z.optional(Key),
+});
+
+const StepId = z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/));
+/** A step as `ctx.pipelines.create` takes it, its agent named by its `key` in this document. */
+export const PipelineStepSchema = z.strictObject({
+  id: StepId,
+  agent: Key,
+  prompt: z.string().check(z.maxLength(TEXT_MAX.prompt)),
+  type: z.optional(z.enum(TASK_ROLES)),
+  deps_on: z.optional(z.array(StepId).check(z.maxLength(PIPELINE_STEPS_MAX))),
+  priority: z.optional(z.int().check(z.minimum(1), z.maximum(5))),
+});
+
+/**
+ * Every step can start once the steps it waits for are done: no cycle, which
+ * the daemon refuses when it creates the pipeline (`pipelines.ts`).
+ */
+function runsInOrder(steps: ReadonlyArray<{ id: string; deps_on?: string[] | undefined }>): boolean {
+  const done = new Set<string>();
+  for (let moved = true; moved;) {
+    moved = false;
+    for (const s of steps) {
+      if (!done.has(s.id) && (s.deps_on ?? []).every((d) => done.has(d))) {
+        done.add(s.id);
+        moved = true;
+      }
+    }
+  }
+  return done.size === new Set(steps.map((s) => s.id)).size;
+}
+
+/** A pipeline shipped with a team pack: created at install, run only when somebody runs it. */
+export const PipelineSchema = z.strictObject({
+  name: z.string().check(z.minLength(1), z.maxLength(200), z.regex(/\S/)),
+  description: z.optional(z.nullable(z.string().check(z.maxLength(2000)))),
+  steps: z.array(PipelineStepSchema).check(
+    z.minLength(1),
+    z.maxLength(PIPELINE_STEPS_MAX),
+    z.refine((steps) => new Set(steps.map((s) => s.id)).size === steps.length, 'two steps share an id'),
+    z.refine((steps) => steps.every((s) => (s.deps_on ?? []).every((d) => d !== s.id && steps.some((o) => o.id === d))), 'a step depends on a step the pipeline does not have'),
+    z.refine(runsInOrder, 'its steps wait for each other in a cycle'),
+  ),
+});
+
 export const AgentImportManifestSchema = z.strictObject({
   format: z.literal(MANIFEST_FORMAT),
   version: z.literal(MANIFEST_VERSION),
@@ -185,7 +255,14 @@ export const AgentImportManifestSchema = z.strictObject({
   groups: z.optional(z.array(GroupSchema).check(z.maxLength(100))),
   /** What the adapter could not carry, in words for the user. */
   warnings: z.optional(z.array(z.string().check(z.maxLength(500))).check(z.maxLength(200))),
-});
+  /** A team pack only: the project roles it fills. Optional (v1 evolution rule). */
+  roles: z.optional(RolesSchema),
+  /** A team pack only: pipelines of its agents. Optional (v1 evolution rule). */
+  pipelines: z.optional(z.array(PipelineSchema).check(z.maxLength(PIPELINES_MAX))),
+}).check(
+  z.refine((m) => Object.values(m.roles ?? {}).every((key) => m.agents.some((a) => a.key === key)), 'roles: a role names an agent key the document does not have'),
+  z.refine((m) => (m.pipelines ?? []).every((p) => p.steps.every((s) => m.agents.some((a) => a.key === s.agent))), 'pipelines: a step names an agent key the document does not have'),
+);
 
 export type AgentImportManifest = z.infer<typeof AgentImportManifestSchema>;
 export type ManifestAgent = z.infer<typeof AgentSchema>;
@@ -193,6 +270,7 @@ export type ManifestSkill = z.infer<typeof SkillSchema>;
 export type ManifestRoutine = z.infer<typeof RoutineSchema>;
 export type ManifestMcpServer = z.infer<typeof McpServerSchema>;
 export type ManifestGroup = z.infer<typeof GroupSchema>;
+export type ManifestPipeline = z.infer<typeof PipelineSchema>;
 
 export class ManifestError extends Error {
   constructor(message: string) {

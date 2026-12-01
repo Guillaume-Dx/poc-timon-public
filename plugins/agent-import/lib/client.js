@@ -1,6 +1,6 @@
 // src/client.tsx
 import React6 from "react";
-import * as ui4 from "@timon/ui";
+import * as ui5 from "@timon/ui";
 
 // src/hooks.ts
 import React from "react";
@@ -195,7 +195,16 @@ function addTeamRequest(detail) {
     ...installation !== void 0 ? { installation } : {}
   };
 }
-var NO_WHERE = { kind: "project", project: "", name: "", cwd: "", workspace: "" };
+var NO_WHERE = { kind: "project", project: "", name: "", cwd: "", workspace: "", roles: true };
+function packRoles(where) {
+  return where.kind === "new-project" && where.roles ? void 0 : [];
+}
+function unknownList(unknown) {
+  return unknown.names.join(", ") + (unknown.more ? "\u2026" : "");
+}
+function withPackChoices(options, target, roles) {
+  return { ...options, ...target ? { target } : {}, ...roles ? { roles } : {} };
+}
 function slugOf(name) {
   return name.normalize("NFKD").replace(/[̀-ͯ]/g, "").toLowerCase().replace(/[^a-z0-9._-]+/g, "-").replace(/^[-.]+|[-.]+$/g, "").slice(0, 64);
 }
@@ -233,9 +242,9 @@ function withMemories(preview, choices, on) {
   }
   return next;
 }
-async function packApplyOptions(options, target, load) {
+async function packApplyOptions(options, target, load, roles) {
   const served = await load();
-  return { ...options, ...target ? { target } : {}, packSha256: served.sha256 };
+  return { ...withPackChoices(options, target, roles), packSha256: served.sha256 };
 }
 function leftToDo(result, preview, choices) {
   const out = [];
@@ -272,6 +281,9 @@ function packExportBody(selected, label, version, include) {
 
 // src/team-assistant.tsx
 import React2 from "react";
+import * as ui2 from "@timon/ui";
+
+// src/role-label.ts
 import * as ui from "@timon/ui";
 
 // src/messages.json
@@ -466,7 +478,26 @@ var messages_default = {
     "export.leaves.scrubbed": "Replaced in the texts: {paths} path(s), {emails} email address(es), {tokens} token(s).",
     "export.leaves.loading": "Checking what the pack holds\u2026",
     "export.pack.run": "Export {count} agent(s) as a pack",
-    "export.pack.done": "Team pack exported: {file} is in your downloads."
+    "export.pack.done": "Team pack exported: {file} is in your downloads.",
+    "team.role.code": "Coder",
+    "team.role.review": "Reviewer",
+    "team.role.merge": "Merger",
+    "team.role.research": "Researcher",
+    "team.role.doc": "Docs writer",
+    "team.role.chore": "Chores",
+    "team.roles.held": "{role}: {agent}",
+    "team.roles.set": "Set the project's roles from the pack",
+    "team.roles.notHere": "This pack names project roles ({roles}). They are set only on a project the team creates: here, set them in the project's settings if you want them.",
+    "team.variables.title": "Some texts keep a placeholder",
+    "team.variables.body": "The pack writes {names}. Timon fills in only the project name and slug, the team name and the agent name: these are left exactly as written.",
+    "team.rolesSet": "Project roles set: {roles}.",
+    "team.pipelines.title": "Pipelines",
+    "team.pipelines.off": "off",
+    "team.pipelines.open": "Open",
+    "team.pipelines.hint": "Created without a schedule: nothing runs until you run them.",
+    "export.leaves.roles": "Project roles the agents hold",
+    "export.leaves.pipelines": "Pipelines created by team packs",
+    "export.leaves.none": "none here"
   },
   fr: {
     title: "Import d'agents",
@@ -658,7 +689,26 @@ var messages_default = {
     "export.leaves.scrubbed": "Remplac\xE9s dans les textes : {paths} chemin(s), {emails} adresse(s) e-mail, {tokens} jeton(s).",
     "export.leaves.loading": "V\xE9rification du contenu du pack\u2026",
     "export.pack.run": "Exporter {count} agent(s) en pack",
-    "export.pack.done": "Pack d'\xE9quipe export\xE9 : {file} est dans vos t\xE9l\xE9chargements."
+    "export.pack.done": "Pack d'\xE9quipe export\xE9 : {file} est dans vos t\xE9l\xE9chargements.",
+    "team.role.code": "Codeur",
+    "team.role.review": "Relecteur",
+    "team.role.merge": "Int\xE9grateur",
+    "team.role.research": "Recherche",
+    "team.role.doc": "Documentation",
+    "team.role.chore": "T\xE2ches diverses",
+    "team.roles.held": "{role} : {agent}",
+    "team.roles.set": "Attribuer les r\xF4les du projet selon le pack",
+    "team.roles.notHere": "Ce pack nomme des r\xF4les de projet ({roles}). Ils ne sont attribu\xE9s que dans un projet cr\xE9\xE9 par l'\xE9quipe : ici, attribuez-les dans les r\xE9glages du projet si vous le souhaitez.",
+    "team.variables.title": "Certains textes gardent un espace r\xE9serv\xE9",
+    "team.variables.body": "Le pack \xE9crit {names}. Timon ne remplit que le nom et l'identifiant du projet, le nom de l'\xE9quipe et le nom de l'agent : ceux-ci restent tels qu'\xE9crits.",
+    "team.rolesSet": "R\xF4les du projet attribu\xE9s : {roles}.",
+    "team.pipelines.title": "Pipelines",
+    "team.pipelines.off": "arr\xEAt\xE9",
+    "team.pipelines.open": "Ouvrir",
+    "team.pipelines.hint": "Cr\xE9\xE9s sans planification : rien ne s'ex\xE9cute tant que vous ne les lancez pas.",
+    "export.leaves.roles": "R\xF4les de projet tenus par les agents",
+    "export.leaves.pipelines": "Pipelines cr\xE9\xE9s par des packs d'\xE9quipe",
+    "export.leaves.none": "aucun ici"
   },
   "zh-CN": {
     title: "\u667A\u80FD\u4F53\u5BFC\u5165",
@@ -850,29 +900,55 @@ var messages_default = {
     "export.leaves.scrubbed": "\u6587\u672C\u4E2D\u5DF2\u66FF\u6362\uFF1A{paths} \u4E2A\u8DEF\u5F84\u3001{emails} \u4E2A\u7535\u5B50\u90AE\u4EF6\u5730\u5740\u3001{tokens} \u4E2A\u4EE4\u724C\u3002",
     "export.leaves.loading": "\u6B63\u5728\u68C0\u67E5\u56E2\u961F\u5305\u7684\u5185\u5BB9\u2026",
     "export.pack.run": "\u5C06 {count} \u4E2A\u667A\u80FD\u4F53\u5BFC\u51FA\u4E3A\u56E2\u961F\u5305",
-    "export.pack.done": "\u56E2\u961F\u5305\u5DF2\u5BFC\u51FA\uFF1A{file} \u5728\u60A8\u7684\u4E0B\u8F7D\u6587\u4EF6\u5939\u4E2D\u3002"
+    "export.pack.done": "\u56E2\u961F\u5305\u5DF2\u5BFC\u51FA\uFF1A{file} \u5728\u60A8\u7684\u4E0B\u8F7D\u6587\u4EF6\u5939\u4E2D\u3002",
+    "team.role.code": "\u7F16\u7801",
+    "team.role.review": "\u5BA1\u9605",
+    "team.role.merge": "\u5408\u5E76",
+    "team.role.research": "\u8C03\u7814",
+    "team.role.doc": "\u6587\u6863",
+    "team.role.chore": "\u6742\u52A1",
+    "team.roles.held": "{role}\uFF1A{agent}",
+    "team.roles.set": "\u6309\u56E2\u961F\u5305\u8BBE\u7F6E\u9879\u76EE\u89D2\u8272",
+    "team.roles.notHere": "\u6B64\u56E2\u961F\u5305\u6307\u5B9A\u4E86\u9879\u76EE\u89D2\u8272\uFF08{roles}\uFF09\u3002\u5B83\u4EEC\u53EA\u4F1A\u5728\u56E2\u961F\u65B0\u5EFA\u7684\u9879\u76EE\u4E2D\u8BBE\u7F6E\uFF1A\u5728\u8FD9\u91CC\uFF0C\u5982\u6709\u9700\u8981\u8BF7\u5728\u9879\u76EE\u8BBE\u7F6E\u4E2D\u81EA\u884C\u8BBE\u7F6E\u3002",
+    "team.variables.title": "\u90E8\u5206\u6587\u672C\u4FDD\u7559\u4E86\u5360\u4F4D\u7B26",
+    "team.variables.body": "\u56E2\u961F\u5305\u4E2D\u5199\u6709 {names}\u3002Timon \u53EA\u4F1A\u586B\u5165\u9879\u76EE\u540D\u79F0\u548C\u6807\u8BC6\u3001\u56E2\u961F\u540D\u79F0\u4EE5\u53CA\u667A\u80FD\u4F53\u540D\u79F0\uFF1A\u8FD9\u4E9B\u5360\u4F4D\u7B26\u5C06\u6309\u539F\u6837\u4FDD\u7559\u3002",
+    "team.rolesSet": "\u5DF2\u8BBE\u7F6E\u7684\u9879\u76EE\u89D2\u8272\uFF1A{roles}\u3002",
+    "team.pipelines.title": "\u6D41\u6C34\u7EBF",
+    "team.pipelines.off": "\u672A\u542F\u7528",
+    "team.pipelines.open": "\u6253\u5F00",
+    "team.pipelines.hint": "\u521B\u5EFA\u65F6\u6CA1\u6709\u8BA1\u5212\uFF1A\u5728\u4F60\u8FD0\u884C\u4E4B\u524D\u4E0D\u4F1A\u6267\u884C\u4EFB\u4F55\u5185\u5BB9\u3002",
+    "export.leaves.roles": "\u667A\u80FD\u4F53\u62C5\u4EFB\u7684\u9879\u76EE\u89D2\u8272",
+    "export.leaves.pipelines": "\u7531\u56E2\u961F\u5305\u521B\u5EFA\u7684\u6D41\u6C34\u7EBF",
+    "export.leaves.none": "\u6B64\u5904\u6CA1\u6709"
   }
 };
 
-// src/team-assistant.tsx
+// src/role-label.ts
 var t = ui.createTranslator(messages_default);
-var Button2 = ui.Button;
-var Input2 = ui.Input;
-var Label2 = ui.Label;
-var Select2 = ui.Select;
-var SelectTrigger2 = ui.SelectTrigger;
-var SelectValue2 = ui.SelectValue;
-var SelectContent2 = ui.SelectContent;
-var SelectItem2 = ui.SelectItem;
-var Dialog2 = ui.Dialog;
-var DialogContent2 = ui.DialogContent;
-var DialogHeader2 = ui.DialogHeader;
-var DialogTitle2 = ui.DialogTitle;
-var DialogDescription2 = ui.DialogDescription;
-var DropdownMenu2 = ui.DropdownMenu;
-var DropdownMenuTrigger2 = ui.DropdownMenuTrigger;
-var DropdownMenuContent2 = ui.DropdownMenuContent;
-var DropdownMenuItem2 = ui.DropdownMenuItem;
+var TASK_ROLES = ["code", "review", "merge", "research", "doc", "chore"];
+function roleLabel(role) {
+  return TASK_ROLES.includes(role) ? t(`team.role.${role}`) : role;
+}
+
+// src/team-assistant.tsx
+var t2 = ui2.createTranslator(messages_default);
+var Button2 = ui2.Button;
+var Input2 = ui2.Input;
+var Label2 = ui2.Label;
+var Select2 = ui2.Select;
+var SelectTrigger2 = ui2.SelectTrigger;
+var SelectValue2 = ui2.SelectValue;
+var SelectContent2 = ui2.SelectContent;
+var SelectItem2 = ui2.SelectItem;
+var Dialog2 = ui2.Dialog;
+var DialogContent2 = ui2.DialogContent;
+var DialogHeader2 = ui2.DialogHeader;
+var DialogTitle2 = ui2.DialogTitle;
+var DialogDescription2 = ui2.DialogDescription;
+var DropdownMenu2 = ui2.DropdownMenu;
+var DropdownMenuTrigger2 = ui2.DropdownMenuTrigger;
+var DropdownMenuContent2 = ui2.DropdownMenuContent;
+var DropdownMenuItem2 = ui2.DropdownMenuItem;
 var pending = null;
 var sequence = 0;
 var watchers = /* @__PURE__ */ new Set();
@@ -928,28 +1004,35 @@ async function stagePack(api, request, installation, onAlready) {
 var TABS = ["where", "agents", "done"];
 function Steps({ current }) {
   const at = TABS.indexOf(current);
-  return /* @__PURE__ */ React2.createElement("ol", { "aria-label": t("team.steps"), className: "inline-flex max-w-full items-center gap-1 self-start overflow-x-auto rounded-lg bg-muted p-1" }, TABS.map((tab, index) => /* @__PURE__ */ React2.createElement(
+  return /* @__PURE__ */ React2.createElement("ol", { "aria-label": t2("team.steps"), className: "inline-flex max-w-full items-center gap-1 self-start overflow-x-auto rounded-lg bg-muted p-1" }, TABS.map((tab, index) => /* @__PURE__ */ React2.createElement(
     "li",
     {
       key: tab,
       "aria-current": tab === current ? "step" : void 0,
-      className: ui.cn(
+      className: ui2.cn(
         "flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium transition-all",
         tab === current ? "bg-background text-foreground shadow" : "text-muted-foreground"
       )
     },
-    /* @__PURE__ */ React2.createElement("span", { className: ui.cn("grid size-4 place-items-center rounded-full text-xs", index < at ? "bg-primary/15 text-primary" : "bg-muted-foreground/15") }, index < at ? /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "size-2.5" }, /* @__PURE__ */ React2.createElement("path", { d: "M20 6 9 17l-5-5" })) : index + 1),
-    t(`team.step.${tab}`)
+    /* @__PURE__ */ React2.createElement("span", { className: ui2.cn("grid size-4 place-items-center rounded-full text-xs", index < at ? "bg-primary/15 text-primary" : "bg-muted-foreground/15") }, index < at ? /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "size-2.5" }, /* @__PURE__ */ React2.createElement("path", { d: "M20 6 9 17l-5-5" })) : index + 1),
+    t2(`team.step.${tab}`)
   )));
 }
 function Choice({ kind, where, title, hint, icon, onPick, children }) {
   const picked = where.kind === kind;
   const id = React2.useId();
-  return /* @__PURE__ */ React2.createElement("li", { className: ui.cn("flex flex-col gap-3 rounded-lg p-3 transition-colors", picked ? "bg-primary/10" : "bg-muted/40 hover:bg-muted/60") }, /* @__PURE__ */ React2.createElement("label", { htmlFor: id, className: "flex cursor-pointer items-start gap-3" }, /* @__PURE__ */ React2.createElement("input", { id, type: "radio", name: "team-where", checked: picked, onChange: onPick, className: "mt-1 accent-primary" }), /* @__PURE__ */ React2.createElement("span", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React2.createElement("span", { className: "flex items-center gap-2 text-sm font-medium" }, icon, title), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, hint))), picked && children && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-3 pl-7" }, children));
+  return /* @__PURE__ */ React2.createElement("li", { className: ui2.cn("flex flex-col gap-3 rounded-lg p-3 transition-colors", picked ? "bg-primary/10" : "bg-muted/40 hover:bg-muted/60") }, /* @__PURE__ */ React2.createElement("label", { htmlFor: id, className: "flex cursor-pointer items-start gap-3" }, /* @__PURE__ */ React2.createElement("input", { id, type: "radio", name: "team-where", checked: picked, onChange: onPick, className: "mt-1 accent-primary" }), /* @__PURE__ */ React2.createElement("span", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React2.createElement("span", { className: "flex items-center gap-2 text-sm font-medium" }, icon, title), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, hint))), picked && children && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-3 pl-7" }, children));
+}
+function RolesBox({ where, roles, disabled, onToggle }) {
+  const id = React2.useId();
+  const list = roles.map((r) => t2("team.roles.held", { role: roleLabel(r.role), agent: r.agent })).join(" \xB7 ");
+  if (where.kind !== "new-project") return /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t2("team.roles.notHere", { roles: list }));
+  return /* @__PURE__ */ React2.createElement("label", { htmlFor: id, className: "flex cursor-pointer items-start gap-3 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React2.createElement("input", { id, type: "checkbox", className: "mt-0.5 accent-primary", checked: where.roles, disabled, onChange: (event) => onToggle(event.target.checked) }), /* @__PURE__ */ React2.createElement("span", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t2("team.roles.set")), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, list)));
 }
 function WhereStep({ where, onChange, onCancel, onNext }) {
   const { value, controls } = useImport();
   const projects = value.preview?.projects ?? [];
+  const roles = value.preview?.roles ?? [];
   const id = React2.useId();
   const set = (patch) => onChange({ ...where, ...patch });
   return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-2" }, /* @__PURE__ */ React2.createElement(
@@ -957,29 +1040,29 @@ function WhereStep({ where, onChange, onCancel, onNext }) {
     {
       kind: "project",
       where,
-      title: t("team.where.project"),
-      hint: t("team.where.projectHint"),
+      title: t2("team.where.project"),
+      hint: t2("team.where.projectHint"),
       icon: /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "size-3.5" }, /* @__PURE__ */ React2.createElement("path", { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" })),
       onPick: () => set({ kind: "project", project: where.project || projects[0]?.slug || "" })
     },
-    projects.length > 0 ? /* @__PURE__ */ React2.createElement(Select2, { value: where.project, disabled: value.busy, onValueChange: (project) => set({ project }) }, /* @__PURE__ */ React2.createElement(SelectTrigger2, { "aria-label": t("team.where.project") }, /* @__PURE__ */ React2.createElement(SelectValue2, null)), /* @__PURE__ */ React2.createElement(SelectContent2, null, projects.map((p) => /* @__PURE__ */ React2.createElement(SelectItem2, { key: p.slug, value: p.slug }, p.name ?? p.slug)))) : /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t("team.where.projectNone"))
+    projects.length > 0 ? /* @__PURE__ */ React2.createElement(Select2, { value: where.project, disabled: value.busy, onValueChange: (project) => set({ project }) }, /* @__PURE__ */ React2.createElement(SelectTrigger2, { "aria-label": t2("team.where.project") }, /* @__PURE__ */ React2.createElement(SelectValue2, null)), /* @__PURE__ */ React2.createElement(SelectContent2, null, projects.map((p) => /* @__PURE__ */ React2.createElement(SelectItem2, { key: p.slug, value: p.slug }, p.name ?? p.slug)))) : /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t2("team.where.projectNone"))
   ), /* @__PURE__ */ React2.createElement(
     Choice,
     {
       kind: "new-project",
       where,
-      title: t("team.where.newProject"),
-      hint: t("team.where.newProjectHint"),
+      title: t2("team.where.newProject"),
+      hint: t2("team.where.newProjectHint"),
       icon: /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "size-3.5" }, /* @__PURE__ */ React2.createElement("path", { d: "M12 10v6M9 13h6" }), /* @__PURE__ */ React2.createElement("path", { d: "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z" })),
       onPick: () => set({ kind: "new-project" })
     },
-    /* @__PURE__ */ React2.createElement("div", { className: "grid gap-3 sm:grid-cols-2" }, /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement(Label2, { htmlFor: `${id}-name`, className: "text-xs" }, t("team.where.name")), /* @__PURE__ */ React2.createElement(Input2, { id: `${id}-name`, value: where.name, maxLength: 100, disabled: value.busy, onChange: (e) => set({ name: e.target.value }) })), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement(Label2, { htmlFor: `${id}-cwd`, className: "text-xs" }, t("team.where.cwd")), /* @__PURE__ */ React2.createElement(
+    /* @__PURE__ */ React2.createElement("div", { className: "grid gap-3 sm:grid-cols-2" }, /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement(Label2, { htmlFor: `${id}-name`, className: "text-xs" }, t2("team.where.name")), /* @__PURE__ */ React2.createElement(Input2, { id: `${id}-name`, value: where.name, maxLength: 100, disabled: value.busy, onChange: (e) => set({ name: e.target.value }) })), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement(Label2, { htmlFor: `${id}-cwd`, className: "text-xs" }, t2("team.where.cwd")), /* @__PURE__ */ React2.createElement(
       Input2,
       {
         id: `${id}-cwd`,
         value: where.cwd,
         maxLength: 4096,
-        placeholder: t("team.where.cwdPlaceholder"),
+        placeholder: t2("team.where.cwdPlaceholder"),
         disabled: value.busy,
         onChange: (e) => set({ cwd: e.target.value })
       }
@@ -989,13 +1072,13 @@ function WhereStep({ where, onChange, onCancel, onNext }) {
     {
       kind: "workspace",
       where,
-      title: t("team.where.workspace"),
-      hint: t("team.where.workspaceHint"),
+      title: t2("team.where.workspace"),
+      hint: t2("team.where.workspaceHint"),
       icon: /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "size-3.5" }, /* @__PURE__ */ React2.createElement("path", { d: "m12 2 10 5-10 5L2 7z" }), /* @__PURE__ */ React2.createElement("path", { d: "m2 17 10 5 10-5" }), /* @__PURE__ */ React2.createElement("path", { d: "m2 12 10 5 10-5" })),
       onPick: () => set({ kind: "workspace" })
     },
-    /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement(Label2, { htmlFor: `${id}-ws`, className: "text-xs" }, t("team.where.workspaceName")), /* @__PURE__ */ React2.createElement(Input2, { id: `${id}-ws`, value: where.workspace, maxLength: 64, disabled: value.busy, onChange: (e) => set({ workspace: e.target.value }) }))
-  )), controls.pack && /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t("team.where.prefix", { prefix: `${controls.pack.prefix}.` })), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", disabled: value.busy, onClick: onCancel }, t("team.cancel")), /* @__PURE__ */ React2.createElement(Button2, { disabled: value.busy || packTarget(where) === null, onClick: onNext }, t("team.next"))));
+    /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement(Label2, { htmlFor: `${id}-ws`, className: "text-xs" }, t2("team.where.workspaceName")), /* @__PURE__ */ React2.createElement(Input2, { id: `${id}-ws`, value: where.workspace, maxLength: 64, disabled: value.busy, onChange: (e) => set({ workspace: e.target.value }) }))
+  )), roles.length > 0 && /* @__PURE__ */ React2.createElement(RolesBox, { where, roles, disabled: value.busy, onToggle: (on) => set({ roles: on }) }), controls.pack && /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t2("team.where.prefix", { prefix: `${controls.pack.prefix}.` })), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", disabled: value.busy, onClick: onCancel }, t2("team.cancel")), /* @__PURE__ */ React2.createElement(Button2, { disabled: value.busy || packTarget(where) === null, onClick: onNext }, t2("team.next"))));
 }
 function AgentsStep({ onBack }) {
   const { value, controls } = useImport();
@@ -1003,7 +1086,8 @@ function AgentsStep({ onBack }) {
   const { included } = applySummary(preview, value.choices);
   const memories = memoryBox(preview, value.choices);
   const id = React2.useId();
-  const warnings = preview?.warnings ?? [];
+  const unknown = preview?.unknownVariables;
+  const warnings = (preview?.warnings ?? []).filter((w) => w !== unknown?.warning);
   return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, memories.count > 0 && /* @__PURE__ */ React2.createElement("label", { htmlFor: `${id}-memories`, className: "flex cursor-pointer items-start gap-3 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React2.createElement(
     "input",
     {
@@ -1014,11 +1098,11 @@ function AgentsStep({ onBack }) {
       disabled: value.busy,
       onChange: (event) => controls.setChoices(withMemories(preview, value.choices, event.target.checked))
     }
-  ), /* @__PURE__ */ React2.createElement("span", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t("team.memories", { count: memories.count })), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t("team.memoriesHint")))), warnings.length > 0 && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-3" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t("preview.warnings")), /* @__PURE__ */ React2.createElement(WarningList, { items: warnings })), preview && /* @__PURE__ */ React2.createElement(React2.Fragment, null, /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t("team.count", { count: preview.agents.length })), /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-3" }, preview.agents.map((agent) => /* @__PURE__ */ React2.createElement(AgentCard, { key: agent.sourceRef, agent, team: true })))), value.busy && /* @__PURE__ */ React2.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, t("previewing")), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, onBack && /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", disabled: value.busy, onClick: onBack }, t("team.back")), controls.dirty && /* @__PURE__ */ React2.createElement(Button2, { variant: "outline", disabled: value.busy, onClick: () => void controls.refresh() }, t("team.refresh")), /* @__PURE__ */ React2.createElement(Button2, { disabled: value.busy || controls.dirty || included === 0, onClick: () => void controls.apply() }, t("team.install", { count: included }))));
+  ), /* @__PURE__ */ React2.createElement("span", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t2("team.memories", { count: memories.count })), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t2("team.memoriesHint")))), unknown && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1 rounded-md bg-amber-500/10 p-3" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t2("team.variables.title")), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t2("team.variables.body", { names: unknownList(unknown) }))), warnings.length > 0 && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-3" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t2("preview.warnings")), /* @__PURE__ */ React2.createElement(WarningList, { items: warnings })), preview && /* @__PURE__ */ React2.createElement(React2.Fragment, null, /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t2("team.count", { count: preview.agents.length })), /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-3" }, preview.agents.map((agent) => /* @__PURE__ */ React2.createElement(AgentCard, { key: agent.sourceRef, agent, team: true })))), value.busy && /* @__PURE__ */ React2.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, t2("previewing")), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, onBack && /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", disabled: value.busy, onClick: onBack }, t2("team.back")), controls.dirty && /* @__PURE__ */ React2.createElement(Button2, { variant: "outline", disabled: value.busy, onClick: () => void controls.refresh() }, t2("team.refresh")), /* @__PURE__ */ React2.createElement(Button2, { disabled: value.busy || controls.dirty || included === 0, onClick: () => void controls.apply() }, t2("team.install", { count: included }))));
 }
 function TodoRow({ item, navigate }) {
-  const text = item.kind === "secret" ? t("team.todo.secret", { secret: item.name, agent: item.agent }) : t(item.kind === "mcp" ? "team.todo.mcp" : "team.todo.routine", { agent: item.agent, count: item.count });
-  return /* @__PURE__ */ React2.createElement("li", { className: "flex flex-wrap items-center gap-3 py-1" }, /* @__PURE__ */ React2.createElement("span", { className: "min-w-0 flex-1 text-sm" }, text), item.kind === "secret" ? /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", onClick: () => navigate("/secrets") }, t("team.todo.vault")) : /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", onClick: () => navigate(`/edit?agent=${encodeURIComponent(item.agent)}`) }, t("team.todo.open", { agent: item.agent })));
+  const text = item.kind === "secret" ? t2("team.todo.secret", { secret: item.name, agent: item.agent }) : t2(item.kind === "mcp" ? "team.todo.mcp" : "team.todo.routine", { agent: item.agent, count: item.count });
+  return /* @__PURE__ */ React2.createElement("li", { className: "flex flex-wrap items-center gap-3 py-1" }, /* @__PURE__ */ React2.createElement("span", { className: "min-w-0 flex-1 text-sm" }, text), item.kind === "secret" ? /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", onClick: () => navigate("/secrets") }, t2("team.todo.vault")) : /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", onClick: () => navigate(`/edit?agent=${encodeURIComponent(item.agent)}`) }, t2("team.todo.open", { agent: item.agent })));
 }
 function DoneStep({ name, onClose, navigate }) {
   const { value } = useImport();
@@ -1028,15 +1112,19 @@ function DoneStep({ name, onClose, navigate }) {
   const leftOut = result.agents.filter((a) => a.status === "skipped").length;
   const failed = result.agents.filter((a) => a.status === "failed");
   const todo = leftToDo(result, value.preview, value.choices);
+  const pack = result.pack;
   const where = [
-    result.pack ? t("team.installedIn", { project: result.pack.project }) : null,
+    result.pack ? t2("team.installedIn", { project: result.pack.project }) : null,
     installed.map((a) => a.agent ?? a.displayName).join(", ") || null,
-    leftOut > 0 ? t("team.leftOut", { count: leftOut }) : null
+    leftOut > 0 ? t2("team.leftOut", { count: leftOut }) : null
   ].filter(Boolean).join(" \xB7 ");
-  return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement("div", { className: "flex items-center gap-3 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React2.createElement("span", { className: "grid size-9 shrink-0 place-items-center rounded-full bg-primary/15 text-primary" }, /* @__PURE__ */ React2.createElement(TeamIcon, { className: "size-4" })), /* @__PURE__ */ React2.createElement("div", { className: "flex min-w-0 flex-1 flex-col" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t("team.installed", { name, count: installed.length })), where && /* @__PURE__ */ React2.createElement("span", { className: "truncate text-xs text-muted-foreground" }, where))), failed.length > 0 && /* @__PURE__ */ React2.createElement(Notice, { tone: "error" }, /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-1" }, failed.map((a) => /* @__PURE__ */ React2.createElement("li", { key: a.sourceRef }, a.displayName, a.error ? `: ${a.error}` : "")))), /* @__PURE__ */ React2.createElement(WarningList, { items: result.warnings }), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement("span", { className: "text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground" }, t("team.leftToDo")), todo.length > 0 ? /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-1" }, todo.map((item, index) => /* @__PURE__ */ React2.createElement(TodoRow, { key: `${item.kind}:${index}`, item, navigate }))) : /* @__PURE__ */ React2.createElement("p", { className: "text-sm text-muted-foreground" }, t("team.nothingLeft"))), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", onClick: onClose }, t("team.done")), /* @__PURE__ */ React2.createElement(Button2, { onClick: () => {
+  return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement("div", { className: "flex items-center gap-3 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React2.createElement("span", { className: "grid size-9 shrink-0 place-items-center rounded-full bg-primary/15 text-primary" }, /* @__PURE__ */ React2.createElement(TeamIcon, { className: "size-4" })), /* @__PURE__ */ React2.createElement("div", { className: "flex min-w-0 flex-1 flex-col" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm font-medium" }, t2("team.installed", { name, count: installed.length })), where && /* @__PURE__ */ React2.createElement("span", { className: "truncate text-xs text-muted-foreground" }, where))), failed.length > 0 && /* @__PURE__ */ React2.createElement(Notice, { tone: "error" }, /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-1" }, failed.map((a) => /* @__PURE__ */ React2.createElement("li", { key: a.sourceRef }, a.displayName, a.error ? `: ${a.error}` : "")))), /* @__PURE__ */ React2.createElement(WarningList, { items: result.warnings }), pack && pack.roles.length > 0 && /* @__PURE__ */ React2.createElement("p", { className: "text-sm" }, t2("team.rolesSet", { roles: pack.roles.map(roleLabel).join(", ") })), pack && pack.pipelines.length > 0 && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement("span", { className: "text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground" }, t2("team.pipelines.title")), /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-1" }, pack.pipelines.map((pipeline) => /* @__PURE__ */ React2.createElement("li", { key: pipeline.id, className: "flex flex-wrap items-center gap-3 py-1" }, /* @__PURE__ */ React2.createElement("span", { className: "flex min-w-0 flex-1 items-center gap-2 text-sm" }, /* @__PURE__ */ React2.createElement("span", { className: "truncate" }, pipeline.name), /* @__PURE__ */ React2.createElement("span", { className: "shrink-0 rounded bg-muted px-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground" }, t2("team.pipelines.off"))), /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", onClick: () => {
+    onClose();
+    navigate(`/pipelines?pipeline=${encodeURIComponent(pipeline.id)}`);
+  } }, t2("team.pipelines.open"))))), /* @__PURE__ */ React2.createElement("p", { className: "text-xs text-muted-foreground" }, t2("team.pipelines.hint"))), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React2.createElement("span", { className: "text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground" }, t2("team.leftToDo")), todo.length > 0 ? /* @__PURE__ */ React2.createElement("ul", { className: "flex flex-col gap-1" }, todo.map((item, index) => /* @__PURE__ */ React2.createElement(TodoRow, { key: `${item.kind}:${index}`, item, navigate }))) : /* @__PURE__ */ React2.createElement("p", { className: "text-sm text-muted-foreground" }, t2("team.nothingLeft"))), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", onClick: onClose }, t2("team.done")), /* @__PURE__ */ React2.createElement(Button2, { onClick: () => {
     onClose();
     navigate(result.pack ? `/agents?project=${encodeURIComponent(result.pack.project)}` : "/agents");
-  } }, t("team.show"))));
+  } }, t2("team.show"))));
 }
 function TeamBody({ api, request, name, navigate, onClose }) {
   const { value, controls } = useImport();
@@ -1062,22 +1150,22 @@ function TeamBody({ api, request, name, navigate, onClose }) {
     if (where.project === "" && projects?.[0]) setWhere((w) => ({ ...w, project: projects[0].slug }));
   }, [projects, where.project]);
   const next = async () => {
-    controls.setTarget(packTarget(where));
+    controls.setTarget(packTarget(where), packRoles(where));
     if (await controls.refresh()) setTab("agents");
   };
   if (already) {
-    return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement(Notice, null, t("team.already", { name })), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", onClick: onClose }, t("team.done")), /* @__PURE__ */ React2.createElement(Button2, { variant: "outline", onClick: () => start("new") }, t("team.another")), /* @__PURE__ */ React2.createElement(Button2, { onClick: () => {
+    return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement(Notice, null, t2("team.already", { name })), /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", onClick: onClose }, t2("team.done")), /* @__PURE__ */ React2.createElement(Button2, { variant: "outline", onClick: () => start("new") }, t2("team.another")), /* @__PURE__ */ React2.createElement(Button2, { onClick: () => {
       onClose();
       navigate("/agents");
-    } }, t("team.show"))));
+    } }, t2("team.show"))));
   }
-  return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement(Steps, { current: shown }), value.error && /* @__PURE__ */ React2.createElement(Notice, { tone: "error" }, value.error), value.step === "source" && value.busy && /* @__PURE__ */ React2.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, t("team.loading")), value.step === "source" && !value.busy && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", onClick: onClose }, t("team.cancel")), /* @__PURE__ */ React2.createElement(Button2, { onClick: () => start(request.installation) }, t("team.retry"))), value.step === "preview" && shown === "where" && /* @__PURE__ */ React2.createElement(WhereStep, { where, onChange: setWhere, onCancel: onClose, onNext: () => void next() }), value.step === "preview" && shown === "agents" && /* @__PURE__ */ React2.createElement(AgentsStep, { onBack: pack?.fresh ? () => setTab("where") : void 0 }), shown === "done" && /* @__PURE__ */ React2.createElement(DoneStep, { name, onClose, navigate }));
+  return /* @__PURE__ */ React2.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React2.createElement(Steps, { current: shown }), value.error && /* @__PURE__ */ React2.createElement(Notice, { tone: "error" }, value.error), value.step === "source" && value.busy && /* @__PURE__ */ React2.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, t2("team.loading")), value.step === "source" && !value.busy && /* @__PURE__ */ React2.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React2.createElement(Button2, { variant: "ghost", onClick: onClose }, t2("team.cancel")), /* @__PURE__ */ React2.createElement(Button2, { onClick: () => start(request.installation) }, t2("team.retry"))), value.step === "preview" && shown === "where" && /* @__PURE__ */ React2.createElement(WhereStep, { where, onChange: setWhere, onCancel: onClose, onNext: () => void next() }), value.step === "preview" && shown === "agents" && /* @__PURE__ */ React2.createElement(AgentsStep, { onBack: pack?.fresh ? () => setTab("where") : void 0 }), shown === "done" && /* @__PURE__ */ React2.createElement(DoneStep, { name, onClose, navigate }));
 }
 function TeamDialog({ api, request, navigate, onClose }) {
   const name = request.label ?? request.plugin;
   return /* @__PURE__ */ React2.createElement(Dialog2, { open: true, onOpenChange: (open) => {
     if (!open) onClose();
-  } }, /* @__PURE__ */ React2.createElement(DialogContent2, { style: { maxWidth: 720, maxHeight: "85vh", overflowY: "auto" } }, /* @__PURE__ */ React2.createElement(DialogHeader2, null, /* @__PURE__ */ React2.createElement(DialogTitle2, null, t("team.title", { name })), /* @__PURE__ */ React2.createElement(DialogDescription2, null, t("team.description"))), /* @__PURE__ */ React2.createElement(AgentImportProvider, { api, team: request }, /* @__PURE__ */ React2.createElement(TeamBody, { api, request, name, navigate, onClose }))));
+  } }, /* @__PURE__ */ React2.createElement(DialogContent2, { style: { maxWidth: 720, maxHeight: "85vh", overflowY: "auto" } }, /* @__PURE__ */ React2.createElement(DialogHeader2, null, /* @__PURE__ */ React2.createElement(DialogTitle2, null, t2("team.title", { name })), /* @__PURE__ */ React2.createElement(DialogDescription2, null, t2("team.description"))), /* @__PURE__ */ React2.createElement(AgentImportProvider, { api, team: request }, /* @__PURE__ */ React2.createElement(TeamBody, { api, request, name, navigate, onClose }))));
 }
 function TeamHost({ api, navigate }) {
   const current = React2.useSyncExternalStore(watch, () => pending, () => null);
@@ -1085,24 +1173,24 @@ function TeamHost({ api, navigate }) {
   return /* @__PURE__ */ React2.createElement(TeamDialog, { key: current.seq, api, request: current.request, navigate, onClose: () => setPending(null) });
 }
 function AddTeamEntry({ api, navigate }) {
-  return /* @__PURE__ */ React2.createElement(React2.Fragment, null, /* @__PURE__ */ React2.createElement(DropdownMenu2, null, /* @__PURE__ */ React2.createElement(DropdownMenuTrigger2, { asChild: true }, /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", className: "h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium" }, /* @__PURE__ */ React2.createElement(TeamIcon, { className: "size-3.5" }), t("addTeam.open"))), /* @__PURE__ */ React2.createElement(DropdownMenuContent2, { align: "center", side: "top" }, /* @__PURE__ */ React2.createElement(DropdownMenuItem2, { onSelect: () => navigate("/plugins?t=team"), className: "items-start gap-2" }, /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "mt-0.5 size-3.5 shrink-0" }, /* @__PURE__ */ React2.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React2.createElement("path", { d: "m7 10 5 5 5-5" }), /* @__PURE__ */ React2.createElement("path", { d: "M12 15V3" })), /* @__PURE__ */ React2.createElement("span", { className: "flex flex-col" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm" }, t("addTeam.fromFile")), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t("addTeam.fromFileHint")))), /* @__PURE__ */ React2.createElement(DropdownMenuItem2, { onSelect: () => {
+  return /* @__PURE__ */ React2.createElement(React2.Fragment, null, /* @__PURE__ */ React2.createElement(DropdownMenu2, null, /* @__PURE__ */ React2.createElement(DropdownMenuTrigger2, { asChild: true }, /* @__PURE__ */ React2.createElement(Button2, { size: "sm", variant: "outline", className: "h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium" }, /* @__PURE__ */ React2.createElement(TeamIcon, { className: "size-3.5" }), t2("addTeam.open"))), /* @__PURE__ */ React2.createElement(DropdownMenuContent2, { align: "center", side: "top" }, /* @__PURE__ */ React2.createElement(DropdownMenuItem2, { onSelect: () => navigate("/plugins?t=team"), className: "items-start gap-2" }, /* @__PURE__ */ React2.createElement("svg", { ...ICON, className: "mt-0.5 size-3.5 shrink-0" }, /* @__PURE__ */ React2.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React2.createElement("path", { d: "m7 10 5 5 5-5" }), /* @__PURE__ */ React2.createElement("path", { d: "M12 15V3" })), /* @__PURE__ */ React2.createElement("span", { className: "flex flex-col" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm" }, t2("addTeam.fromFile")), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t2("addTeam.fromFileHint")))), /* @__PURE__ */ React2.createElement(DropdownMenuItem2, { onSelect: () => {
     if (!requestTeamPicker()) navigate("/plugins?t=team");
-  }, className: "items-start gap-2" }, /* @__PURE__ */ React2.createElement(TeamIcon, { className: "mt-0.5 size-3.5 shrink-0" }), /* @__PURE__ */ React2.createElement("span", { className: "flex flex-col" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm" }, t("addTeam.installed")), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t("addTeam.installedHint")))))), /* @__PURE__ */ React2.createElement(TeamHost, { api, navigate }));
+  }, className: "items-start gap-2" }, /* @__PURE__ */ React2.createElement(TeamIcon, { className: "mt-0.5 size-3.5 shrink-0" }), /* @__PURE__ */ React2.createElement("span", { className: "flex flex-col" }, /* @__PURE__ */ React2.createElement("span", { className: "text-sm" }, t2("addTeam.installed")), /* @__PURE__ */ React2.createElement("span", { className: "text-xs text-muted-foreground" }, t2("addTeam.installedHint")))))), /* @__PURE__ */ React2.createElement(TeamHost, { api, navigate }));
 }
 
 // src/export-dialog.tsx
 import React3 from "react";
-import * as ui2 from "@timon/ui";
-var t2 = ui2.createTranslator(messages_default);
-var Button4 = ui2.Button;
-var Switch2 = ui2.Switch;
-var Label4 = ui2.Label;
-var Input4 = ui2.Input;
-var Dialog4 = ui2.Dialog;
-var DialogContent4 = ui2.DialogContent;
-var DialogHeader4 = ui2.DialogHeader;
-var DialogTitle4 = ui2.DialogTitle;
-var DialogDescription4 = ui2.DialogDescription;
+import * as ui3 from "@timon/ui";
+var t3 = ui3.createTranslator(messages_default);
+var Button4 = ui3.Button;
+var Switch2 = ui3.Switch;
+var Label4 = ui3.Label;
+var Input4 = ui3.Input;
+var Dialog4 = ui3.Dialog;
+var DialogContent4 = ui3.DialogContent;
+var DialogHeader4 = ui3.DialogHeader;
+var DialogTitle4 = ui3.DialogTitle;
+var DialogDescription4 = ui3.DialogDescription;
 async function bodyOf(response) {
   try {
     return await response.json();
@@ -1123,7 +1211,7 @@ function save(blob, name) {
 var LOCK = /* @__PURE__ */ React3.createElement("svg", { viewBox: "0 0 24 24", className: "size-3", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, /* @__PURE__ */ React3.createElement("rect", { width: "18", height: "11", x: "3", y: "11", rx: "2" }), /* @__PURE__ */ React3.createElement("path", { d: "M7 11V7a5 5 0 0 1 10 0v4" }));
 function LeaveRow({ label, hint, fixed, checked, disabled, onChange }) {
   const id = React3.useId();
-  return /* @__PURE__ */ React3.createElement("li", { className: "flex items-center gap-3 py-1" }, /* @__PURE__ */ React3.createElement(Label4, { htmlFor: fixed ? void 0 : id, className: "min-w-0 flex-1 text-sm font-normal" }, label, hint && /* @__PURE__ */ React3.createElement("span", { className: "text-xs text-muted-foreground" }, " \xB7 ", hint)), fixed === "included" && /* @__PURE__ */ React3.createElement("span", { className: "shrink-0 text-xs text-muted-foreground" }, "\u2713 ", t2("export.leaves.included")), fixed === "never" && /* @__PURE__ */ React3.createElement("span", { className: "flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground" }, LOCK, t2("export.leaves.never")), !fixed && onChange && /* @__PURE__ */ React3.createElement(Switch2, { id, checked: checked === true, disabled, onCheckedChange: onChange }));
+  return /* @__PURE__ */ React3.createElement("li", { className: "flex items-center gap-3 py-1" }, /* @__PURE__ */ React3.createElement(Label4, { htmlFor: fixed ? void 0 : id, className: "min-w-0 flex-1 text-sm font-normal" }, label, hint && /* @__PURE__ */ React3.createElement("span", { className: "text-xs text-muted-foreground" }, " \xB7 ", hint)), fixed === "included" && /* @__PURE__ */ React3.createElement("span", { className: "shrink-0 text-xs text-muted-foreground" }, "\u2713 ", t3("export.leaves.included")), fixed === "never" && /* @__PURE__ */ React3.createElement("span", { className: "flex shrink-0 items-center gap-1 text-xs font-medium text-muted-foreground" }, LOCK, t3("export.leaves.never")), !fixed && onChange && /* @__PURE__ */ React3.createElement(Switch2, { id, checked: checked === true, disabled, onCheckedChange: onChange }));
 }
 function ExportBody({ api, kind }) {
   const [agents, setAgents] = React3.useState(null);
@@ -1145,7 +1233,7 @@ function ExportBody({ api, kind }) {
         const json = await bodyOf(response);
         if (!live) return;
         if (!response.ok) {
-          setError(t2(exportFailureKey(response.status, json)));
+          setError(t3(exportFailureKey(response.status, json)));
           setAgents([]);
           return;
         }
@@ -1154,7 +1242,7 @@ function ExportBody({ api, kind }) {
         setSelected((current) => kept(current, list));
       } catch {
         if (live) {
-          setError(t2("export.errors.network"));
+          setError(t3("export.errors.network"));
           setAgents([]);
         }
       }
@@ -1182,14 +1270,14 @@ function ExportBody({ api, kind }) {
           const json = await bodyOf(response);
           if (!live) return;
           if (!response.ok) {
-            setError(t2(exportFailureKey(response.status, json)));
+            setError(t3(exportFailureKey(response.status, json)));
             setPackPreview(null);
             return;
           }
           setError(null);
           setPackPreview(json);
         } catch {
-          if (live) setError(t2("export.errors.network"));
+          if (live) setError(t3("export.errors.network"));
         } finally {
           if (live) setPreviewing(false);
         }
@@ -1208,13 +1296,13 @@ function ExportBody({ api, kind }) {
     try {
       const response = await api("export/pack", { method: "POST", headers: { "content-type": "application/json" }, body: packKey });
       if (!response.ok) {
-        setError(t2(exportFailureKey(response.status, await bodyOf(response))));
+        setError(t3(exportFailureKey(response.status, await bodyOf(response))));
         return;
       }
       save(await response.blob(), packPreview.fileName);
-      setDone(t2("export.pack.done", { file: packPreview.fileName }));
+      setDone(t3("export.pack.done", { file: packPreview.fileName }));
     } catch {
-      setError(t2("export.errors.network"));
+      setError(t3("export.errors.network"));
     } finally {
       setBusy(false);
     }
@@ -1228,24 +1316,24 @@ function ExportBody({ api, kind }) {
     try {
       const response = await api("export", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
       if (!response.ok) {
-        setError(t2(exportFailureKey(response.status, await bodyOf(response))));
+        setError(t3(exportFailureKey(response.status, await bodyOf(response))));
         return;
       }
       save(await response.blob(), exportFileName(/* @__PURE__ */ new Date()));
-      setDone(t2("export.done", { count: body.agents.length }));
+      setDone(t3("export.done", { count: body.agents.length }));
     } catch {
-      setError(t2("export.errors.network"));
+      setError(t3("export.errors.network"));
     } finally {
       setBusy(false);
     }
   };
-  if (agents === null) return /* @__PURE__ */ React3.createElement("p", { className: "text-sm text-muted-foreground" }, t2("export.loading"));
+  if (agents === null) return /* @__PURE__ */ React3.createElement("p", { className: "text-sm text-muted-foreground" }, t3("export.loading"));
   const everyone = agents.length > 0 && agents.every((a) => selected.includes(a.name));
-  const shownInclude = { memories: false, identityDocs: false, secretNames: false, ...packPreview?.include, ...include };
+  const shownInclude = { memories: false, identityDocs: false, secretNames: false, roles: true, pipelines: true, ...packPreview?.include, ...include };
   const packInvalid = kind === "pack" && selected.length > 0 && selected.length <= EXPORT_DIALOG_MAX && (label.trim() !== "" || version.trim() !== "1.0.0") && packBody === null;
   const switchOf = (key) => (checked) => setInclude((current) => ({ ...current, [key]: checked }));
   const scrubbed = packPreview?.scrubbed;
-  return /* @__PURE__ */ React3.createElement("div", { className: "flex flex-col gap-4" }, kind === "pack" && /* @__PURE__ */ React3.createElement("div", { className: "grid gap-3 sm:grid-cols-2" }, /* @__PURE__ */ React3.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-label`, className: "text-xs" }, t2("export.pack.name")), /* @__PURE__ */ React3.createElement(Input4, { id: `${id}-label`, value: label, maxLength: 100, disabled: busy, "aria-invalid": packInvalid, onChange: (e) => setLabel(e.target.value) })), /* @__PURE__ */ React3.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-version`, className: "text-xs" }, t2("export.pack.version")), /* @__PURE__ */ React3.createElement(Input4, { id: `${id}-version`, value: version, maxLength: 60, disabled: busy, "aria-invalid": packInvalid, onChange: (e) => setVersion(e.target.value) }))), agents.length === 0 && !error && /* @__PURE__ */ React3.createElement("p", { className: "text-sm text-muted-foreground" }, t2("export.empty")), agents.length > 0 && /* @__PURE__ */ React3.createElement(React3.Fragment, null, /* @__PURE__ */ React3.createElement("div", { className: "flex items-center gap-3" }, /* @__PURE__ */ React3.createElement(
+  return /* @__PURE__ */ React3.createElement("div", { className: "flex flex-col gap-4" }, kind === "pack" && /* @__PURE__ */ React3.createElement("div", { className: "grid gap-3 sm:grid-cols-2" }, /* @__PURE__ */ React3.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-label`, className: "text-xs" }, t3("export.pack.name")), /* @__PURE__ */ React3.createElement(Input4, { id: `${id}-label`, value: label, maxLength: 100, disabled: busy, "aria-invalid": packInvalid, onChange: (e) => setLabel(e.target.value) })), /* @__PURE__ */ React3.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-version`, className: "text-xs" }, t3("export.pack.version")), /* @__PURE__ */ React3.createElement(Input4, { id: `${id}-version`, value: version, maxLength: 60, disabled: busy, "aria-invalid": packInvalid, onChange: (e) => setVersion(e.target.value) }))), agents.length === 0 && !error && /* @__PURE__ */ React3.createElement("p", { className: "text-sm text-muted-foreground" }, t3("export.empty")), agents.length > 0 && /* @__PURE__ */ React3.createElement(React3.Fragment, null, /* @__PURE__ */ React3.createElement("div", { className: "flex items-center gap-3" }, /* @__PURE__ */ React3.createElement(
     Switch2,
     {
       id: `${id}-all`,
@@ -1253,7 +1341,7 @@ function ExportBody({ api, kind }) {
       disabled: busy,
       onCheckedChange: () => setSelected((current) => toggledAll(current, agents))
     }
-  ), /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-all`, className: "text-sm font-medium" }, t2("export.all", { count: agents.length }))), /* @__PURE__ */ React3.createElement("ul", { className: "flex max-h-80 flex-col gap-1 overflow-y-auto" }, agents.map((agent, index) => /* @__PURE__ */ React3.createElement("li", { key: agent.name, className: "flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted/40" }, /* @__PURE__ */ React3.createElement(
+  ), /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-all`, className: "text-sm font-medium" }, t3("export.all", { count: agents.length }))), /* @__PURE__ */ React3.createElement("ul", { className: "flex max-h-80 flex-col gap-1 overflow-y-auto" }, agents.map((agent, index) => /* @__PURE__ */ React3.createElement("li", { key: agent.name, className: "flex items-center gap-3 rounded-md px-2 py-1.5 hover:bg-muted/40" }, /* @__PURE__ */ React3.createElement(
     Switch2,
     {
       id: `${id}-${index}`,
@@ -1261,14 +1349,32 @@ function ExportBody({ api, kind }) {
       disabled: busy,
       onCheckedChange: () => setSelected((current) => toggled(current, agent.name))
     }
-  ), /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-${index}`, className: "flex min-w-0 flex-1 flex-col" }, /* @__PURE__ */ React3.createElement("span", { className: "truncate text-sm" }, agent.name), (agent.role || agent.project) && /* @__PURE__ */ React3.createElement("span", { className: "truncate text-xs text-muted-foreground" }, [agent.role, agent.project].filter(Boolean).join(" \xB7 "))))))), kind === "archive" && /* @__PURE__ */ React3.createElement("p", { className: "rounded-md bg-muted/40 p-3 text-xs text-muted-foreground" }, t2("export.secrets")), kind === "pack" && /* @__PURE__ */ React3.createElement("section", { "aria-label": t2("export.leaves.title"), className: "flex flex-col gap-1.5 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React3.createElement("h3", { className: "text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground" }, t2("export.leaves.title")), /* @__PURE__ */ React3.createElement("ul", { className: "flex flex-col" }, /* @__PURE__ */ React3.createElement(LeaveRow, { label: t2("export.leaves.base"), fixed: "included" }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t2("export.leaves.paths"), fixed: "never" }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t2("export.leaves.history"), fixed: "never" }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t2("export.leaves.memories"), hint: t2("export.leaves.memoriesHint"), checked: shownInclude.memories, disabled: busy, onChange: switchOf("memories") }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t2("export.leaves.docs"), checked: shownInclude.identityDocs, disabled: busy, onChange: switchOf("identityDocs") }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t2("export.leaves.secretNames"), checked: shownInclude.secretNames, disabled: busy, onChange: switchOf("secretNames") })), previewing && /* @__PURE__ */ React3.createElement("p", { role: "status", className: "text-xs text-muted-foreground" }, t2("export.leaves.loading")), !previewing && scrubbed && scrubbed.paths + scrubbed.emails + scrubbed.tokens > 0 && /* @__PURE__ */ React3.createElement("p", { className: "text-xs text-muted-foreground" }, t2("export.leaves.scrubbed", scrubbed)), !previewing && packPreview && packPreview.warnings.length > 0 && /* @__PURE__ */ React3.createElement("ul", { className: "flex list-disc flex-col gap-1 pl-5 text-xs text-muted-foreground" }, packPreview.warnings.map((w, i) => /* @__PURE__ */ React3.createElement("li", { key: `${i}:${w}` }, w))), /* @__PURE__ */ React3.createElement("p", { className: "text-xs text-muted-foreground" }, t2("export.leaves.footer"))), packInvalid && /* @__PURE__ */ React3.createElement("p", { role: "alert", className: "text-sm text-destructive" }, t2("export.pack.invalid")), selected.length > EXPORT_DIALOG_MAX && /* @__PURE__ */ React3.createElement("p", { role: "alert", className: "text-sm text-destructive" }, t2("export.tooMany", { max: EXPORT_DIALOG_MAX })), error && /* @__PURE__ */ React3.createElement("p", { role: "alert", className: "rounded-md bg-destructive/10 p-3 text-sm text-destructive" }, error), done && /* @__PURE__ */ React3.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, done), /* @__PURE__ */ React3.createElement("div", { className: "flex justify-end" }, kind === "archive" ? /* @__PURE__ */ React3.createElement(Button4, { disabled: busy || body === null, onClick: () => void run() }, busy ? t2("export.running") : t2("export.run", { count: selected.length })) : /* @__PURE__ */ React3.createElement(Button4, { disabled: busy || previewing || packBody === null || packPreview === null, onClick: () => void run() }, busy ? t2("export.running") : t2("export.pack.run", { count: selected.length }))));
+  ), /* @__PURE__ */ React3.createElement(Label4, { htmlFor: `${id}-${index}`, className: "flex min-w-0 flex-1 flex-col" }, /* @__PURE__ */ React3.createElement("span", { className: "truncate text-sm" }, agent.name), (agent.role || agent.project) && /* @__PURE__ */ React3.createElement("span", { className: "truncate text-xs text-muted-foreground" }, [agent.role, agent.project].filter(Boolean).join(" \xB7 "))))))), kind === "archive" && /* @__PURE__ */ React3.createElement("p", { className: "rounded-md bg-muted/40 p-3 text-xs text-muted-foreground" }, t3("export.secrets")), kind === "pack" && /* @__PURE__ */ React3.createElement("section", { "aria-label": t3("export.leaves.title"), className: "flex flex-col gap-1.5 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React3.createElement("h3", { className: "text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground" }, t3("export.leaves.title")), /* @__PURE__ */ React3.createElement("ul", { className: "flex flex-col" }, /* @__PURE__ */ React3.createElement(LeaveRow, { label: t3("export.leaves.base"), fixed: "included" }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t3("export.leaves.paths"), fixed: "never" }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t3("export.leaves.history"), fixed: "never" }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t3("export.leaves.memories"), hint: t3("export.leaves.memoriesHint"), checked: shownInclude.memories, disabled: busy, onChange: switchOf("memories") }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t3("export.leaves.docs"), checked: shownInclude.identityDocs, disabled: busy, onChange: switchOf("identityDocs") }), /* @__PURE__ */ React3.createElement(LeaveRow, { label: t3("export.leaves.secretNames"), checked: shownInclude.secretNames, disabled: busy, onChange: switchOf("secretNames") }), /* @__PURE__ */ React3.createElement(
+    LeaveRow,
+    {
+      label: t3("export.leaves.roles"),
+      hint: shownInclude.roles && packPreview ? Object.keys(packPreview.roles).map(roleLabel).join(", ") || t3("export.leaves.none") : void 0,
+      checked: shownInclude.roles,
+      disabled: busy,
+      onChange: switchOf("roles")
+    }
+  ), /* @__PURE__ */ React3.createElement(
+    LeaveRow,
+    {
+      label: t3("export.leaves.pipelines"),
+      hint: shownInclude.pipelines && packPreview ? packPreview.pipelines.join(", ") || t3("export.leaves.none") : void 0,
+      checked: shownInclude.pipelines,
+      disabled: busy,
+      onChange: switchOf("pipelines")
+    }
+  )), previewing && /* @__PURE__ */ React3.createElement("p", { role: "status", className: "text-xs text-muted-foreground" }, t3("export.leaves.loading")), !previewing && scrubbed && scrubbed.paths + scrubbed.emails + scrubbed.tokens > 0 && /* @__PURE__ */ React3.createElement("p", { className: "text-xs text-muted-foreground" }, t3("export.leaves.scrubbed", scrubbed)), !previewing && packPreview && packPreview.warnings.length > 0 && /* @__PURE__ */ React3.createElement("ul", { className: "flex list-disc flex-col gap-1 pl-5 text-xs text-muted-foreground" }, packPreview.warnings.map((w, i) => /* @__PURE__ */ React3.createElement("li", { key: `${i}:${w}` }, w))), /* @__PURE__ */ React3.createElement("p", { className: "text-xs text-muted-foreground" }, t3("export.leaves.footer"))), packInvalid && /* @__PURE__ */ React3.createElement("p", { role: "alert", className: "text-sm text-destructive" }, t3("export.pack.invalid")), selected.length > EXPORT_DIALOG_MAX && /* @__PURE__ */ React3.createElement("p", { role: "alert", className: "text-sm text-destructive" }, t3("export.tooMany", { max: EXPORT_DIALOG_MAX })), error && /* @__PURE__ */ React3.createElement("p", { role: "alert", className: "rounded-md bg-destructive/10 p-3 text-sm text-destructive" }, error), done && /* @__PURE__ */ React3.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, done), /* @__PURE__ */ React3.createElement("div", { className: "flex justify-end" }, kind === "archive" ? /* @__PURE__ */ React3.createElement(Button4, { disabled: busy || body === null, onClick: () => void run() }, busy ? t3("export.running") : t3("export.run", { count: selected.length })) : /* @__PURE__ */ React3.createElement(Button4, { disabled: busy || previewing || packBody === null || packPreview === null, onClick: () => void run() }, busy ? t3("export.running") : t3("export.pack.run", { count: selected.length }))));
 }
 function ExportDialog({ api, open, onOpenChange }) {
   const [kind, setKind] = React3.useState("archive");
   React3.useEffect(() => {
     if (!open) setKind("archive");
   }, [open]);
-  return /* @__PURE__ */ React3.createElement(Dialog4, { open, onOpenChange }, /* @__PURE__ */ React3.createElement(DialogContent4, { style: { maxWidth: 560, maxHeight: "85vh", overflowY: "auto" } }, /* @__PURE__ */ React3.createElement(DialogHeader4, null, /* @__PURE__ */ React3.createElement(DialogTitle4, null, t2("export.title")), /* @__PURE__ */ React3.createElement(DialogDescription4, null, t2(kind === "pack" ? "export.packDescription" : "export.description"))), /* @__PURE__ */ React3.createElement("div", { role: "radiogroup", "aria-label": t2("export.kind"), className: "inline-flex items-center gap-1 self-start rounded-lg bg-muted p-1" }, ["archive", "pack"].map((option) => /* @__PURE__ */ React3.createElement(
+  return /* @__PURE__ */ React3.createElement(Dialog4, { open, onOpenChange }, /* @__PURE__ */ React3.createElement(DialogContent4, { style: { maxWidth: 560, maxHeight: "85vh", overflowY: "auto" } }, /* @__PURE__ */ React3.createElement(DialogHeader4, null, /* @__PURE__ */ React3.createElement(DialogTitle4, null, t3("export.title")), /* @__PURE__ */ React3.createElement(DialogDescription4, null, t3(kind === "pack" ? "export.packDescription" : "export.description"))), /* @__PURE__ */ React3.createElement("div", { role: "radiogroup", "aria-label": t3("export.kind"), className: "inline-flex items-center gap-1 self-start rounded-lg bg-muted p-1" }, ["archive", "pack"].map((option) => /* @__PURE__ */ React3.createElement(
     "button",
     {
       key: option,
@@ -1276,19 +1382,19 @@ function ExportDialog({ api, open, onOpenChange }) {
       role: "radio",
       "aria-checked": kind === option,
       onClick: () => setKind(option),
-      className: ui2.cn(
+      className: ui3.cn(
         "rounded-md px-3 py-1.5 text-xs font-medium transition-all",
         kind === option ? "bg-background text-foreground shadow" : "text-muted-foreground hover:text-foreground"
       )
     },
-    t2(`export.kind.${option}`)
+    t3(`export.kind.${option}`)
   ))), open && /* @__PURE__ */ React3.createElement(ExportBody, { api, kind })));
 }
 function ExportEntry({ api }) {
   const [open, setOpen] = React3.useState(false);
-  return /* @__PURE__ */ React3.createElement(React3.Fragment, null, /* @__PURE__ */ React3.createElement(Button4, { size: "sm", variant: "outline", className: "h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium", onClick: () => setOpen(true) }, /* @__PURE__ */ React3.createElement("svg", { viewBox: "0 0 24 24", className: "size-3.5", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, /* @__PURE__ */ React3.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React3.createElement("path", { d: "m17 8-5-5-5 5" }), /* @__PURE__ */ React3.createElement("path", { d: "M12 3v12" })), t2("export.open")), /* @__PURE__ */ React3.createElement(ExportDialog, { api, open, onOpenChange: setOpen }));
+  return /* @__PURE__ */ React3.createElement(React3.Fragment, null, /* @__PURE__ */ React3.createElement(Button4, { size: "sm", variant: "outline", className: "h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium", onClick: () => setOpen(true) }, /* @__PURE__ */ React3.createElement("svg", { viewBox: "0 0 24 24", className: "size-3.5", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, /* @__PURE__ */ React3.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React3.createElement("path", { d: "m17 8-5-5-5 5" }), /* @__PURE__ */ React3.createElement("path", { d: "M12 3v12" })), t3("export.open")), /* @__PURE__ */ React3.createElement(ExportDialog, { api, open, onOpenChange: setOpen }));
 }
-var MenuItem = ui2.DropdownMenuItem;
+var MenuItem = ui3.DropdownMenuItem;
 async function exportOne(api, name) {
   const body = exportBody([name]);
   if (!body) return "export.errors.invalid";
@@ -1302,18 +1408,18 @@ async function exportOne(api, name) {
   }
 }
 function ExportAgentMenuItem({ api }) {
-  const agent = ui2.useAgentMenuItem();
+  const agent = ui3.useAgentMenuItem();
   if (!agent) return null;
   return /* @__PURE__ */ React3.createElement(
     MenuItem,
     {
       onSelect: () => {
         void exportOne(api, agent.name).then((failure) => {
-          if (failure) void ui2.confirmAction({ title: t2("export.failed", { name: agent.name }), description: t2(failure), confirmLabel: t2("export.ok") });
+          if (failure) void ui3.confirmAction({ title: t3("export.failed", { name: agent.name }), description: t3(failure), confirmLabel: t3("export.ok") });
         });
       }
     },
-    t2("export.one")
+    t3("export.one")
   );
 }
 
@@ -1377,9 +1483,9 @@ function OpenBotSource({ label, description, skillLabel, skillCopied, skillFaile
 
 // src/sources/hermes-client.tsx
 import React5 from "react";
-import * as ui3 from "@timon/ui";
-var t3 = ui3.createTranslator(messages_default);
-var Button6 = ui3.Button;
+import * as ui4 from "@timon/ui";
+var t4 = ui4.createTranslator(messages_default);
+var Button6 = ui4.Button;
 var HERMES_SOURCE_ID = "hermes";
 function HermesSource({ detect, stage }) {
   const value = useAgentImport();
@@ -1407,7 +1513,7 @@ function HermesSource({ detect, stage }) {
       return next;
     });
   };
-  return /* @__PURE__ */ React5.createElement("div", { className: "flex flex-col gap-3 rounded-lg bg-muted/40 p-3", "data-source": HERMES_SOURCE_ID }, /* @__PURE__ */ React5.createElement("div", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React5.createElement("span", { className: "text-sm font-medium" }, t3("hermesSource.label")), /* @__PURE__ */ React5.createElement("span", { className: "text-xs text-muted-foreground" }, t3("hermesSource.description", { label: found.label }))), /* @__PURE__ */ React5.createElement("fieldset", { className: "flex flex-wrap gap-x-4 gap-y-2", disabled: value.busy }, /* @__PURE__ */ React5.createElement("legend", { className: "sr-only" }, t3("hermesSource.profiles")), found.profiles.map((profile) => /* @__PURE__ */ React5.createElement("label", { key: profile.name, htmlFor: `${id}-${profile.name}`, className: "flex items-center gap-2 text-sm" }, /* @__PURE__ */ React5.createElement(
+  return /* @__PURE__ */ React5.createElement("div", { className: "flex flex-col gap-3 rounded-lg bg-muted/40 p-3", "data-source": HERMES_SOURCE_ID }, /* @__PURE__ */ React5.createElement("div", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React5.createElement("span", { className: "text-sm font-medium" }, t4("hermesSource.label")), /* @__PURE__ */ React5.createElement("span", { className: "text-xs text-muted-foreground" }, t4("hermesSource.description", { label: found.label }))), /* @__PURE__ */ React5.createElement("fieldset", { className: "flex flex-wrap gap-x-4 gap-y-2", disabled: value.busy }, /* @__PURE__ */ React5.createElement("legend", { className: "sr-only" }, t4("hermesSource.profiles")), found.profiles.map((profile) => /* @__PURE__ */ React5.createElement("label", { key: profile.name, htmlFor: `${id}-${profile.name}`, className: "flex items-center gap-2 text-sm" }, /* @__PURE__ */ React5.createElement(
     "input",
     {
       id: `${id}-${profile.name}`,
@@ -1424,35 +1530,35 @@ function HermesSource({ detect, stage }) {
       disabled: value.busy || chosen.length === 0,
       onClick: () => void value.submitStaged(HERMES_SOURCE_ID, () => stage(chosen))
     },
-    t3("hermesSource.import")
+    t4("hermesSource.import")
   )));
 }
 
 // src/client.tsx
-var t4 = ui4.createTranslator(messages_default);
-var Slot2 = ui4.Slot;
-var Button8 = ui4.Button;
-var TooltipProvider2 = ui4.TooltipProvider;
-var Tooltip2 = ui4.Tooltip;
-var TooltipTrigger2 = ui4.TooltipTrigger;
-var TooltipContent2 = ui4.TooltipContent;
-var Input6 = ui4.Input;
-var Label6 = ui4.Label;
-var Switch4 = ui4.Switch;
-var Select4 = ui4.Select;
-var SelectTrigger4 = ui4.SelectTrigger;
-var SelectValue4 = ui4.SelectValue;
-var SelectContent4 = ui4.SelectContent;
-var SelectItem4 = ui4.SelectItem;
-var Dialog6 = ui4.Dialog;
-var DialogContent6 = ui4.DialogContent;
-var DialogHeader6 = ui4.DialogHeader;
-var DialogTitle6 = ui4.DialogTitle;
-var DialogDescription6 = ui4.DialogDescription;
+var t5 = ui5.createTranslator(messages_default);
+var Slot2 = ui5.Slot;
+var Button8 = ui5.Button;
+var TooltipProvider2 = ui5.TooltipProvider;
+var Tooltip2 = ui5.Tooltip;
+var TooltipTrigger2 = ui5.TooltipTrigger;
+var TooltipContent2 = ui5.TooltipContent;
+var Input6 = ui5.Input;
+var Label6 = ui5.Label;
+var Switch4 = ui5.Switch;
+var Select4 = ui5.Select;
+var SelectTrigger4 = ui5.SelectTrigger;
+var SelectValue4 = ui5.SelectValue;
+var SelectContent4 = ui5.SelectContent;
+var SelectItem4 = ui5.SelectItem;
+var Dialog6 = ui5.Dialog;
+var DialogContent6 = ui5.DialogContent;
+var DialogHeader6 = ui5.DialogHeader;
+var DialogTitle6 = ui5.DialogTitle;
+var DialogDescription6 = ui5.DialogDescription;
 var TIMON_SOURCE = {
   id: "timon",
-  label: t4("timonSource.label"),
-  description: t4("timonSource.description"),
+  label: t5("timonSource.label"),
+  description: t5("timonSource.description"),
   accepts: ["zip"]
 };
 var INITIAL = {
@@ -1468,7 +1574,7 @@ var INITIAL = {
   error: null
 };
 function say(failure) {
-  return "text" in failure ? failure.text : t4(failure.key, failure.vars);
+  return "text" in failure ? failure.text : t5(failure.key, failure.vars);
 }
 var CallFailure = class extends Error {
   constructor(failure) {
@@ -1527,6 +1633,7 @@ function AgentImportProvider({ api, team, children }) {
   const [dirty, setDirty] = React6.useState(false);
   const [pack, setPack] = React6.useState(null);
   const target = React6.useRef(null);
+  const roles = React6.useRef(void 0);
   const token = React6.useRef(null);
   const latest = React6.useRef(state);
   latest.current = state;
@@ -1603,8 +1710,9 @@ function AgentImportProvider({ api, team, children }) {
     setDirty(true);
     setState((current) => ({ ...current, choices }));
   }, []);
-  const setTarget = React6.useCallback((next) => {
+  const setTarget = React6.useCallback((next, nextRoles) => {
     target.current = next;
+    roles.current = nextRoles;
   }, []);
   const refresh = React6.useCallback(async () => {
     const held = token.current;
@@ -1613,7 +1721,7 @@ function AgentImportProvider({ api, team, children }) {
     setState((current) => ({ ...current, busy: true, error: null }));
     try {
       const options = importOptions(now.sourceId, now.preview, now.choices);
-      const body = requestBody(held, now.ready, team && target.current ? { ...options, target: target.current } : options);
+      const body = requestBody(held, now.ready, team && target.current ? withPackChoices(options, target.current, roles.current) : options);
       const answer = await post("preview", body);
       setDirty(false);
       setState((current) => ({
@@ -1637,11 +1745,11 @@ function AgentImportProvider({ api, team, children }) {
     const { included, updated } = applySummary(now.preview, now.choices);
     if (included === 0) return;
     if (!team) {
-      const description = updated > 0 ? `${t4("confirm.body")} ${t4("confirm.bodyUpdate", { updated })}` : t4("confirm.body");
-      const yes = await ui4.confirmAction({
-        title: t4("confirm.title", { count: included }),
+      const description = updated > 0 ? `${t5("confirm.body")} ${t5("confirm.bodyUpdate", { updated })}` : t5("confirm.body");
+      const yes = await ui5.confirmAction({
+        title: t5("confirm.title", { count: included }),
         description,
-        confirmLabel: t4("confirm.yes")
+        confirmLabel: t5("confirm.yes")
       });
       if (!yes) return;
     }
@@ -1649,9 +1757,9 @@ function AgentImportProvider({ api, team, children }) {
     let options = importOptions(now.sourceId, now.preview, now.choices);
     if (team) {
       try {
-        options = await packApplyOptions(options, target.current, team.load);
+        options = await packApplyOptions(options, target.current, team.load, roles.current);
       } catch {
-        setState((current) => ({ ...current, busy: false, error: t4("team.errors.unavailable") }));
+        setState((current) => ({ ...current, busy: false, error: t5("team.errors.unavailable") }));
         return;
       }
     }
@@ -1693,11 +1801,11 @@ function formatSize(bytes) {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 function formatTime(epochMs) {
-  return new Date(epochMs).toLocaleTimeString(ui4.getLocale(), { hour: "2-digit", minute: "2-digit" });
+  return new Date(epochMs).toLocaleTimeString(ui5.getLocale(), { hour: "2-digit", minute: "2-digit" });
 }
 function Notice({ tone = "muted", children }) {
   const toneClass = tone === "error" ? "bg-destructive/10 text-destructive" : tone === "warning" ? "bg-amber-500/10 text-foreground" : "bg-muted/40 text-muted-foreground";
-  return /* @__PURE__ */ React6.createElement("div", { role: tone === "error" ? "alert" : void 0, className: ui4.cn("rounded-md p-3 text-sm", toneClass) }, children);
+  return /* @__PURE__ */ React6.createElement("div", { role: tone === "error" ? "alert" : void 0, className: ui5.cn("rounded-md p-3 text-sm", toneClass) }, children);
 }
 function WarningList({ items }) {
   if (items.length === 0) return null;
@@ -1722,11 +1830,11 @@ function SourceCard({ source }) {
         if (file) void value.submitFile(source.id, file);
       }
     }
-  ), /* @__PURE__ */ React6.createElement(Button8, { size: "sm", variant: "outline", disabled: value.busy, onClick: () => picker.current?.click() }, t4("pickZip")))));
+  ), /* @__PURE__ */ React6.createElement(Button8, { size: "sm", variant: "outline", disabled: value.busy, onClick: () => picker.current?.click() }, t5("pickZip")))));
 }
 function SourceStep() {
   const { value } = useImport();
-  return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-3" }, /* @__PURE__ */ React6.createElement("h3", { className: "text-sm font-medium" }, t4("sources")), value.sources.length > 0 ? /* @__PURE__ */ React6.createElement("ul", { className: "flex flex-col gap-2" }, value.sources.map((source) => /* @__PURE__ */ React6.createElement(SourceCard, { key: source.id, source }))) : /* @__PURE__ */ React6.createElement("p", { className: "text-sm text-muted-foreground" }, t4("noSource")), /* @__PURE__ */ React6.createElement(Slot2, { name: SOURCE_SLOT }), value.busy && /* @__PURE__ */ React6.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, value.staged ? t4("previewing") : t4("staging")));
+  return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-3" }, /* @__PURE__ */ React6.createElement("h3", { className: "text-sm font-medium" }, t5("sources")), value.sources.length > 0 ? /* @__PURE__ */ React6.createElement("ul", { className: "flex flex-col gap-2" }, value.sources.map((source) => /* @__PURE__ */ React6.createElement(SourceCard, { key: source.id, source }))) : /* @__PURE__ */ React6.createElement("p", { className: "text-sm text-muted-foreground" }, t5("noSource")), /* @__PURE__ */ React6.createElement(Slot2, { name: SOURCE_SLOT }), value.busy && /* @__PURE__ */ React6.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, value.staged ? t5("previewing") : t5("staging")));
 }
 var ACTION_CLASS = {
   create: "bg-primary/15 text-foreground",
@@ -1734,10 +1842,10 @@ var ACTION_CLASS = {
   skip: "bg-muted text-muted-foreground"
 };
 function Chip({ className, children }) {
-  return /* @__PURE__ */ React6.createElement("span", { className: ui4.cn("shrink-0 rounded-full px-2 py-0.5 text-xs", className) }, children);
+  return /* @__PURE__ */ React6.createElement("span", { className: ui5.cn("shrink-0 rounded-full px-2 py-0.5 text-xs", className) }, children);
 }
 function ElementToggle({ element, count, on, disabled, onToggle }) {
-  const label = t4(`element.${element}`);
+  const label = t5(`element.${element}`);
   return /* @__PURE__ */ React6.createElement(
     "button",
     {
@@ -1745,12 +1853,12 @@ function ElementToggle({ element, count, on, disabled, onToggle }) {
       "aria-pressed": on,
       disabled,
       onClick: onToggle,
-      className: ui4.cn(
+      className: ui5.cn(
         "rounded-full px-2.5 py-1 text-xs transition-colors disabled:opacity-50",
         on ? "bg-primary/15 text-foreground hover:bg-primary/25" : "bg-muted/60 text-muted-foreground line-through hover:bg-muted"
       )
     },
-    count > 0 ? t4("elementCount", { label, count }) : label
+    count > 0 ? t5("elementCount", { label, count }) : label
   );
 }
 var NO_PROJECT = ":none";
@@ -1763,15 +1871,15 @@ function AgentCard({ agent, team = false }) {
   const included = shown.include;
   const locked = value.busy || !included;
   const elements = IMPORT_ELEMENTS.filter((element) => agent.elements?.[element] !== void 0);
-  return /* @__PURE__ */ React6.createElement("li", { className: ui4.cn("flex flex-col gap-3 rounded-lg bg-muted/40 p-3", !included && "opacity-70") }, /* @__PURE__ */ React6.createElement("div", { className: "flex items-center gap-3" }, /* @__PURE__ */ React6.createElement(
+  return /* @__PURE__ */ React6.createElement("li", { className: ui5.cn("flex flex-col gap-3 rounded-lg bg-muted/40 p-3", !included && "opacity-70") }, /* @__PURE__ */ React6.createElement("div", { className: "flex items-center gap-3" }, /* @__PURE__ */ React6.createElement(
     Switch4,
     {
       checked: included,
       disabled: value.busy || shown.lockedOut,
-      "aria-label": t4("agent.include"),
+      "aria-label": t5("agent.include"),
       onCheckedChange: (checked) => controls.setChoice(agent.sourceRef, { include: checked })
     }
-  ), /* @__PURE__ */ React6.createElement("div", { className: "flex min-w-0 flex-1 flex-col" }, /* @__PURE__ */ React6.createElement("span", { className: "truncate text-sm font-medium" }, shown.name || agent.displayName), /* @__PURE__ */ React6.createElement("span", { className: "truncate text-xs text-muted-foreground" }, t4("agent.from", { name: agent.displayName }))), /* @__PURE__ */ React6.createElement(Chip, { className: ACTION_CLASS[agent.action] }, t4(`action.${agent.action}`))), included && /* @__PURE__ */ React6.createElement("div", { className: "grid gap-3 sm:grid-cols-2" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-name`, className: "text-xs" }, t4("agent.name")), /* @__PURE__ */ React6.createElement(
+  ), /* @__PURE__ */ React6.createElement("div", { className: "flex min-w-0 flex-1 flex-col" }, /* @__PURE__ */ React6.createElement("span", { className: "truncate text-sm font-medium" }, shown.name || agent.displayName), /* @__PURE__ */ React6.createElement("span", { className: "truncate text-xs text-muted-foreground" }, t5("agent.from", { name: agent.displayName }))), /* @__PURE__ */ React6.createElement(Chip, { className: ACTION_CLASS[agent.action] }, t5(`action.${agent.action}`))), included && /* @__PURE__ */ React6.createElement("div", { className: "grid gap-3 sm:grid-cols-2" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-name`, className: "text-xs" }, t5("agent.name")), /* @__PURE__ */ React6.createElement(
     Input6,
     {
       id: `${id}-name`,
@@ -1780,24 +1888,24 @@ function AgentCard({ agent, team = false }) {
       disabled: locked,
       onChange: (event) => controls.setChoice(agent.sourceRef, { name: event.target.value })
     }
-  )), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-role`, className: "text-xs" }, t4("agent.role")), /* @__PURE__ */ React6.createElement(
+  )), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-role`, className: "text-xs" }, t5("agent.role")), /* @__PURE__ */ React6.createElement(
     Select4,
     {
       value: shown.role,
       disabled: locked,
       onValueChange: (role) => controls.setChoice(agent.sourceRef, { role })
     },
-    /* @__PURE__ */ React6.createElement(SelectTrigger4, { id: `${id}-role`, "aria-label": t4("agent.role") }, /* @__PURE__ */ React6.createElement(SelectValue4, null)),
-    /* @__PURE__ */ React6.createElement(SelectContent4, null, IMPORT_ROLES.map((role) => /* @__PURE__ */ React6.createElement(SelectItem4, { key: role, value: role }, t4(`role.${role}`))), !IMPORT_ROLES.includes(shown.role) && /* @__PURE__ */ React6.createElement(SelectItem4, { value: shown.role }, shown.role))
-  )), !team && /* @__PURE__ */ React6.createElement(React6.Fragment, null, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-project`, className: "text-xs" }, t4("agent.project")), projects ? /* @__PURE__ */ React6.createElement(
+    /* @__PURE__ */ React6.createElement(SelectTrigger4, { id: `${id}-role`, "aria-label": t5("agent.role") }, /* @__PURE__ */ React6.createElement(SelectValue4, null)),
+    /* @__PURE__ */ React6.createElement(SelectContent4, null, IMPORT_ROLES.map((role) => /* @__PURE__ */ React6.createElement(SelectItem4, { key: role, value: role }, t5(`role.${role}`))), !IMPORT_ROLES.includes(shown.role) && /* @__PURE__ */ React6.createElement(SelectItem4, { value: shown.role }, shown.role))
+  )), !team && /* @__PURE__ */ React6.createElement(React6.Fragment, null, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-project`, className: "text-xs" }, t5("agent.project")), projects ? /* @__PURE__ */ React6.createElement(
     Select4,
     {
       value: shown.project ?? NO_PROJECT,
       disabled: locked,
       onValueChange: (project) => controls.setChoice(agent.sourceRef, { project: project === NO_PROJECT ? null : project })
     },
-    /* @__PURE__ */ React6.createElement(SelectTrigger4, { id: `${id}-project`, "aria-label": t4("agent.project") }, /* @__PURE__ */ React6.createElement(SelectValue4, null)),
-    /* @__PURE__ */ React6.createElement(SelectContent4, null, /* @__PURE__ */ React6.createElement(SelectItem4, { value: NO_PROJECT }, t4("agent.projectNone")), projects.map((option) => /* @__PURE__ */ React6.createElement(SelectItem4, { key: option.slug, value: option.slug }, option.known ? option.label : t4("agent.projectUnknown", { slug: option.slug }))))
+    /* @__PURE__ */ React6.createElement(SelectTrigger4, { id: `${id}-project`, "aria-label": t5("agent.project") }, /* @__PURE__ */ React6.createElement(SelectValue4, null)),
+    /* @__PURE__ */ React6.createElement(SelectContent4, null, /* @__PURE__ */ React6.createElement(SelectItem4, { value: NO_PROJECT }, t5("agent.projectNone")), projects.map((option) => /* @__PURE__ */ React6.createElement(SelectItem4, { key: option.slug, value: option.slug }, option.known ? option.label : t5("agent.projectUnknown", { slug: option.slug }))))
   ) : (
     // A daemon that lists no project (an older one, or none to list): the slug is typed.
     /* @__PURE__ */ React6.createElement(
@@ -1805,24 +1913,24 @@ function AgentCard({ agent, team = false }) {
       {
         id: `${id}-project`,
         value: shown.project ?? "",
-        placeholder: t4("agent.projectNone"),
+        placeholder: t5("agent.projectNone"),
         maxLength: 64,
         disabled: locked,
         onChange: (event) => controls.setChoice(agent.sourceRef, { project: event.target.value.trim() || null })
       }
     )
-  )), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-cwd`, className: "text-xs" }, t4("agent.cwd")), /* @__PURE__ */ React6.createElement(
+  )), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-cwd`, className: "text-xs" }, t5("agent.cwd")), /* @__PURE__ */ React6.createElement(
     Input6,
     {
       id: `${id}-cwd`,
       value: shown.cwd ?? "",
-      placeholder: t4("agent.cwdNone"),
+      placeholder: t5("agent.cwdNone"),
       maxLength: 1024,
       disabled: locked,
       "aria-invalid": agent.cwdMissing === true,
       onChange: (event) => controls.setChoice(agent.sourceRef, { cwd: event.target.value })
     }
-  )))), included && agent.cwdMissing && /* @__PURE__ */ React6.createElement(Notice, { tone: "warning" }, t4("agent.cwdMissing")), included && agent.cwdSuggestion && !shown.cwd && /* @__PURE__ */ React6.createElement(Notice, { tone: "warning" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap items-center gap-2" }, /* @__PURE__ */ React6.createElement("span", { className: "min-w-0 break-all" }, t4("agent.cwdSuggested", { path: agent.cwdSuggestion })), /* @__PURE__ */ React6.createElement(
+  )))), included && agent.cwdMissing && /* @__PURE__ */ React6.createElement(Notice, { tone: "warning" }, t5("agent.cwdMissing")), included && agent.cwdSuggestion && !shown.cwd && /* @__PURE__ */ React6.createElement(Notice, { tone: "warning" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap items-center gap-2" }, /* @__PURE__ */ React6.createElement("span", { className: "min-w-0 break-all" }, t5("agent.cwdSuggested", { path: agent.cwdSuggestion })), /* @__PURE__ */ React6.createElement(
     Button8,
     {
       size: "sm",
@@ -1830,8 +1938,8 @@ function AgentCard({ agent, team = false }) {
       disabled: locked,
       onClick: () => controls.setChoice(agent.sourceRef, { cwd: agent.cwdSuggestion ?? null })
     },
-    t4("agent.cwdUse")
-  ))), included && elements.length > 0 && /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement("span", { className: "text-xs text-muted-foreground" }, t4("agent.elements")), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap gap-1.5" }, elements.map((element) => {
+    t5("agent.cwdUse")
+  ))), included && elements.length > 0 && /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5" }, /* @__PURE__ */ React6.createElement("span", { className: "text-xs text-muted-foreground" }, t5("agent.elements")), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap gap-1.5" }, elements.map((element) => {
     const on = shown.elements[element] ?? true;
     return /* @__PURE__ */ React6.createElement(
       ElementToggle,
@@ -1844,7 +1952,7 @@ function AgentCard({ agent, team = false }) {
         onToggle: () => controls.setChoice(agent.sourceRef, { elements: { ...choice?.elements, [element]: !on } })
       }
     );
-  }))), team && included && (shown.elements.mcp === true || shown.elements.routines === true) && /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t4("team.createdOff")), !team && included && (agent.activeRoutines ?? 0) > 0 && shown.elements.routines === true && /* @__PURE__ */ React6.createElement("div", { className: "flex items-start gap-3" }, /* @__PURE__ */ React6.createElement(
+  }))), team && included && (shown.elements.mcp === true || shown.elements.routines === true) && /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t5("team.createdOff")), !team && included && (agent.activeRoutines ?? 0) > 0 && shown.elements.routines === true && /* @__PURE__ */ React6.createElement("div", { className: "flex items-start gap-3" }, /* @__PURE__ */ React6.createElement(
     Switch4,
     {
       id: `${id}-routines`,
@@ -1852,14 +1960,14 @@ function AgentCard({ agent, team = false }) {
       disabled: locked,
       onCheckedChange: (checked) => controls.setChoice(agent.sourceRef, { keepRoutinesActive: checked })
     }
-  ), /* @__PURE__ */ React6.createElement("div", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-routines`, className: "text-xs" }, t4("agent.routinesActive", { count: agent.activeRoutines ?? 0 })), /* @__PURE__ */ React6.createElement("span", { className: "text-xs text-muted-foreground" }, t4("agent.routinesActiveHint")))), /* @__PURE__ */ React6.createElement(WarningList, { items: agent.warnings }));
+  ), /* @__PURE__ */ React6.createElement("div", { className: "flex min-w-0 flex-col gap-0.5" }, /* @__PURE__ */ React6.createElement(Label6, { htmlFor: `${id}-routines`, className: "text-xs" }, t5("agent.routinesActive", { count: agent.activeRoutines ?? 0 })), /* @__PURE__ */ React6.createElement("span", { className: "text-xs text-muted-foreground" }, t5("agent.routinesActiveHint")))), /* @__PURE__ */ React6.createElement(WarningList, { items: agent.warnings }));
 }
 function PreviewStep() {
   const { value, controls } = useImport();
   const preview = value.preview;
   const { included } = applySummary(preview, value.choices);
   const warnings = [...value.warnings, ...preview?.warnings ?? []];
-  return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1" }, /* @__PURE__ */ React6.createElement("h3", { className: "text-sm font-medium" }, t4("preview.title")), value.staged && /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t4("preview.archive", { size: formatSize(value.staged.size), time: formatTime(value.staged.expiresAt) }))), !value.ready && /* @__PURE__ */ React6.createElement(Notice, { tone: "warning" }, t4("preview.notReady")), value.ready && preview && preview.agents.length === 0 && /* @__PURE__ */ React6.createElement(Notice, null, t4("preview.empty")), warnings.length > 0 && /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-3" }, /* @__PURE__ */ React6.createElement("span", { className: "text-sm font-medium" }, t4("preview.warnings")), /* @__PURE__ */ React6.createElement(WarningList, { items: warnings })), preview && preview.agents.length > 0 && /* @__PURE__ */ React6.createElement(React6.Fragment, null, /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t4("preview.count", { count: preview.agents.length })), /* @__PURE__ */ React6.createElement("ul", { className: "flex flex-col gap-3" }, preview.agents.map((agent) => /* @__PURE__ */ React6.createElement(AgentCard, { key: agent.sourceRef, agent })))), value.busy && /* @__PURE__ */ React6.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, t4("previewing")), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React6.createElement(Button8, { variant: "ghost", disabled: value.busy, onClick: controls.reset }, t4("preview.back")), value.ready && controls.dirty && /* @__PURE__ */ React6.createElement(Button8, { variant: "outline", disabled: value.busy, onClick: () => void controls.refresh() }, t4("preview.refresh")), /* @__PURE__ */ React6.createElement(Button8, { disabled: value.busy || !value.ready || controls.dirty || included === 0, onClick: () => void controls.apply() }, t4("preview.apply", { count: included }))));
+  return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1" }, /* @__PURE__ */ React6.createElement("h3", { className: "text-sm font-medium" }, t5("preview.title")), value.staged && /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t5("preview.archive", { size: formatSize(value.staged.size), time: formatTime(value.staged.expiresAt) }))), !value.ready && /* @__PURE__ */ React6.createElement(Notice, { tone: "warning" }, t5("preview.notReady")), value.ready && preview && preview.agents.length === 0 && /* @__PURE__ */ React6.createElement(Notice, null, t5("preview.empty")), warnings.length > 0 && /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-3" }, /* @__PURE__ */ React6.createElement("span", { className: "text-sm font-medium" }, t5("preview.warnings")), /* @__PURE__ */ React6.createElement(WarningList, { items: warnings })), preview && preview.agents.length > 0 && /* @__PURE__ */ React6.createElement(React6.Fragment, null, /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t5("preview.count", { count: preview.agents.length })), /* @__PURE__ */ React6.createElement("ul", { className: "flex flex-col gap-3" }, preview.agents.map((agent) => /* @__PURE__ */ React6.createElement(AgentCard, { key: agent.sourceRef, agent })))), value.busy && /* @__PURE__ */ React6.createElement("p", { role: "status", className: "text-sm text-muted-foreground" }, t5("previewing")), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React6.createElement(Button8, { variant: "ghost", disabled: value.busy, onClick: controls.reset }, t5("preview.back")), value.ready && controls.dirty && /* @__PURE__ */ React6.createElement(Button8, { variant: "outline", disabled: value.busy, onClick: () => void controls.refresh() }, t5("preview.refresh")), /* @__PURE__ */ React6.createElement(Button8, { disabled: value.busy || !value.ready || controls.dirty || included === 0, onClick: () => void controls.apply() }, t5("preview.apply", { count: included }))));
 }
 var STATUS_CLASS = {
   created: "bg-primary/15 text-foreground",
@@ -1873,14 +1981,14 @@ function ResultStep({ onDone }) {
   if (!result) return null;
   const ok = result.agents.filter((agent) => agent.status === "created" || agent.status === "updated").length;
   const failed = result.agents.filter((agent) => agent.status === "failed").length;
-  return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1" }, /* @__PURE__ */ React6.createElement("h3", { className: "text-sm font-medium" }, t4("result.title")), /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t4("result.summary", { ok, failed }))), /* @__PURE__ */ React6.createElement(WarningList, { items: result.warnings }), /* @__PURE__ */ React6.createElement("ul", { className: "flex flex-col gap-2" }, result.agents.map((agent) => /* @__PURE__ */ React6.createElement("li", { key: agent.sourceRef, className: "flex flex-col gap-1.5 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React6.createElement("div", { className: "flex items-center gap-3" }, /* @__PURE__ */ React6.createElement("span", { className: "min-w-0 flex-1 truncate text-sm font-medium" }, agent.agent ?? agent.displayName), /* @__PURE__ */ React6.createElement(Chip, { className: STATUS_CLASS[agent.status] }, t4(`result.${agent.status}`))), agent.error && /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-destructive" }, agent.error), /* @__PURE__ */ React6.createElement(WarningList, { items: agent.warnings })))), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React6.createElement(Button8, { variant: "outline", onClick: controls.reset }, t4("result.again")), onDone && /* @__PURE__ */ React6.createElement(Button8, { onClick: onDone }, t4("result.done"))));
+  return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-4" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1" }, /* @__PURE__ */ React6.createElement("h3", { className: "text-sm font-medium" }, t5("result.title")), /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-muted-foreground" }, t5("result.summary", { ok, failed }))), /* @__PURE__ */ React6.createElement(WarningList, { items: result.warnings }), /* @__PURE__ */ React6.createElement("ul", { className: "flex flex-col gap-2" }, result.agents.map((agent) => /* @__PURE__ */ React6.createElement("li", { key: agent.sourceRef, className: "flex flex-col gap-1.5 rounded-lg bg-muted/40 p-3" }, /* @__PURE__ */ React6.createElement("div", { className: "flex items-center gap-3" }, /* @__PURE__ */ React6.createElement("span", { className: "min-w-0 flex-1 truncate text-sm font-medium" }, agent.agent ?? agent.displayName), /* @__PURE__ */ React6.createElement(Chip, { className: STATUS_CLASS[agent.status] }, t5(`result.${agent.status}`))), agent.error && /* @__PURE__ */ React6.createElement("p", { className: "text-xs text-destructive" }, agent.error), /* @__PURE__ */ React6.createElement(WarningList, { items: agent.warnings })))), /* @__PURE__ */ React6.createElement("div", { className: "flex flex-wrap items-center justify-end gap-2" }, /* @__PURE__ */ React6.createElement(Button8, { variant: "outline", onClick: controls.reset }, t5("result.again")), onDone && /* @__PURE__ */ React6.createElement(Button8, { onClick: onDone }, t5("result.done"))));
 }
 function Assistant({ onDone }) {
   const { value } = useImport();
   return /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-4" }, value.error && /* @__PURE__ */ React6.createElement(Notice, { tone: "error" }, value.error), value.step === "source" && /* @__PURE__ */ React6.createElement(SourceStep, null), value.step === "preview" && /* @__PURE__ */ React6.createElement(PreviewStep, null), value.step === "result" && /* @__PURE__ */ React6.createElement(ResultStep, { onDone }));
 }
 function AgentImportSettings({ api }) {
-  return /* @__PURE__ */ React6.createElement(AgentImportProvider, { api }, /* @__PURE__ */ React6.createElement("section", { className: "flex flex-col gap-5 p-4" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1" }, /* @__PURE__ */ React6.createElement("h2", { className: "text-base font-semibold" }, t4("title")), /* @__PURE__ */ React6.createElement("p", { className: "text-sm text-muted-foreground" }, t4("intro"))), /* @__PURE__ */ React6.createElement(Assistant, null)));
+  return /* @__PURE__ */ React6.createElement(AgentImportProvider, { api }, /* @__PURE__ */ React6.createElement("section", { className: "flex flex-col gap-5 p-4" }, /* @__PURE__ */ React6.createElement("div", { className: "flex flex-col gap-1" }, /* @__PURE__ */ React6.createElement("h2", { className: "text-base font-semibold" }, t5("title")), /* @__PURE__ */ React6.createElement("p", { className: "text-sm text-muted-foreground" }, t5("intro"))), /* @__PURE__ */ React6.createElement(Assistant, null)));
 }
 function DialogBody({ onPending, onDone }) {
   const { value } = useImport();
@@ -1895,10 +2003,10 @@ function ImportDialog({ api, open, onOpenChange }) {
   }, []);
   const close = React6.useCallback(async (ask) => {
     if (ask && pending2.current) {
-      const yes = await ui4.confirmAction({
-        title: t4("closeConfirm.title"),
-        description: t4("closeConfirm.body"),
-        confirmLabel: t4("closeConfirm.yes"),
+      const yes = await ui5.confirmAction({
+        title: t5("closeConfirm.title"),
+        description: t5("closeConfirm.body"),
+        confirmLabel: t5("closeConfirm.yes"),
         destructive: true
       });
       if (!yes) return;
@@ -1908,11 +2016,11 @@ function ImportDialog({ api, open, onOpenChange }) {
   }, [onOpenChange]);
   return /* @__PURE__ */ React6.createElement(Dialog6, { open, onOpenChange: (next) => {
     if (!next) void close(true);
-  } }, /* @__PURE__ */ React6.createElement(DialogContent6, { style: { maxWidth: 720, maxHeight: "85vh", overflowY: "auto" } }, /* @__PURE__ */ React6.createElement(DialogHeader6, null, /* @__PURE__ */ React6.createElement(DialogTitle6, null, t4("title")), /* @__PURE__ */ React6.createElement(DialogDescription6, null, t4("dialogDescription"))), open && /* @__PURE__ */ React6.createElement(AgentImportProvider, { api }, /* @__PURE__ */ React6.createElement(DialogBody, { onPending: setPending2, onDone: () => void close(false) }))));
+  } }, /* @__PURE__ */ React6.createElement(DialogContent6, { style: { maxWidth: 720, maxHeight: "85vh", overflowY: "auto" } }, /* @__PURE__ */ React6.createElement(DialogHeader6, null, /* @__PURE__ */ React6.createElement(DialogTitle6, null, t5("title")), /* @__PURE__ */ React6.createElement(DialogDescription6, null, t5("dialogDescription"))), open && /* @__PURE__ */ React6.createElement(AgentImportProvider, { api }, /* @__PURE__ */ React6.createElement(DialogBody, { onPending: setPending2, onDone: () => void close(false) }))));
 }
 function ToolbarEntry({ api }) {
   const [open, setOpen] = React6.useState(false);
-  return /* @__PURE__ */ React6.createElement(React6.Fragment, null, /* @__PURE__ */ React6.createElement(Button8, { size: "sm", variant: "outline", className: "h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium", onClick: () => setOpen(true) }, /* @__PURE__ */ React6.createElement("svg", { viewBox: "0 0 24 24", className: "size-3.5", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, /* @__PURE__ */ React6.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React6.createElement("path", { d: "m7 10 5 5 5-5" }), /* @__PURE__ */ React6.createElement("path", { d: "M12 15V3" })), t4("open")), /* @__PURE__ */ React6.createElement(ImportDialog, { api, open, onOpenChange: setOpen }));
+  return /* @__PURE__ */ React6.createElement(React6.Fragment, null, /* @__PURE__ */ React6.createElement(Button8, { size: "sm", variant: "outline", className: "h-7 shrink-0 gap-1.5 px-2.5 text-[11.5px] font-medium", onClick: () => setOpen(true) }, /* @__PURE__ */ React6.createElement("svg", { viewBox: "0 0 24 24", className: "size-3.5", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, /* @__PURE__ */ React6.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React6.createElement("path", { d: "m7 10 5 5 5-5" }), /* @__PURE__ */ React6.createElement("path", { d: "M12 15V3" })), t5("open")), /* @__PURE__ */ React6.createElement(ImportDialog, { api, open, onOpenChange: setOpen }));
 }
 function RailEntry({ api }) {
   const [open, setOpen] = React6.useState(false);
@@ -1920,12 +2028,12 @@ function RailEntry({ api }) {
     "button",
     {
       type: "button",
-      "aria-label": t4("openIcon"),
+      "aria-label": t5("openIcon"),
       onClick: () => setOpen(true),
       className: "grid size-8 shrink-0 place-items-center rounded-lg text-muted-foreground transition-colors hover:bg-background hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
     },
     /* @__PURE__ */ React6.createElement("svg", { viewBox: "0 0 24 24", className: "size-4", fill: "none", stroke: "currentColor", strokeWidth: "2", strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true }, /* @__PURE__ */ React6.createElement("path", { d: "M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" }), /* @__PURE__ */ React6.createElement("path", { d: "m7 10 5 5 5-5" }), /* @__PURE__ */ React6.createElement("path", { d: "M12 15V3" }))
-  )), /* @__PURE__ */ React6.createElement(TooltipContent2, { side: "top", sideOffset: 6, className: "rounded-md bg-popover px-2 py-1 text-[11.5px] font-medium text-popover-foreground shadow-elev-2" }, t4("openIcon")))), /* @__PURE__ */ React6.createElement(ImportDialog, { api, open, onOpenChange: setOpen }));
+  )), /* @__PURE__ */ React6.createElement(TooltipContent2, { side: "top", sideOffset: 6, className: "rounded-md bg-popover px-2 py-1 text-[11.5px] font-medium text-popover-foreground shadow-elev-2" }, t5("openIcon")))), /* @__PURE__ */ React6.createElement(ImportDialog, { api, open, onOpenChange: setOpen }));
 }
 function OnboardingEntry({ api }) {
   const [open, setOpen] = React6.useState(false);
@@ -1936,18 +2044,18 @@ function OnboardingEntry({ api }) {
       className: "text-sm text-muted-foreground underline underline-offset-4 hover:text-foreground",
       onClick: () => setOpen(true)
     },
-    t4("openOnboarding")
+    t5("openOnboarding")
   ), /* @__PURE__ */ React6.createElement(ImportDialog, { api, open, onOpenChange: setOpen }));
 }
 function OpenBotEntry({ api }) {
   return /* @__PURE__ */ React6.createElement(
     OpenBotSource,
     {
-      label: t4("otherAgentSource.label"),
-      description: t4("otherAgentSource.description"),
-      skillLabel: t4("otherAgentSource.copySkill"),
-      skillCopied: t4("otherAgentSource.skillCopied"),
-      skillFailed: t4("otherAgentSource.copyFailed"),
+      label: t5("otherAgentSource.label"),
+      description: t5("otherAgentSource.description"),
+      skillLabel: t5("otherAgentSource.copySkill"),
+      skillCopied: t5("otherAgentSource.skillCopied"),
+      skillFailed: t5("otherAgentSource.copyFailed"),
       api
     }
   );

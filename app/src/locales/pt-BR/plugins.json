@@ -412,7 +412,20 @@
       "pickDescription": "Escolha um pacote de equipe ativado. Nada é instalado antes da última etapa do assistente.",
       "pickEmpty": "Nenhum pacote de equipe está ativado.",
       "pickBrowse": "Encontrar um em Plugins",
-      "pickLine": "{count, plural, one {# agente} other {# agentes}} · {installed, plural, =0 {ainda não configurado} one {em # projeto} other {em # projetos}}"
+      "pickLine": "{count, plural, one {# agente} other {# agentes}} · {installed, plural, =0 {ainda não configurado} one {em # projeto} other {em # projetos}}",
+      "roles": "Papéis",
+      "rolesHint": "definidos em um novo projeto que a equipe cria",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Pipelines",
+      "removePipelinesHint": "Seus pipelines vão junto com eles: {names}.",
+      "role": {
+        "code": "Programador",
+        "review": "Revisor",
+        "merge": "Integrador",
+        "research": "Pesquisa",
+        "doc": "Documentação",
+        "chore": "Tarefas diversas"
+      }
     }
   },
   "providersSettings": {

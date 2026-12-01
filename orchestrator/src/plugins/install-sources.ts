@@ -158,6 +158,10 @@ export type TeamPreview = {
   }>;
   /** Every secret name the agents and their MCP servers ask for, once each. */
   secretNames: string[];
+  /** The project roles it names (task role → the display name of its agent); set only when the assistant is asked. */
+  roles: Array<{ role: string; agent: string }>;
+  /** The pipelines it ships, created switched off: their name and step count. */
+  pipelines: Array<{ name: string; steps: number }>;
   warnings: string[];
 };
 
@@ -1153,8 +1157,14 @@ function teamPreview(document: TeamDocument): TeamPreview {
       routineNames: previewNames(agent.routines, 'name'),
     };
   });
+  const nameOf = new Map(document.agents.map((agent, i) => [agent.key, agents[i]!.displayName]));
+  const roles = Object.entries(document.roles ?? {}).flatMap(([role, key]) => (key ? [{ role, agent: nameOf.get(key) ?? key }] : []));
+  const pipelines = (document.pipelines ?? []).flatMap((p) => {
+    const name = plainText(p.name, PREVIEW_NAME_LENGTH);
+    return name ? [{ name, steps: p.steps.length }] : [];
+  });
   const warnings = (document.warnings ?? []).map((w) => plainText(w, 500)).filter(Boolean);
-  return { agents, secretNames: [...secrets].sort(), warnings };
+  return { agents, secretNames: [...secrets].sort(), roles, pipelines, warnings };
 }
 
 function dictationPreview(manifest: PluginManifest): PluginPreview['dictation'] {

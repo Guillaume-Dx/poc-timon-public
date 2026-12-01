@@ -49,6 +49,8 @@ export type PackInstallation = {
   project: string;
   installedAt: number;
   agents: Array<{ name: string }>;
+  /** The pipelines it created that still exist; absent from an older agent import. */
+  pipelines?: Array<{ id: string; name: string }>;
 };
 
 /** A pack whose only kind is `team`: a document, no code (the daemon's `isPureTeamPack`). */

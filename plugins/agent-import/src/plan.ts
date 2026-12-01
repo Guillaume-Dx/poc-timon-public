@@ -24,6 +24,7 @@ import { redactArgs, sanitizeUrl } from './redact.js';
 import { mapSchedule, type SourceSchedule } from './schedule-map.js';
 import { stripAllowedTools } from './skill-text.js';
 import { sourceRefAliases } from './source-ref.js';
+import { expandAgent, expandPipelines, type PackVariables } from './variables.js';
 
 /** The facades the engine uses, nothing more. */
 export type EngineContext = Pick<
@@ -81,9 +82,10 @@ export type TeamPlan = { groupKey: string; name: string; color: string | null; e
  * source says, MCP servers declared but not attached (off until the user
  * turns one on), no working folder and no backend or model from the pack
  * (shown as a suggestion), every agent on the target's project.
- * `project`: `null` while no target is chosen (a preview).
+ * `project`: `null` while no target is chosen (a preview). `variables`:
+ * replaced in the agents' texts (`variables.ts`), `agent.name` added per agent.
  */
-export type PackRules = { project: string | null };
+export type PackRules = { project: string | null; variables?: PackVariables };
 
 export type AgentPlan = {
   source: ManifestAgent;
@@ -351,11 +353,12 @@ export async function planImport(
   const plans: AgentPlan[] = [];
   /** What only the preview shows: a proposal and what this Timon lacks. */
   const extra = new Map<AgentPlan, { cwdSuggestion: string | null; backendMissing: boolean; modelMissing: boolean; activeRoutines: number }>();
-  for (const source of manifest.agents) {
-    const choice: AgentChoice | undefined = choices.get(source.sourceRef);
+  const unknownVariables = new Set<string>();
+  for (const raw of manifest.agents) {
+    const choice: AgentChoice | undefined = choices.get(raw.sourceRef);
     const notes: string[] = [];
-    const aliases = sourceRefAliases(sourceApp, source);
-    const found = await records.find(sourceApp, source.sourceRef, caller, aliases);
+    const aliases = sourceRefAliases(sourceApp, raw);
+    const found = await records.find(sourceApp, raw.sourceRef, caller, aliases);
     const record = found?.record ?? null;
     const current = record ? byName.get(lower(record.agent)) : undefined;
     const previous = record && current && current.mine ? record : null;
@@ -363,7 +366,7 @@ export async function planImport(
     let action: PreviewAgentAction = previous ? 'update' : 'create';
     let finalName = previous ? current!.name : '';
     if (!previous) {
-      let base = clipAgentName(`${prefix}.${source.key}`, AGENT_NAME_MAX_BYTES);
+      let base = clipAgentName(`${prefix}.${raw.key}`, AGENT_NAME_MAX_BYTES);
       if (choice?.name !== undefined) {
         const chosen = choice.name.normalize('NFC');
         if (validAgentName(chosen)) base = chosen;
@@ -384,6 +387,10 @@ export async function planImport(
       notes.push(`Already imported as ${finalName}: the name stays.`);
     }
     if (action !== 'skip') taken.add(lower(finalName));
+    // Once the name is known: a pack's texts may say it.
+    const cut: string[] = [];
+    const source = pack?.variables ? expandAgent(raw, { ...pack.variables, 'agent.name': finalName }, unknownVariables, cut) : raw;
+    if (cut.length > 0) notes.push(`${finalName}: ${listOf(cut)} grew past the length a pack may carry once its variables were replaced, and is cut to it.`);
 
     if (choice?.include === false) {
       action = 'skip';
@@ -632,9 +639,25 @@ export async function planImport(
     extra.set(agentPlan, { cwdSuggestion, backendMissing, modelMissing, activeRoutines });
   }
 
+  if (pack?.variables && manifest.pipelines?.length) {
+    // The install replaces them the same way (`pack.ts`): here for what the preview says.
+    const cut: string[] = [];
+    expandPipelines(manifest.pipelines, pack.variables, new Map(plans.map((p) => [p.source.key, p.finalName])), unknownVariables, cut);
+    if (cut.length > 0) warnings.push(`${listOf(cut)}: the prompt grew past the length a pack may carry once its variables were replaced, and is cut to it.`);
+  }
+
+  let unknown: ImportPreview['unknownVariables'];
+  if (unknownVariables.size > 0) {
+    const names = [...unknownVariables].slice(0, 10);
+    const more = unknownVariables.size > names.length;
+    unknown = { names, more, warning: `The pack writes ${listOf(names)}${more ? '…' : ''}: not a variable Timon knows, left as written.` };
+    warnings.push(unknown.warning);
+  }
+
   const preview: ImportPreview = {
     source: { app: sourceApp, exportedAt: manifest.source.exportedAt ?? null },
     warnings,
+    ...(unknown ? { unknownVariables: unknown } : {}),
     agents: plans.map((p): PreviewAgent => {
       const elements = Object.fromEntries(IMPORT_ELEMENTS.map((e) => [e, { count: p.counts[e], selected: p.selected[e] } satisfies PreviewElement]));
       const choice = choices.get(p.source.sourceRef);

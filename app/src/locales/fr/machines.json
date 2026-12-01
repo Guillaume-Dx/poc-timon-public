@@ -118,6 +118,35 @@
     },
     "localOnly": {
       "remoteSessions": "Ce sont les jetons d'API distante de cet ordinateur, pas ceux de la machine sur laquelle cette interface est basculée."
+    },
+    "sharing": {
+      "switch": "Partager le computer-use de cet ordinateur avec {name}",
+      "hint": "Permet aux agents de {name} de contrôler l'écran de cet ordinateur, seulement les agents et les applications listés ci-dessous. Désactivé par défaut ; vous pouvez l'arrêter à tout moment avec le bouton d'arrêt.",
+      "agentsTitle": "Agents de {name} autorisés à contrôler cet ordinateur",
+      "agentsHint": "Un agent a aussi besoin de l'application dans sa propre liste sur {name} : le mode le plus strict des deux s'applique.",
+      "noAgents": "Aucun agent n'est encore autorisé. Un agent qui en fait la demande apparaîtra ici, pour que vous l'autorisiez ou le refusiez.",
+      "noApps": "Aucune application pour l'instant : cet agent ne peut rien faire.",
+      "addAgentLabel": "Nom de l'agent",
+      "addAgentPlaceholder": "Nom de l'agent sur cette machine",
+      "addAgent": "Autoriser l'agent",
+      "removeAgent": "Retirer",
+      "addAppLabel": "Ajouter une application pour {agent}",
+      "addAppPlaceholder": "Nom de l'application",
+      "addApp": "Ajouter",
+      "removeApp": "Retirer {app}",
+      "modeFor": "Mode de {app}",
+      "modeForeground": "premier plan",
+      "modeBackground": "arrière-plan",
+      "request": "{agent} sur {machine} demande à contrôler {apps}",
+      "requestNoApp": "cet ordinateur",
+      "requestHint": "Autoriser l'ajoute à la liste ci-dessous, avec ces applications et ces modes. Vous pourrez le modifier ou le retirer plus tard.",
+      "requestBadge": "Demande de computer-use",
+      "allow": "Autoriser",
+      "refuse": "Refuser",
+      "allowed": "{agent} est autorisé.",
+      "refused": "{agent} a été refusé.",
+      "saveFailed": "Impossible d'enregistrer les réglages de partage.",
+      "answerFailed": "Impossible d'appliquer votre réponse : la demande a peut-être expiré."
     }
   }
 }

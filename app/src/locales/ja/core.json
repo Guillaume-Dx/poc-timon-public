@@ -1993,6 +1993,7 @@
     "effortNotApplied": "{backend} は思考レベル {effort} を受け付けませんでした: {reason}。モデルの既定レベルが適用されます。",
     "sessionlessTurn": "{backend} はセッションを保持しません。各メッセージは以前のターンなしで始まります。",
     "triggerCreatedUnattended": "この会話はバイパスで動作しているため、トリガー「{name}」をカードなしで作成しました。実行内容: {scripts}。トリガーページで確認するか、オフにしてください。",
+    "triggerCreatedUnattendedNoScript": "この会話はバイパスで動作しているため、トリガー「{name}」をカードなしで作成し、オンにしました。トリガーページで確認するか、オフにしてください。",
     "computerUseGranted": "この会話はバイパスモードで動作しているため、確認なしで {agent} のコンピューター操作を許可しました：{apps}。",
     "computerUseGrantedOff": "この会話はバイパスモードで動作しているため、確認なしで {agent} のコンピューター操作をオフにしました。",
     "askUserUnrenderable": "エージェントの質問フォームを表示できませんでした — {defect}",

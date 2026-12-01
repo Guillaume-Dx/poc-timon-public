@@ -35,6 +35,10 @@ export type TeamPreview = {
   }>;
   /** Every secret the agents and their MCP servers ask for, by name. */
   secretNames: string[];
+  /** The project roles it names (task role → agent display name); absent from older daemons. */
+  roles?: Array<{ role: string; agent: string }>;
+  /** The pipelines it ships, created off; absent from older daemons. */
+  pipelines?: Array<{ name: string; steps: number }>;
   warnings: string[];
 };
 

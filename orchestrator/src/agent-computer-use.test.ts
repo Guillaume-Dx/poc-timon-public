@@ -74,3 +74,26 @@ test('computer_use_apps takes bare names (the agent\'s default mode) and { app, 
   upsertAgent({ name, system_prompt: 'x', config: { backend: 'claude', computer_use: true, computer_use_mode: 'foreground' } });
   assert.deepEqual(getAgent(name)?.computer_use_apps, [{ app: 'Notes', mode: 'foreground' }, { app: 'Discord', mode: 'foreground' }]);
 });
+
+test('computer_use_machine is read back by the details and the list, kept by a save that omits it, and cleared by null', () => {
+  const name = 'cu-machine-roundtrip';
+  upsertAgent({ name, system_prompt: 'x', config: { backend: 'claude', computer_use: true } });
+  assert.equal(getAgent(name)?.computer_use_machine, null, 'absent = this machine');
+  upsertAgent({ name, system_prompt: 'x', config: { backend: 'claude', computer_use: true, computer_use_machine: 'dev-mac' } });
+  assert.equal(getAgent(name)?.computer_use_machine, 'dev-mac');
+  assert.equal(listAgents().find((agent) => agent.name === name)?.computer_use_machine, 'dev-mac');
+  upsertAgent({ name, system_prompt: 'x', config: { backend: 'claude', computer_use: true } });
+  assert.equal(getAgent(name)?.computer_use_machine, 'dev-mac', 'a save without the key keeps it');
+  upsertAgent({ name, system_prompt: 'x', config: { backend: 'claude', computer_use: true, computer_use_machine: null } });
+  assert.equal(getAgent(name)?.computer_use_machine, null, 'null points the agent back at its own machine');
+  assert.equal(listAgents().find((agent) => agent.name === name)?.computer_use_machine, null);
+});
+
+test('patchAgentConfig sets and clears computer_use_machine', async () => {
+  const { patchAgentConfig } = await import('./agent.js');
+  const name = 'cu-machine-patch';
+  upsertAgent({ name, system_prompt: 'x', config: { backend: 'claude' } });
+  assert.equal(patchAgentConfig(name, { computer_use_machine: 'dev-mac' }).computer_use_machine, 'dev-mac');
+  assert.equal(patchAgentConfig(name, { computer_use: true }).computer_use_machine, 'dev-mac', 'an unrelated patch keeps it');
+  assert.equal(patchAgentConfig(name, { computer_use_machine: '' }).computer_use_machine, null);
+});

@@ -3,6 +3,10 @@
  * 30/11/2026): created at once, its scripts fingerprinted and `approved_at`
  * stamped, when the mission runs in `bypassPermissions` AND its owner's account
  * holds `scripts:run`. Every other case keeps the card (202).
+ *
+ * The same mode for a trigger without a script: saved as asked and stamped
+ * `approved_at`, switched on by the agent, left on when the agent reshapes it.
+ * Every other mode keeps it off until the user switches it on.
  */
 import { createTestAccount } from '../../tests/helpers/accounts.js';
 import '../test-home.js';
@@ -128,4 +132,102 @@ test('still refused: a webhook source running a script, an anonymous request', a
   assert.equal(hook.status, 403);
   assert.equal((await create(null)).status, 401);
   assert.equal(triggerCount(), before);
+});
+
+const notifyAction = { type: 'notify', title: 'ping' };
+const createPlain = (as: string | null, extra: Json = {}) => api('POST', '/api/triggers', {
+  source: 'schedule', name: `plain ${randomUUID().slice(0, 8)}`, config: { cron: '*/5 7-22 * * *' }, actions: [notifyAction], ...extra,
+}, as);
+const threadEvents = (missionId: string, triggerId: string) => dbApi.listEvents(missionId)
+  .filter((e) => e.type === TRIGGER_CREATED_UNATTENDED_EVENT && (JSON.parse(e.payload) as { trigger_id: string }).trigger_id === triggerId);
+
+test('no-safeguard mission, no script: saved on, approved, kept by the boot sweep, told in the thread', async () => {
+  const created = await createPlain('bypass');
+  assert.equal(created.status, 201);
+  assert.equal(created.body.needs_activation, undefined);
+  assert.equal(created.body.created_unattended, true);
+  assert.match(String(created.body.message), /^Created and switched on without asking the user/);
+  const trigger = created.body.trigger as Json;
+  assert.equal(trigger.enabled, true);
+  assert.equal(trigger.created_by, 'agent');
+  const id = String(trigger.id);
+  assert.ok(typeof getTriggerRow(id)!.approved_at === 'number');
+  assert.ok(!disableUnapprovedAgentTriggers().some((t) => t.id === id));
+  assert.equal(getTriggerRow(id)!.enabled, 1);
+  const events = threadEvents(bypass, id);
+  assert.equal(events.length, 1);
+  assert.deepEqual((JSON.parse(events[0]!.payload) as { scripts: unknown[] }).scripts, []);
+});
+
+test('no-safeguard mission asking for it off: saved off, not approved, the message says so, nothing in the thread', async () => {
+  const plain = await createPlain('bypass', { enabled: false });
+  assert.equal(plain.status, 201);
+  assert.equal((plain.body.trigger as Json).enabled, false);
+  assert.match(String(plain.body.message), /^Created switched off, as asked/);
+  const plainId = String((plain.body.trigger as Json).id);
+  assert.equal(getTriggerRow(plainId)!.approved_at, null);
+  assert.equal(threadEvents(bypass, plainId).length, 0);
+
+  const scripted = await create('bypass', { enabled: false });
+  assert.equal(scripted.status, 201);
+  assert.equal((scripted.body.trigger as Json).enabled, false);
+  assert.match(String(scripted.body.message), /^Created switched off, as asked/);
+  assert.doesNotMatch(String(scripted.body.message), /switched on without/);
+  assert.equal(threadEvents(bypass, String((scripted.body.trigger as Json).id)).length, 0);
+});
+
+test('no-safeguard mission: switching on, and reshaping an enabled trigger, leave it on and approved', async () => {
+  const created = await createPlain('bypass', { enabled: false });
+  const id = String((created.body.trigger as Json).id);
+  const on = await api('PATCH', `/api/triggers/${id}`, { enabled: true }, 'bypass');
+  assert.equal(on.status, 200);
+  assert.equal((on.body.trigger as Json).enabled, true);
+  assert.ok(typeof getTriggerRow(id)!.approved_at === 'number');
+
+  const reshaped = await api('PATCH', `/api/triggers/${id}`, { actions: [{ ...notifyAction, title: 'pong' }] }, 'bypass');
+  assert.equal(reshaped.status, 200);
+  assert.equal(reshaped.body.needs_activation, undefined);
+  assert.equal((reshaped.body.trigger as Json).enabled, true);
+  assert.ok(typeof getTriggerRow(id)!.approved_at === 'number');
+  assert.ok(!disableUnapprovedAgentTriggers().some((t) => t.id === id));
+});
+
+test('no-safeguard mission, webhook: on at once, its secret shown once; unauthenticated still refused', async () => {
+  const hook = await api('POST', '/api/triggers', {
+    source: 'webhook', name: 'gh', slug: `bypass-plain-${randomUUID().slice(0, 8)}`, config: { auth: 'github' }, actions: [notifyAction],
+  }, 'bypass');
+  assert.equal(hook.status, 201);
+  assert.equal((hook.body.trigger as Json).enabled, true);
+  assert.equal(typeof hook.body.secret, 'string');
+  const open = await api('POST', '/api/triggers', {
+    source: 'webhook', name: 'open', slug: `bypass-open-${randomUUID().slice(0, 8)}`, config: { auth: 'none' }, actions: [notifyAction],
+  }, 'bypass');
+  assert.equal(open.status, 403);
+});
+
+test('any other mode: saved off and waiting for the user; reshaping an enabled trigger switches it off; switching on refused', async () => {
+  const created = await createPlain('auto');
+  assert.equal(created.status, 201);
+  assert.equal((created.body.trigger as Json).enabled, false);
+  assert.equal(created.body.needs_activation, true);
+  assert.equal(created.body.created_unattended, undefined);
+  const offId = String((created.body.trigger as Json).id);
+  assert.equal(getTriggerRow(offId)!.approved_at, null);
+  assert.equal((await api('PATCH', `/api/triggers/${offId}`, { enabled: true }, 'auto')).status, 403);
+
+  const enabled = await createPlain('bypass');
+  const id = String((enabled.body.trigger as Json).id);
+  const reshaped = await api('PATCH', `/api/triggers/${id}`, { actions: [{ ...notifyAction, title: 'other' }] }, 'auto');
+  assert.equal(reshaped.status, 200);
+  assert.equal(reshaped.body.needs_activation, true);
+  assert.equal((reshaped.body.trigger as Json).enabled, false);
+  assert.equal(getTriggerRow(id)!.approved_at, null);
+});
+
+test('anonymous: neither creates nor edits', async () => {
+  const enabled = await createPlain('bypass');
+  const id = String((enabled.body.trigger as Json).id);
+  assert.equal((await createPlain(null)).status, 401);
+  assert.equal((await api('PATCH', `/api/triggers/${id}`, { enabled: false }, null)).status, 401);
+  assert.equal(getTriggerRow(id)!.enabled, 1);
 });

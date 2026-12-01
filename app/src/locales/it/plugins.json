@@ -412,7 +412,20 @@
       "pickDescription": "Scegli un pacchetto team attivato. Nulla viene installato prima dell'ultimo passaggio dell'assistente.",
       "pickEmpty": "Nessun pacchetto team è attivato.",
       "pickBrowse": "Trovane uno in Plugin",
-      "pickLine": "{count, plural, one {# agente} other {# agenti}} · {installed, plural, =0 {non ancora installato} one {in # progetto} other {in # progetti}}"
+      "pickLine": "{count, plural, one {# agente} other {# agenti}} · {installed, plural, =0 {non ancora installato} one {in # progetto} other {in # progetti}}",
+      "roles": "Ruoli",
+      "rolesHint": "assegnati in un nuovo progetto creato dal team",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Pipeline",
+      "removePipelinesHint": "Le sue pipeline vengono rimosse con loro: {names}.",
+      "role": {
+        "code": "Sviluppatore",
+        "review": "Revisore",
+        "merge": "Integratore",
+        "research": "Ricerca",
+        "doc": "Documentazione",
+        "chore": "Attività varie"
+      }
     }
   },
   "providersSettings": {

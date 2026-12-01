@@ -3928,7 +3928,7 @@ export function ChatClient({
       ]);
       return;
     }
-    // A script trigger the agent created without a card (Bypass): what now runs
+    // A trigger the agent created switched on without a card (Bypass): what now runs
     // on the machine is said here, or nowhere in the conversation.
     if (meta.type === 'trigger_created_unattended') {
       const notice = triggerUnattendedNotice(payload as TriggerUnattendedPayload);

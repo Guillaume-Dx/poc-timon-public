@@ -312,3 +312,45 @@ export async function fetchComputerJournal(agent: string, limit = 50): Promise<C
     return null;
   }
 }
+
+/** A computer an agent can be sent to: what `GET /api/computer/hosts` lists. `status` is its desktop's own answer. */
+export interface ComputerHost {
+  id: string;
+  name: string;
+  platform: string;
+  online: boolean;
+  /** Null while the host is offline or said nothing readable. */
+  setup: ComputerSetup | null;
+  /** The human stop is in force on that computer. */
+  stopped: boolean;
+}
+
+/** Reads the hosts list defensively: anything unexpected is an empty list. */
+export function parseComputerHosts(raw: unknown): ComputerHost[] {
+  const list = raw && typeof raw === 'object' ? (raw as Record<string, unknown>).hosts : undefined;
+  if (!Array.isArray(list)) return [];
+  const out: ComputerHost[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const h = item as Record<string, unknown>;
+    if (typeof h.id !== 'string' || typeof h.name !== 'string') continue;
+    const online = h.online === true;
+    const setup = online && h.status && typeof h.status === 'object' ? parseComputerSetup(h.status) : null;
+    out.push({
+      id: h.id, name: h.name, platform: typeof h.platform === 'string' ? h.platform : '', online,
+      setup: setup && setup.reachable ? { ...setup, platform: setup.platform || (typeof h.platform === 'string' ? h.platform : '') } : null,
+      stopped: online && parseComputerStatus(h.status).stopped,
+    });
+  }
+  return out;
+}
+
+/** The computers this daemon's agents can control, or null when the list cannot be read. */
+export async function fetchComputerHosts(): Promise<ComputerHost[] | null> {
+  try {
+    const r = await fetch('/api/ui/computer/hosts', { cache: 'no-store' });
+    return r.ok ? parseComputerHosts(await r.json()) : null;
+  } catch {
+    return null;
+  }
+}

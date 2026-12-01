@@ -412,7 +412,20 @@
       "pickDescription": "Elige un pack de equipo activado. No se instala nada antes del último paso del asistente.",
       "pickEmpty": "Ningún pack de equipo está activado.",
       "pickBrowse": "Buscar uno en Plugins",
-      "pickLine": "{count, plural, one {# agente} other {# agentes}} · {installed, plural, =0 {aún sin instalar} one {en # proyecto} other {en # proyectos}}"
+      "pickLine": "{count, plural, one {# agente} other {# agentes}} · {installed, plural, =0 {aún sin instalar} one {en # proyecto} other {en # proyectos}}",
+      "roles": "Roles",
+      "rolesHint": "se asignan en un proyecto nuevo que crea el equipo",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Pipelines",
+      "removePipelinesHint": "Sus pipelines se van con ellos: {names}.",
+      "role": {
+        "code": "Programador",
+        "review": "Revisor",
+        "merge": "Integrador",
+        "research": "Investigación",
+        "doc": "Documentación",
+        "chore": "Tareas varias"
+      }
     }
   },
   "providersSettings": {

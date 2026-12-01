@@ -12,13 +12,14 @@ import React from 'react';
 import type { ComponentType, ReactNode } from 'react';
 import * as ui from '@timon/ui';
 import type { ClientContext } from '@timon-ai/sdk';
-import { ADD_TEAM_EVENT, type AddTeamRequest, type StageResponse } from './contract.js';
+import { ADD_TEAM_EVENT, type AddTeamRequest, type PackRolePreview, type StageResponse } from './contract.js';
 import { applySummary, failureOf } from './assistant-state.js';
 import {
   AgentCard, AgentImportProvider, CallFailure, Notice, WarningList, readJson, useImport,
 } from './client.js';
+import { roleLabel } from './role-label.js';
 import {
-  NO_WHERE, addTeamRequest, leftToDo, memoryBox, packTarget, requestTeamPicker, withMemories, type LeftToDo, type TeamWhere,
+  NO_WHERE, addTeamRequest, leftToDo, memoryBox, packRoles, packTarget, requestTeamPicker, unknownList, withMemories, type LeftToDo, type TeamWhere,
 } from './team-state.js';
 import messages from './messages.json';
 
@@ -179,6 +180,31 @@ function Choice({ kind, where, title, hint, icon, onPick, children }: {
   );
 }
 
+/**
+ * The project roles the pack names: a box on a new project (ticked, as the
+ * daemon decides for a project without roles), a line elsewhere, where the
+ * assistant sets none.
+ */
+function RolesBox({ where, roles, disabled, onToggle }: {
+  where: TeamWhere;
+  roles: readonly PackRolePreview[];
+  disabled: boolean;
+  onToggle: (on: boolean) => void;
+}) {
+  const id = React.useId();
+  const list = roles.map((r) => t('team.roles.held', { role: roleLabel(r.role), agent: r.agent })).join(' · ');
+  if (where.kind !== 'new-project') return <p className="text-xs text-muted-foreground">{t('team.roles.notHere', { roles: list })}</p>;
+  return (
+    <label htmlFor={id} className="flex cursor-pointer items-start gap-3 rounded-lg bg-muted/40 p-3">
+      <input id={id} type="checkbox" className="mt-0.5 accent-primary" checked={where.roles} disabled={disabled} onChange={(event) => onToggle(event.target.checked)} />
+      <span className="flex min-w-0 flex-col gap-0.5">
+        <span className="text-sm font-medium">{t('team.roles.set')}</span>
+        <span className="text-xs text-muted-foreground">{list}</span>
+      </span>
+    </label>
+  );
+}
+
 function WhereStep({ where, onChange, onCancel, onNext }: {
   where: TeamWhere;
   onChange: (where: TeamWhere) => void;
@@ -187,6 +213,7 @@ function WhereStep({ where, onChange, onCancel, onNext }: {
 }) {
   const { value, controls } = useImport();
   const projects = value.preview?.projects ?? [];
+  const roles = value.preview?.roles ?? [];
   const id = React.useId();
   const set = (patch: Partial<TeamWhere>) => onChange({ ...where, ...patch });
   return (
@@ -251,6 +278,7 @@ function WhereStep({ where, onChange, onCancel, onNext }: {
           </div>
         </Choice>
       </ul>
+      {roles.length > 0 && <RolesBox where={where} roles={roles} disabled={value.busy} onToggle={(on) => set({ roles: on })} />}
       {controls.pack && (
         <p className="text-xs text-muted-foreground">{t('team.where.prefix', { prefix: `${controls.pack.prefix}.` })}</p>
       )}
@@ -268,7 +296,9 @@ function AgentsStep({ onBack }: { onBack?: () => void }) {
   const { included } = applySummary(preview, value.choices);
   const memories = memoryBox(preview, value.choices);
   const id = React.useId();
-  const warnings = preview?.warnings ?? [];
+  const unknown = preview?.unknownVariables;
+  // Said below in the assistant's own words.
+  const warnings = (preview?.warnings ?? []).filter((w) => w !== unknown?.warning);
   return (
     <div className="flex flex-col gap-4">
       {memories.count > 0 && (
@@ -286,6 +316,12 @@ function AgentsStep({ onBack }: { onBack?: () => void }) {
             <span className="text-xs text-muted-foreground">{t('team.memoriesHint')}</span>
           </span>
         </label>
+      )}
+      {unknown && (
+        <div className="flex flex-col gap-1 rounded-md bg-amber-500/10 p-3">
+          <span className="text-sm font-medium">{t('team.variables.title')}</span>
+          <span className="text-xs text-muted-foreground">{t('team.variables.body', { names: unknownList(unknown) })}</span>
+        </div>
       )}
       {warnings.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-md bg-amber-500/10 p-3">
@@ -342,6 +378,7 @@ function DoneStep({ name, onClose, navigate }: { name: string; onClose: () => vo
   const leftOut = result.agents.filter((a) => a.status === 'skipped').length;
   const failed = result.agents.filter((a) => a.status === 'failed');
   const todo = leftToDo(result, value.preview, value.choices);
+  const pack = result.pack;
   const where = [
     result.pack ? t('team.installedIn', { project: result.pack.project }) : null,
     installed.map((a) => a.agent ?? a.displayName).join(', ') || null,
@@ -364,6 +401,28 @@ function DoneStep({ name, onClose, navigate }: { name: string; onClose: () => vo
         </Notice>
       )}
       <WarningList items={result.warnings} />
+      {pack && pack.roles.length > 0 && (
+        <p className="text-sm">{t('team.rolesSet', { roles: pack.roles.map(roleLabel).join(', ') })}</p>
+      )}
+      {pack && pack.pipelines.length > 0 && (
+        <div className="flex flex-col gap-1.5">
+          <span className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">{t('team.pipelines.title')}</span>
+          <ul className="flex flex-col gap-1">
+            {pack.pipelines.map((pipeline) => (
+              <li key={pipeline.id} className="flex flex-wrap items-center gap-3 py-1">
+                <span className="flex min-w-0 flex-1 items-center gap-2 text-sm">
+                  <span className="truncate">{pipeline.name}</span>
+                  <span className="shrink-0 rounded bg-muted px-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">{t('team.pipelines.off')}</span>
+                </span>
+                <Button size="sm" variant="outline" onClick={() => { onClose(); navigate(`/pipelines?pipeline=${encodeURIComponent(pipeline.id)}`); }}>
+                  {t('team.pipelines.open')}
+                </Button>
+              </li>
+            ))}
+          </ul>
+          <p className="text-xs text-muted-foreground">{t('team.pipelines.hint')}</p>
+        </div>
+      )}
       <div className="flex flex-col gap-1.5">
         <span className="text-xs font-semibold uppercase tracking-[0.1em] text-muted-foreground">{t('team.leftToDo')}</span>
         {todo.length > 0 ? (
@@ -415,7 +474,7 @@ function TeamBody({ api, request, name, navigate, onClose }: {
   }, [projects, where.project]);
 
   const next = async () => {
-    controls.setTarget(packTarget(where));
+    controls.setTarget(packTarget(where), packRoles(where));
     // A place the daemon refuses (a project name taken, an unknown workspace) keeps step 1 open, its reason shown.
     if (await controls.refresh()) setTab('agents');
   };

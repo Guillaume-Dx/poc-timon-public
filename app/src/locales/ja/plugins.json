@@ -412,7 +412,20 @@
       "pickDescription": "有効なチームパックを選んでください。アシスタントの最後のステップまで何もインストールされません。",
       "pickEmpty": "有効なチームパックはありません。",
       "pickBrowse": "プラグインで探す",
-      "pickLine": "{count, plural, other {# エージェント}} · {installed, plural, =0 {未設定} other {# プロジェクト}}"
+      "pickLine": "{count, plural, other {# エージェント}} · {installed, plural, =0 {未設定} other {# プロジェクト}}",
+      "roles": "ロール",
+      "rolesHint": "チームが作成する新しいプロジェクトで設定",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "パイプライン",
+      "removePipelinesHint": "そのパイプラインも一緒に削除されます: {names}。",
+      "role": {
+        "code": "コーダー",
+        "review": "レビュアー",
+        "merge": "マージ担当",
+        "research": "リサーチ",
+        "doc": "ドキュメント",
+        "chore": "雑務"
+      }
     }
   },
   "providersSettings": {

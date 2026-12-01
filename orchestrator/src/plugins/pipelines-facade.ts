@@ -3,11 +3,17 @@
  * by `deps_on` — and runs them. A run opens one Kanban task per step; the
  * dispatcher does the rest, exactly as for a pipeline run from the app.
  *
- * A pipeline belongs to the plugin that created it (owner `plugin:<id>`), in a
- * request as in a job. The plugin reads what the caller sees plus what it owns
- * and deletes only what it owns; anything else answers like a pipeline that
- * does not exist. Of a pipeline it does not own it sees the summary — name,
- * step count, the `{{input.x}}` keys — never the prompts.
+ * A pipeline created in a job, or in a request no person made (an agent, the
+ * daemon token), belongs to the plugin (owner `plugin:<id>`). One created in a
+ * person's request belongs to that person, as if they had made it on the
+ * Pipelines page: they see it, run it, delete it, and it counts against their
+ * share of the plugin's cap (`MAX_PLUGIN_PIPELINES` per owner), never against
+ * another account's. The row remembers the plugin (`plugin_id`), which keeps
+ * managing it in a job and in that person's requests, never in another's.
+ * The plugin reads what the caller sees plus what it holds and deletes only
+ * what it holds; anything else answers like a pipeline that does not exist.
+ * Of a pipeline it does not hold it sees the summary — name, step count, the
+ * `{{input.x}}` keys — never the prompts.
  *
  * "What the caller sees" is the routes' rule (`pipelineVisibleTo`, TODO #854),
  * not the other automation facades': a system pipeline (owner NULL, the seeded
@@ -46,6 +52,7 @@ import {
   ownedByPlugin, PluginAutomationError, pluginOwnerOf, visibleTo, type AutomationCaller,
 } from './automation-scope.js';
 import { emitAutomationEvent } from './automation-events.js';
+import { pluginCallByPerson } from './als.js';
 import { assertSpawnAllowed, PluginPolicyError } from './policy.js';
 
 import type {
@@ -71,7 +78,7 @@ export type PipelineCallerScope = AutomationCaller & {
   unattended: boolean;
 };
 
-/** Pipelines one plugin owns at once. */
+/** Pipelines one plugin holds at once for one owner: itself, or each person it created them for. */
 export const MAX_PLUGIN_PIPELINES = 50;
 export const MAX_PIPELINE_STEPS = 25;
 /** Serialised size of a run's input. */
@@ -108,13 +115,27 @@ function inputsOf(definition: PipelineDefinition): string[] {
   return [...keys].sort();
 }
 
+/** Created by `pluginId`: owned by it, or made for a person in their request. */
+const createdBy = (pluginId: string, p: Pick<Pipeline, 'owner_user_id' | 'plugin_id'>): boolean =>
+  p.plugin_id === pluginId || ownedByPlugin({ pluginId }, p.owner_user_id);
+
+/**
+ * The plugin manages this pipeline in this call: its own, or one it made for a
+ * person — in a job, or in that person's request, never in another account's.
+ */
+function heldBy(caller: AutomationCaller, p: Pick<Pipeline, 'owner_user_id' | 'plugin_id'>): boolean {
+  if (ownedByPlugin(caller, p.owner_user_id)) return true;
+  if (p.plugin_id !== caller.pluginId) return false;
+  return caller.job || (caller.viewer !== null && p.owner_user_id === caller.viewer.id);
+}
+
 /** A pipeline as `pluginId` sees it. Also what the lifecycle events carry. */
-export function pipelineView(p: Pipeline, pluginId: string): PluginPipeline | PluginOwnPipeline {
+export function pipelineView(p: Pipeline, pluginId: string, held = createdBy(pluginId, p)): PluginPipeline | PluginOwnPipeline {
   const base = {
     id: p.id, name: p.name, description: p.description, stepCount: p.definition.steps.length,
     inputs: inputsOf(p.definition), createdAt: p.created_at, updatedAt: p.updated_at,
   };
-  if (!ownedByPlugin({ pluginId }, p.owner_user_id)) return { ...base, mine: false };
+  if (!held) return { ...base, mine: false };
   const steps = p.definition.steps.map((s): PluginPipelineStep => ({
     id: s.id, agent: s.agent, prompt: s.prompt,
     ...(s.type ? { type: s.type } : {}),
@@ -130,8 +151,8 @@ export function pipelineView(p: Pipeline, pluginId: string): PluginPipeline | Pl
  * a system row from anyone but a superadmin: routines, triggers and workflows
  * keep that rule.
  */
-function pipelineInView(caller: AutomationCaller, p: Pick<Pipeline, 'owner_user_id'>): boolean {
-  if (ownedByPlugin(caller, p.owner_user_id)) return true;
+function pipelineInView(caller: AutomationCaller, p: Pick<Pipeline, 'owner_user_id' | 'plugin_id'>): boolean {
+  if (heldBy(caller, p)) return true;
   if (caller.job) return false;
   // A request always carries an account; without one, `pipelineVisibleTo` would read unscoped.
   if (!caller.viewer) return caller.superadmin;
@@ -141,7 +162,7 @@ function pipelineInView(caller: AutomationCaller, p: Pick<Pipeline, 'owner_user_
 export function pipelinesFor(caller: PipelineCallerScope): ScopedPipelines {
   const seen = (p: Pipeline | null | undefined): Pipeline | undefined =>
     p && pipelineInView(caller, p) ? p : undefined;
-  const summary = (p: Pipeline): PluginPipeline | PluginOwnPipeline => pipelineView(p, caller.pluginId);
+  const summary = (p: Pipeline): PluginPipeline | PluginOwnPipeline => pipelineView(p, caller.pluginId, heldBy(caller, p));
   const origin = { kind: 'plugin', id: caller.pluginId } as const;
 
   /** The owner of a run's tasks: the caller in a request, the plugin in a job. */
@@ -172,15 +193,19 @@ export function pipelinesFor(caller: PipelineCallerScope): ScopedPipelines {
           throw new PluginAutomationError('invalid', `step ${step.id}: unknown agent: ${step.agent}`);
         }
       }
-      if (listPipelines().filter((p) => ownedByPlugin(caller, p.owner_user_id)).length >= MAX_PLUGIN_PIPELINES) {
-        throw new PluginAutomationError('quota', `a plugin owns at most ${MAX_PLUGIN_PIPELINES} pipelines`);
+      // A person's request: theirs, as on the Pipelines page. Anything else: the plugin's.
+      const person = !caller.job && caller.viewer !== null && pluginCallByPerson() ? caller.viewer.id : null;
+      const owner = person ?? pluginOwnerOf(caller.pluginId);
+      if (listPipelines().filter((p) => createdBy(caller.pluginId, p) && p.owner_user_id === owner).length >= MAX_PLUGIN_PIPELINES) {
+        throw new PluginAutomationError('quota', `a plugin holds at most ${MAX_PLUGIN_PIPELINES} pipelines per owner`);
       }
       try {
         const created = createPipeline({
           name: parsed.data.name,
           description: parsed.data.description ?? null,
           definition: { steps: parsed.data.steps },
-          ownerUserId: pluginOwnerOf(caller.pluginId),
+          ownerUserId: owner,
+          pluginId: person ? caller.pluginId : null,
         });
         emitAutomationEvent({ kind: 'pipeline_created', pipeline: created, origin });
         return summary(created) as PluginOwnPipeline;
@@ -192,7 +217,7 @@ export function pipelinesFor(caller: PipelineCallerScope): ScopedPipelines {
     delete(id) {
       const p = typeof id === 'string' ? seen(getPipeline(id)) : undefined;
       if (!p) return false;
-      if (!ownedByPlugin(caller, p.owner_user_id)) {
+      if (!heldBy(caller, p)) {
         throw new PluginAutomationError('forbidden', `pipeline ${p.id} was not created by this plugin`);
       }
       deletePipeline(p.id);

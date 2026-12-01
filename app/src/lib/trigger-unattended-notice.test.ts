@@ -18,3 +18,10 @@ test('a long command is cut, and an unreadable payload still says something', ()
   assert.match(triggerUnattendedNotice({}), /\?/);
   assert.match(triggerUnattendedNotice({ name: 42, scripts: [{ command: 7 }] }), /\?/);
 });
+
+test('a trigger without a script: named, switched on, no command to list', () => {
+  const notice = triggerUnattendedNotice({ name: 'daily digest', scripts: [] });
+  assert.match(notice, /daily digest/);
+  assert.match(notice, /switched on/);
+  assert.ok(!notice.includes('?'));
+});

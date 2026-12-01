@@ -98,6 +98,8 @@ const MAC_KEYCODES: Record<string, number> = {
 const MAC_FLAGS: Record<Modifier, number> = { shift: 0x20000, ctrl: 0x40000, alt: 0x80000, meta: 0x100000 };
 /** Virtual key codes of the left-hand modifier keys. */
 const MAC_MODIFIER_KEYCODES: Record<Modifier, number> = { shift: 56, ctrl: 59, alt: 58, meta: 55 };
+/** System Events' names for the modifiers of a keystroke, which follows the keyboard layout. */
+const MAC_USING: Record<Modifier, string> = { shift: 'shift down', ctrl: 'control down', alt: 'option down', meta: 'command down' };
 
 const WIN_VK: Record<string, number> = {
   enter: 0x0d, tab: 0x09, escape: 0x1b, backspace: 0x08, delete: 0x2e, space: 0x20, left: 0x25, up: 0x26, right: 0x27, down: 0x28,
@@ -163,6 +165,7 @@ function run(argv) {
     }
     else if (step.t === 'text') events.keystroke(step.s);
     else if (step.t === 'keycode') events.keyCode(step.code);
+    else if (step.t === 'chord') events.keystroke(step.s, { using: step.using });
     else if (step.t === 'sleep') pause(step.ms);
   }
   return 'ok';
@@ -185,7 +188,8 @@ type MacStep =
   | { t: 'down' | 'up'; b: MouseButton; n: number }
   | { t: 'wheel'; dx: number; dy: number }
   | { t: 'key'; code: number; flags: number; down: boolean }
-  | { t: 'text'; s: string } | { t: 'keycode'; code: number } | { t: 'sleep'; ms: number };
+  | { t: 'text'; s: string } | { t: 'keycode'; code: number } | { t: 'sleep'; ms: number }
+  | { t: 'chord'; s: string; using: string[] };
 
 /** Pieces of text are typed by System Events; line breaks and tabs are real key presses. */
 function splitText(text: string): Array<{ text: string } | { control: 'enter' | 'tab' }> {
@@ -227,6 +231,12 @@ function macActionSteps(action: InputAction): MacStep[] {
       return splitText(action.text).map((piece): MacStep => 'text' in piece ? { t: 'text', s: piece.text } : { t: 'keycode', code: MAC_KEYCODES[piece.control]! });
     case 'key': {
       const { modifiers, key } = parseKeys(action.keys);
+      // A character key goes by the character, through the current keyboard layout: key codes are
+      // physical positions, and on an AZERTY Mac the code of "a" is the Q key, so cmd+a quit the app
+      // (live test, 30/11). Named keys (Enter, arrows, F1…) and space sit at the same place everywhere.
+      if (key.length === 1 && key !== ' ' && modifiers.length > 0) {
+        return [{ t: 'chord', s: key === '+' ? '+' : key, using: modifiers.map((modifier) => MAC_USING[modifier]) }];
+      }
       const code = MAC_KEYCODES[key];
       if (code === undefined) throw new ComputerCommandError(`Unsupported key "${key}".`);
       const held: Modifier[] = key === '+' && !modifiers.includes('shift') ? [...modifiers, 'shift'] : [...modifiers];

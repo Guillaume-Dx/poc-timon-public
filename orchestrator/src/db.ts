@@ -1636,6 +1636,10 @@ CREATE TABLE IF NOT EXISTS computer_journal (
 );
 CREATE INDEX IF NOT EXISTS idx_computer_journal_agent ON computer_journal(agent, id DESC);
 `);
+// The machine a command came from, when it was driven from another daemon of the fleet (NULL = this machine's own agents).
+if (!(db.prepare(`PRAGMA table_info(computer_journal)`).all() as { name: string }[]).some((c) => c.name === 'origin')) {
+  db.exec(`ALTER TABLE computer_journal ADD COLUMN origin TEXT`);
+}
 
 // secu-9 — who acted when it was not a person: 'daemon' (daemon-token, i.e.
 // the CLI or the dispatcher), 'api-token' (a spawned agent), NULL (a browser
@@ -1800,6 +1804,9 @@ function pruneApprovalRules(): number {
 pruneApprovalRules();
 const pipelineLaterCols = (db.prepare(`PRAGMA table_info(pipelines)`).all() as { name: string }[]).map((c) => c.name);
 if (!pipelineLaterCols.includes('owner_user_id')) db.exec(`ALTER TABLE pipelines ADD COLUMN owner_user_id TEXT`);
+// The plugin that created a pipeline for a person (`ctx.pipelines.create` in their
+// request): the person owns it, the plugin still manages it. NULL otherwise.
+if (!pipelineLaterCols.includes('plugin_id')) db.exec(`ALTER TABLE pipelines ADD COLUMN plugin_id TEXT`);
 const pipelineRunLaterCols = (db.prepare(`PRAGMA table_info(pipeline_runs)`).all() as { name: string }[]).map((c) => c.name);
 if (!pipelineRunLaterCols.includes('owner_user_id')) db.exec(`ALTER TABLE pipeline_runs ADD COLUMN owner_user_id TEXT`);
 // The plugin that started the run through `ctx.pipelines.run`, whoever owns its
@@ -2975,6 +2982,8 @@ export type PipelineRow = {
   definition: string;
   /** The account (or `plugin:<id>`) that created it; NULL = made before owners existed. */
   owner_user_id?: string | null;
+  /** The plugin that created it for a person (`ctx.pipelines.create` in their request). */
+  plugin_id?: string | null;
   created_at: number;
   updated_at: number;
 };
@@ -5653,11 +5662,14 @@ export interface ComputerJournalInput {
   args: Record<string, unknown>;
   result: string;
   duration_ms: number;
+  /** The fleet machine (its name here) the command was relayed from; absent for a local agent. */
+  origin?: string | null;
 }
 export interface ComputerJournalRow {
   id: number;
   at: number;
   agent: string;
+  origin: string | null;
   mission_id: string | null;
   command: string;
   args: Record<string, unknown>;
@@ -8968,9 +8980,9 @@ export const dbApi = {
   // ── pipelines (declarative → auto-wired Kanban tasks) ─────────────────────
   insertPipeline(row: PipelineRow): void {
     db.prepare(
-      `INSERT INTO pipelines (id, name, description, definition, owner_user_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-    ).run(row.id, row.name, row.description, row.definition, row.owner_user_id ?? null, row.created_at, row.updated_at);
+      `INSERT INTO pipelines (id, name, description, definition, owner_user_id, plugin_id, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+    ).run(row.id, row.name, row.description, row.definition, row.owner_user_id ?? null, row.plugin_id ?? null, row.created_at, row.updated_at);
   },
   updatePipeline(id: string, fields: Partial<Pick<PipelineRow, 'name' | 'description' | 'definition'>>): void {
     db.prepare(
@@ -10689,17 +10701,17 @@ export const dbApi = {
   /** Append one computer-use command to the journal, then drop what exceeds the last `keep` rows. */
   recordComputerJournal(entry: ComputerJournalInput, keep = COMPUTER_JOURNAL_KEEP): void {
     db.prepare(
-      `INSERT INTO computer_journal (at, agent, mission_id, command, args, result, duration_ms)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO computer_journal (at, agent, mission_id, command, args, result, duration_ms, origin)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
     ).run(entry.at ?? Date.now(), entry.agent, entry.mission_id ?? null, entry.command,
-      JSON.stringify(entry.args), entry.result, Math.max(0, Math.round(entry.duration_ms)));
+      JSON.stringify(entry.args), entry.result, Math.max(0, Math.round(entry.duration_ms)), entry.origin ?? null);
     db.prepare(`DELETE FROM computer_journal WHERE id <= (SELECT MAX(id) FROM computer_journal) - ?`).run(keep);
   },
 
   /** The journal of one agent, most recent first. */
   listComputerJournal(agent: string, limit = 50): ComputerJournalRow[] {
     const rows = db.prepare(
-      `SELECT id, at, agent, mission_id, command, args, result, duration_ms
+      `SELECT id, at, agent, origin, mission_id, command, args, result, duration_ms
          FROM computer_journal WHERE agent=? ORDER BY id DESC LIMIT ?`,
     ).all(agent, Math.max(1, Math.min(Math.trunc(limit) || 50, 500))) as Array<Omit<ComputerJournalRow, 'args'> & { args: string }>;
     return rows.map((row) => ({ ...row, args: JSON.parse(row.args) as Record<string, unknown> }));

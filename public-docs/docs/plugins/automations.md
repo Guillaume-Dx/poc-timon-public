@@ -26,6 +26,8 @@ Writing also lets you read. The powerful permissions — `routines:write`, `trig
 
 Whatever your plugin creates belongs to it: its owner is `plugin:<your-id>`, in a request as in a background job. You read what the caller can see plus what you own, and you change only what you own. Anything else answers as if it did not exist (`not_found`, `false` or `undefined`), or fails with `forbidden` when you can see it without having created it. Rows that belong to the system — the nightly backup, anything made before owners existed — are visible to a superadmin only and are never yours to change. Pipelines are the exception: a system pipeline such as `feature-flow` is one every account can read and run, so in a user's request you see and run it as that user can; a background job still does not see it, and you never change it.
 
+A pipeline you create in a request **a person** made is the other exception: it belongs to that person, as if they had made it on their Pipelines page, so they see, run and delete it. Your plugin still manages it (`mine` is true, you see its prompts and may delete it) in a background job and in that person's requests, never in another account's. In a request an agent or the daemon token made, the pipeline is your plugin's, as above.
+
 The tasks a routine opens, and what a trigger's actions create, belong to your plugin too. An `event` trigger therefore reacts to the objects your plugin owns, not to another account's tasks or missions; to react to a user's events, listen with `ctx.events.on` in the host half.
 
 In a request the caller's account needs the right the app would ask: `triggers:manage` for the trigger methods, `kanban:write` to create or update a routine or to run a pipeline, `workflows:run` to start a workflow. A request without an account is refused.
@@ -95,7 +97,7 @@ const run = await ctx.pipelines.run(pipeline.id, { feature: 'search' })
 const status = await ctx.pipelines.runStatus(run.runId)
 ```
 
-A run opens one task per step. In a request those tasks belong to the caller; in a job, to your plugin — and `runStatus` reads only those runs. Of a pipeline you do not own you see a summary (name, step count, the `{{input.x}}` keys), never its prompts. A step cannot carry extra skills, MCP servers or tools, nor a model or permission-mode override. Limits: 50 pipelines per plugin, 25 steps, 64 KiB of input, and 5 runs open at once — a run stays open while one of its tasks is pending or running (a blocked step keeps it open until resolved); a sixth is refused with a `quota` error. Deleting a pipeline deletes its run records, not their tasks.
+A run opens one task per step. In a request those tasks belong to the caller; in a job, to your plugin — and `runStatus` reads only those runs. Of a pipeline you do not own you see a summary (name, step count, the `{{input.x}}` keys), never its prompts. A step cannot carry extra skills, MCP servers or tools, nor a model or permission-mode override. Limits: 50 pipelines per plugin and per owner (your plugin itself, or each person you created pipelines for: one account never uses up another's), 25 steps, 64 KiB of input, and 5 runs open at once — a run stays open while one of its tasks is pending or running (a blocked step keeps it open until resolved); a sixth is refused with a `quota` error. Deleting a pipeline deletes its run records, not their tasks.
 
 ## Workflows
 

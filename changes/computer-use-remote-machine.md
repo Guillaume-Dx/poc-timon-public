@@ -1,0 +1,4 @@
+---
+type: added
+---
+An agent that runs on another Timon machine (a server, for example) can now control the screen of the computer you work on: in the agent's Computer use settings, choose **Control: this computer** or a connected computer (shown online or offline, with its own setup card), and on your computer turn on **Share the computer use of this computer with** that machine in Settings › Machines, then list the agents and applications it may drive, each with its own mode. When an agent you have not allowed asks, a card in Settings › Machines (and a notification) says "agent on machine asks to control application", and you answer Allow or Refuse. Both sides filter: the agent needs the application in its own list and your computer must allow it, with the stricter mode winning; Stop works from either side and resuming is only possible on your computer.

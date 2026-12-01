@@ -24,6 +24,14 @@ export function computerErrorBody(error: unknown): ApiErrorBody {
   return apiError('computer_command_failed', message, { detail: message });
 }
 
+/** What both "the desktop is not there" refusals start with: `isDesktopMissing` reads it back. */
+const NO_DESKTOP = 'Computer use is unavailable: the Timon desktop app must be running on the host machine.';
+
+/** True for the refusal of a command that found no desktop app at all (not one that found it not ready). */
+export function isDesktopMissing(error: unknown): boolean {
+  return error instanceof NativeComputerError && error.body.code === 'computer_unavailable' && error.body.error.startsWith(NO_DESKTOP);
+}
+
 export type ComputerProvider = { version: 1; origin: string; token: string; pid: number };
 export type ComputerActor = 'agent' | 'human';
 
@@ -148,7 +156,7 @@ export async function callNativeComputer(
   } = {},
 ): Promise<unknown> {
   const provider = readComputerProvider(options.home);
-  if (!provider) throw new NativeComputerError(apiError('computer_unavailable', 'Computer use is unavailable: the Timon desktop app must be running on the host machine. Ask the user to open it.'), 503);
+  if (!provider) throw new NativeComputerError(apiError('computer_unavailable', `${NO_DESKTOP} Ask the user to open it.`), 503);
   const typed = typeof args.text === 'string' ? [args.text] : [];
   let response: Response;
   try {
@@ -158,7 +166,7 @@ export async function callNativeComputer(
       redirect: 'error',
     });
   } catch {
-    throw new NativeComputerError(apiError('computer_unavailable', 'Computer use is unavailable: the Timon desktop app must be running on the host machine. Ask the user to reopen it.'), 503);
+    throw new NativeComputerError(apiError('computer_unavailable', `${NO_DESKTOP} Ask the user to reopen it.`), 503);
   }
   let body: { ok?: unknown; result?: unknown; error?: unknown; code?: unknown };
   try { body = await response.json() as typeof body; } catch { body = {}; }

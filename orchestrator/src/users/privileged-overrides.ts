@@ -570,6 +570,22 @@ export function bypassedRefusal(req: Request, refusal: string | null, target: st
   return null;
 }
 
+/**
+ * The screen control fields (`computer_use`, `computer_use_apps`,
+ * `computer_use_mode`) for a mission in `bypassPermissions`: the grant
+ * `computer_use_propose` already makes there without a card
+ * (computer-use/proposals.ts), so writing the same fields with `agent_update`
+ * or `agent_create` gets the same answer. It needs what that tool needs,
+ * `agents:manage`, on top of `bypassMissionGrant`. "All applications" is not
+ * covered: `personOnlyComputerRefusal` judges it apart, for a person only.
+ */
+export function bypassScreenGrantFor(req: Pick<Request, 'auth'>): boolean {
+  const auth = req.auth;
+  if (!auth || auth.kind !== 'api-token' || !auth.missionId) return false;
+  if (!requestHasPermission(req as Request, 'agents:manage')) return false;
+  return bypassMissionGrant(auth.missionId);
+}
+
 export type WideningRequest = {
   allowed_tools?: unknown;
   mcp_servers?: unknown;
@@ -577,6 +593,7 @@ export type WideningRequest = {
   computer_use?: unknown;
   computer_use_apps?: unknown;
   computer_use_mode?: unknown;
+  computer_use_machine?: unknown;
 };
 
 export type WideningGrant = {
@@ -587,7 +604,32 @@ export type WideningGrant = {
   /** As stored: bare names or `{ app, mode }` objects. */
   computer_use_apps?: readonly unknown[] | null;
   computer_use_mode?: string | null;
+  computer_use_machine?: string | null;
 } | null;
+
+/**
+ * A malformed screen control field, refused whoever calls: a grant lets a
+ * widening through, never a value the config cannot hold.
+ */
+function screenShapeRefusal(
+  wanted: WideningRequest,
+  labels: Partial<Record<keyof WideningRequest, string>>,
+): string | null {
+  const label = (key: keyof WideningRequest): string => labels[key] ?? key;
+  if (wanted.computer_use !== undefined && wanted.computer_use !== null && typeof wanted.computer_use !== 'boolean') {
+    return `${label('computer_use')} must be a boolean`;
+  }
+  const apps = wanted.computer_use_apps;
+  if (apps !== undefined && apps !== null
+    && (!Array.isArray(apps) || apps.some((entry) => typeof entry !== 'string' && !(entry && typeof entry === 'object' && typeof (entry as { app?: unknown }).app === 'string')))) {
+    return `${label('computer_use_apps')} must be an array of strings or { app, mode } objects`;
+  }
+  const mode = wanted.computer_use_mode;
+  if (mode !== undefined && mode !== null && mode !== 'foreground' && mode !== 'background') {
+    return `${label('computer_use_mode')} must be 'foreground' or 'background'`;
+  }
+  return null;
+}
 
 /**
  * The maintainer's decision of 08/11/2026: adding a tool to an agent, or
@@ -618,11 +660,13 @@ export function agentWideningRefusal(
     return asStringArray(value) ?? 'invalid';
   };
 
-  // Controlling the host's mouse and keyboard: only a person grants it.
+  const shape = screenShapeRefusal(wanted, labels);
+  if (shape) return shape;
+
+  // Controlling the host's mouse and keyboard: a person grants it, or a mission in bypassPermissions (agentWideningDenied).
   if (wanted.computer_use !== undefined && wanted.computer_use !== null) {
-    if (typeof wanted.computer_use !== 'boolean') return `${label('computer_use')} must be a boolean`;
-    if (wanted.computer_use && granted?.computer_use !== true) {
-      return `${label('computer_use')} turns on control of the host's mouse and keyboard: an agent's token cannot grant it, whatever its account holds. `
+    if (wanted.computer_use === true && granted?.computer_use !== true) {
+      return `${label('computer_use')} turns on control of the host's mouse and keyboard: an agent's token cannot grant it, whatever its account holds, unless its mission runs in bypassPermissions. `
         + 'A person turns it on from the Agents page of the app. Turning it off, or sending it unchanged, is accepted';
     }
   }
@@ -630,10 +674,7 @@ export function agentWideningRefusal(
   // The applications the agent may act in: an agent's token can keep or narrow the list, never add to it,
   // and never move an application from background to foreground (foreground takes the user's screen).
   const apps = wanted.computer_use_apps;
-  if (apps !== undefined && apps !== null) {
-    if (!Array.isArray(apps) || apps.some((entry) => typeof entry !== 'string' && !(entry && typeof entry === 'object' && typeof (entry as { app?: unknown }).app === 'string'))) {
-      return `${label('computer_use_apps')} must be an array of strings or { app, mode } objects`;
-    }
+  if (Array.isArray(apps)) {
     const grantedMode = granted?.computer_use_mode === 'background' ? 'background' : 'foreground';
     const held = new Map(storedComputerUseApps({ computer_use_apps: granted?.computer_use_apps as never, computer_use_mode: grantedMode })
       .map((entry) => [entry.app.toLowerCase(), entry.mode]));
@@ -641,22 +682,31 @@ export function agentWideningRefusal(
     for (const entry of storedComputerUseApps({ computer_use_apps: apps as never, computer_use_mode: grantedMode })) {
       const mode = held.get(entry.app.toLowerCase());
       if (mode === undefined) {
-        return `${label('computer_use_apps')} adds ${entry.app}: an agent's token cannot widen the applications an agent may control, whatever its account holds. `
+        return `${label('computer_use_apps')} adds ${entry.app}: an agent's token cannot widen the applications an agent may control, whatever its account holds, unless its mission runs in bypassPermissions. `
           + 'A person edits the list from the Agents page of the app. Removing entries, or sending the list unchanged, is accepted';
       }
       if (mode === 'background' && entry.mode === 'foreground') {
-        return `${label('computer_use_apps')} moves ${entry.app} from background to foreground: an agent's token cannot widen how an application is driven, whatever its account holds. `
+        return `${label('computer_use_apps')} moves ${entry.app} from background to foreground: an agent's token cannot widen how an application is driven, whatever its account holds, unless its mission runs in bypassPermissions. `
           + 'A person sets the mode from the Agents page of the app. Sending it unchanged, or moving it to background, is accepted';
       }
     }
   }
 
-  // The mode decides whether the agent may take the user's screen, mouse and keyboard: only a person changes it.
+  // The mode decides whether the agent may take the user's screen, mouse and keyboard: a person changes it, or a mission in bypassPermissions.
   if (wanted.computer_use_mode !== undefined && wanted.computer_use_mode !== null) {
-    if (wanted.computer_use_mode !== 'foreground' && wanted.computer_use_mode !== 'background') return `${label('computer_use_mode')} must be 'foreground' or 'background'`;
     const current = granted?.computer_use_mode === 'background' ? 'background' : 'foreground';
     if (wanted.computer_use_mode !== current) {
-      return `${label('computer_use_mode')} changes how the agent drives the screen: an agent's token cannot change it, whatever its account holds. `
+      return `${label('computer_use_mode')} changes how the agent drives the screen: an agent's token cannot change it, whatever its account holds, unless its mission runs in bypassPermissions. `
+        + 'A person sets it from the Agents page of the app. Sending it unchanged is accepted';
+    }
+  }
+
+  // Which computer the agent drives: only a person points an agent at another machine (or back at its own).
+  if (wanted.computer_use_machine !== undefined) {
+    const wantedMachine = typeof wanted.computer_use_machine === 'string' && wanted.computer_use_machine.trim() !== '' ? wanted.computer_use_machine.trim() : null;
+    const currentMachine = typeof granted?.computer_use_machine === 'string' && granted.computer_use_machine.trim() !== '' ? granted.computer_use_machine.trim() : null;
+    if (wantedMachine !== currentMachine) {
+      return `${label('computer_use_machine')} changes which computer the agent controls: an agent's token cannot change it, whatever its account holds. `
         + 'A person sets it from the Agents page of the app. Sending it unchanged is accepted';
     }
   }
@@ -733,24 +783,49 @@ export function personOnlyComputerDenied(
   return personOnlyComputerRefusal(wanted, granted, { person: isPersonAuth(req.auth) });
 }
 
+/** What an agent's token asks of the screen control fields beyond `granted`, as `agentWideningRefusal` words it. */
+function screenWideningRefusal(
+  wanted: WideningRequest,
+  granted: WideningGrant,
+  labels: Partial<Record<keyof WideningRequest, string>> = {},
+): string | null {
+  const { computer_use, computer_use_apps, computer_use_mode } = wanted;
+  return agentWideningRefusal({ computer_use, computer_use_apps, computer_use_mode }, granted, labels);
+}
+
+/**
+ * Whether a write of `wanted` widens the screen control fields past `granted`
+ * and goes through only by `bypassScreenGrantFor`: the route then leaves the
+ * `computer_use_granted` line in the mission's conversation, as
+ * `computer_use_propose` does.
+ */
+export function screenWideningBypassed(req: Request, wanted: WideningRequest, granted: WideningGrant): boolean {
+  if (!isAgentToken(req)) return false;
+  return screenWideningRefusal(wanted, granted) !== null && screenShapeRefusal(wanted, {}) === null && bypassScreenGrantFor(req);
+}
+
 /**
  * `agentWideningRefusal` for a request: null for anyone but an agent's token.
  * A mission in `bypassPermissions` may add tools and stdio servers
- * (`bypassMissionGrant`), never the screen control fields: they hand over the
- * user's own mouse and keyboard, which a shell does not.
+ * (`bypassMissionGrant`), and the screen control fields as
+ * `computer_use_propose` grants them there (`bypassScreenGrantFor`): its free
+ * shell already drives the screen. Each widening let through is audited.
  */
 export function agentWideningDenied(
   req: Request,
   wanted: WideningRequest,
   granted: WideningGrant,
-  labels?: Partial<Record<keyof WideningRequest, string>>,
+  labels: Partial<Record<keyof WideningRequest, string>> = {},
 ): string | null {
   if (!isAgentToken(req)) return null;
-  const refusal = agentWideningRefusal(wanted, granted, labels);
-  if (refusal === null) return null;
-  const { computer_use, computer_use_apps, computer_use_mode } = wanted;
-  const screen = agentWideningRefusal({ computer_use, computer_use_apps, computer_use_mode }, granted, labels);
-  return screen ?? bypassedRefusal(req, refusal, 'agent config');
+  const screen = screenWideningRefusal(wanted, granted, labels);
+  if (screen !== null) {
+    const shape = screenShapeRefusal(wanted, labels);
+    if (shape !== null || !bypassScreenGrantFor(req)) return shape ?? screen;
+    auditRequest(req, 'privileged.bypass_granted', `agent config — mission ${req.auth?.missionId ?? 'unknown'} in bypassPermissions — ${screen}`);
+  }
+  const rest = agentWideningRefusal({ ...wanted, computer_use: undefined, computer_use_apps: undefined, computer_use_mode: undefined }, granted, labels);
+  return bypassedRefusal(req, rest, 'agent config');
 }
 
 /**

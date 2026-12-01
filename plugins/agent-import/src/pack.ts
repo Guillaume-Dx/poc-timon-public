@@ -15,7 +15,13 @@
  *    staged again is an update;
  *  - **a target**: an existing project, a new one, or a new one in a
  *    workspace. Its agents get that project, whose folder is theirs: a pack
- *    never names a folder.
+ *    never names a folder;
+ *  - **roles, variables and pipelines** (all optional in the document): the
+ *    project roles it names are set only when asked, and by default only on a
+ *    project without any role, so a role is never replaced silently; its
+ *    texts' `{{project.name}}`-style variables are replaced at install
+ *    (`variables.ts`); its pipelines are created once its agents exist, run
+ *    only when somebody runs them, and are removed with its agents.
  *
  * Each agent's import record keeps the pack, version, author and
  * installation it comes from (`records.ts`): `GET packs` lists them, and
@@ -43,12 +49,13 @@ import { zipSync } from 'fflate';
 import * as z from 'zod/mini';
 import type { PluginContext } from '@timon-ai/sdk';
 import type {
-  AgentImportErrorCode, ApplyResponse, ImportOptions, PackInstallation, PackPreview, PackRemoveRequest, PackRemoveResponse,
-  PackStageRequest, PackTarget,
+  AgentImportErrorCode, ApplyResponse, ImportOptions, PackInstallation, PackPipelinePreview, PackPreview, PackRemoveRequest,
+  PackRemoveResponse, PackRolePreview, PackStageRequest, PackTarget,
 } from './contract.js';
-import { MANIFEST_FILE, ManifestError, parseManifestText, type AgentImportManifest } from './manifest.js';
+import { MANIFEST_FILE, ManifestError, parseManifestText, TASK_ROLES, type AgentImportManifest } from './manifest.js';
 import { slugPrefix } from './plan.js';
 import type { Records } from './records.js';
+import { expandPipelines, type PackVariables } from './variables.js';
 
 const INSTALL_PREFIX = 'pack-install:';
 /** Name prefixes the import accepts (`ImportOptions.prefix`). */
@@ -74,6 +81,8 @@ const InstallationSchema = z.strictObject({
   target: z.enum(TARGET_KINDS),
   sha256: z.string(),
   installedAt: z.number(),
+  /** The pipelines it created: removed with its agents, replaced by an update. Absent on older records. */
+  pipelines: z.optional(z.array(z.string())),
 });
 export type InstallationRecord = z.infer<typeof InstallationSchema>;
 
@@ -186,6 +195,144 @@ export function packOptions(options: ImportOptions, pack: PackPreview): ImportOp
 }
 
 type ProjectsCtx = Pick<PluginContext, 'projects'>;
+/** What an install touches besides the import itself. */
+export type PackCtx = Pick<PluginContext, 'projects' | 'pipelines' | 'user' | 'log'>;
+
+/**
+ * The values of the pack's variables for a project (`variables.ts`). Its
+ * name is the project's own, else the one `resolveTarget` will give it;
+ * `null` (no target chosen yet): the project's variables stay as written.
+ */
+export async function packVariables(ctx: ProjectsCtx, slug: string | null, target: PackTarget | undefined, pack: PackPreview): Promise<PackVariables> {
+  const team = pack.label ?? pack.id;
+  if (slug === null) return { 'team.name': team };
+  const project = await ctx.projects.get(slug);
+  const name = project ? project.name ?? slug : target?.kind === 'new-project' ? target.name ?? slug : team;
+  return { 'team.name': team, 'project.slug': slug, 'project.name': name };
+}
+
+const clip = (text: string): string => text.slice(0, 200);
+const messageOf = (err: unknown): string => clip(err instanceof Error ? err.message : 'unknown error');
+
+/**
+ * The project roles the document names, who would get each one, and whether
+ * the install sets it: the ones `asked`, else all of them on a project
+ * without any role. A workspace installation sets none, and the import may
+ * set them only on a project it registered (a superadmin aside): otherwise
+ * each one is listed unselected, with a word on where to set it.
+ * `names`: agent key → its Timon name.
+ */
+export async function planRoles(
+  ctx: Pick<PluginContext, 'projects' | 'user'>,
+  manifest: AgentImportManifest,
+  names: ReadonlyMap<string, string>,
+  project: string | null,
+  kind: PackTarget['kind'] | null,
+  asked: readonly string[] | undefined,
+  warnings: string[],
+): Promise<PackRolePreview[]> {
+  const named = TASK_ROLES.flatMap((role) => {
+    const key = manifest.roles?.[role];
+    return key ? [{ role, key }] : [];
+  });
+  if (named.length === 0) return [];
+  let current: Readonly<Partial<Record<string, { agent: string }>>> = {};
+  let settable = kind !== 'workspace';
+  if (!settable) warnings.push('This pack names project roles: a workspace installation sets none. Set them in the project\'s settings.');
+  const row = project !== null ? await ctx.projects.get(project) : undefined;
+  if (row) {
+    current = await ctx.projects.roles(row.slug);
+    if (settable && !row.mine && ctx.user()?.is_superadmin !== true) {
+      settable = false;
+      warnings.push('This pack names project roles, but the import sets roles only on a project it registered: set them in the project\'s settings.');
+    }
+  }
+  const empty = Object.keys(current).length === 0;
+  return named.map(({ role, key }) => ({
+    role,
+    agentKey: key,
+    agent: names.get(key) ?? key,
+    current: current[role]?.agent ?? null,
+    selected: settable && (asked ? asked.includes(role) : empty),
+  }));
+}
+
+/** The pipelines the document ships, their agents by Timon name. */
+export function planPipelines(manifest: AgentImportManifest, names: ReadonlyMap<string, string>): PackPipelinePreview[] {
+  return (manifest.pipelines ?? []).map((p) => ({
+    name: p.name,
+    steps: p.steps.length,
+    agents: [...new Set(p.steps.map((s) => names.get(s.agent) ?? s.agent))],
+  }));
+}
+
+/**
+ * After the import: the roles asked for, then the pipelines, each step on the
+ * agent its key became. An installation's previous pipelines are replaced. A
+ * refusal is a warning: the agents are installed already.
+ * `installed`: sourceRef → Timon name of every agent of the installation that
+ * still exists, so an update that leaves one out keeps what runs it.
+ */
+async function installExtras(
+  ctx: PackCtx,
+  manifest: AgentImportManifest,
+  options: ImportOptions,
+  installed: ReadonlyMap<string, string>,
+  project: string,
+  kind: PackTarget['kind'],
+  previous: readonly string[],
+  variables: PackVariables,
+): Promise<{ roles: string[]; pipelines: Array<{ id: string; name: string }>; warnings: string[] }> {
+  const warnings: string[] = [];
+  const names = new Map(manifest.agents.flatMap((a) => {
+    const name = installed.get(a.sourceRef);
+    return name ? [[a.key, name] as const] : [];
+  }));
+
+  const roles: string[] = [];
+  for (const plan of await planRoles(ctx, manifest, names, project, kind, options.roles, warnings)) {
+    if (!plan.selected) continue;
+    const agent = names.get(plan.agentKey);
+    if (!agent) {
+      warnings.push(`Role ${plan.role}: its agent was not installed, the role is not set.`);
+      continue;
+    }
+    try {
+      await ctx.projects.setRole(project, plan.role, { agent });
+      roles.push(plan.role);
+    } catch (err) {
+      warnings.push(`Role ${plan.role} could not be set: ${messageOf(err)}`);
+    }
+  }
+
+  for (const id of previous) {
+    try {
+      await ctx.pipelines.delete(id);
+    } catch (err) {
+      ctx.log.warn('a pipeline of a team pack could not be removed:', messageOf(err));
+    }
+  }
+  const pipelines: Array<{ id: string; name: string }> = [];
+  // The preview reported unknown placeholders and cut prompts already (`planImport`).
+  for (const pipeline of expandPipelines(manifest.pipelines ?? [], variables, names, new Set(), [])) {
+    const missing = pipeline.steps.find((s) => !names.has(s.agent));
+    if (missing) {
+      warnings.push(`Pipeline "${clip(pipeline.name)}": step ${missing.id} has no installed agent, not created.`);
+      continue;
+    }
+    try {
+      const made = await ctx.pipelines.create({
+        name: pipeline.name,
+        description: pipeline.description ?? null,
+        steps: pipeline.steps.map((s) => ({ ...s, agent: names.get(s.agent)! })),
+      });
+      pipelines.push({ id: made.id, name: made.name });
+    } catch (err) {
+      warnings.push(`Pipeline "${clip(pipeline.name)}" could not be created: ${messageOf(err)}`);
+    }
+  }
+  return { roles, pipelines, warnings };
+}
 
 /**
  * The project of a target. `create: false` (a preview) only checks it can be
@@ -232,13 +379,16 @@ export async function checkBeforeApply(ctx: Pick<PluginContext, 'plugins'>, pack
 
 /** Under the import lock: the installation is still free (or still there), the target is made, then the import runs. */
 export async function applyPack(
-  ctx: ProjectsCtx,
+  ctx: PackCtx,
   installations: Installations,
+  records: Records,
   owner: string,
   pack: PackPreview,
-  target: PackTarget | undefined,
-  run: (project: string) => Promise<ApplyResponse>,
+  manifest: AgentImportManifest,
+  options: ImportOptions,
+  run: (project: string, variables: PackVariables) => Promise<ApplyResponse>,
 ): Promise<ApplyResponse> {
+  const target = options.target;
   const before = await installations.get(owner, pack.id, pack.installation);
   if (pack.fresh && before) throw new PackError('already_installed', 'This installation was made meanwhile: open the team again.');
   if (!pack.fresh && !before) throw new PackError('not_found', 'This installation of the team no longer exists.');
@@ -253,8 +403,12 @@ export async function applyPack(
     project = await resolveTarget(ctx, target, pack, true);
     kind = target.kind;
   }
-  const result = await run(project);
+  const variables = await packVariables(ctx, project, target, pack);
+  const result = await run(project, variables);
+  let extras: Awaited<ReturnType<typeof installExtras>> = { roles: [], pipelines: [], warnings: [] };
   if (result.agents.some((a) => a.status === 'created' || a.status === 'updated')) {
+    const installed = new Map((await records.byPack(owner, pack.id, pack.installation)).map((r) => [r.sourceRef, r.agent] as const));
+    extras = await installExtras(ctx, manifest, options, installed, project, kind, before?.pipelines ?? [], variables);
     await installations.put({
       pack: pack.id,
       version: pack.version,
@@ -266,41 +420,81 @@ export async function applyPack(
       target: kind,
       sha256: pack.sha256,
       installedAt: Date.now(),
+      pipelines: extras.pipelines.map((p) => p.id),
     });
   }
   return {
     ...result,
-    pack: { id: pack.id, version: pack.version, author: pack.author, label: pack.label, installation: pack.installation, project },
+    warnings: [...result.warnings, ...extras.warnings],
+    pack: {
+      id: pack.id, version: pack.version, author: pack.author, label: pack.label, installation: pack.installation, project,
+      roles: extras.roles, pipelines: extras.pipelines,
+    },
   };
 }
 
 /** The account's installations, each with the agents it made that still exist. */
-export async function listInstallations(installations: Installations, records: Records, owner: string): Promise<PackInstallation[]> {
+export async function listInstallations(
+  ctx: Pick<PluginContext, 'pipelines' | 'log'>,
+  installations: Installations,
+  records: Records,
+  owner: string,
+): Promise<PackInstallation[]> {
+  const list = await installations.list(owner);
+  // One read for every installation; a pipeline deleted by hand is no longer listed.
+  let names = new Map<string, string>();
+  if (list.some((i) => i.pipelines?.length)) {
+    try {
+      names = new Map((await ctx.pipelines.list()).filter((p) => p.mine).map((p) => [p.id, p.name]));
+    } catch (err) {
+      ctx.log.warn('the pipelines of team packs could not be read:', messageOf(err));
+    }
+  }
   const out: PackInstallation[] = [];
-  for (const i of await installations.list(owner)) {
+  for (const i of list) {
     const agents = (await records.byPack(owner, i.pack, i.installation)).map((r) => ({ name: r.agent, sourceRef: r.sourceRef }));
+    const pipelines = (i.pipelines ?? []).flatMap((id) => {
+      const name = names.get(id);
+      return name !== undefined ? [{ id, name }] : [];
+    });
     out.push({
       id: i.pack, version: i.version, author: i.author, label: i.label, installation: i.installation,
-      project: i.project, target: i.target, sha256: i.sha256, installedAt: i.installedAt, agents,
+      project: i.project, target: i.target, sha256: i.sha256, installedAt: i.installedAt, agents, pipelines,
     });
   }
   return out;
 }
 
+/** Clears the roles `agents` hold on `slug`, a project the import registered only; a refusal is logged. */
+async function clearRoles(ctx: Pick<PluginContext, 'projects' | 'log'>, slug: string, agents: readonly string[]): Promise<void> {
+  const gone = new Set(agents.map((a) => a.toLowerCase()));
+  try {
+    const row = await ctx.projects.get(slug);
+    if (!row?.mine) return;
+    for (const [role, spec] of Object.entries(await ctx.projects.roles(row.slug))) {
+      if (spec && gone.has(spec.agent.toLowerCase())) await ctx.projects.setRole(row.slug, role, null);
+    }
+  } catch (err) {
+    ctx.log.warn('a role of a removed team pack could not be cleared:', messageOf(err));
+  }
+}
+
 /**
  * Forgets an installation. Its agents stay unless `removeAgents`: then each
- * one goes to the agent trash, where it can be restored — never purged.
+ * one goes to the agent trash, where it can be restored — never purged — and,
+ * on a project the import registered, a role one of them held is cleared: it
+ * would send the project's tasks to an agent in the trash. Its pipelines go
+ * either way: no installation would track them any more.
  */
 export async function removeInstallation(
-  ctx: Pick<PluginContext, 'agents' | 'log'>,
+  ctx: Pick<PluginContext, 'agents' | 'pipelines' | 'projects' | 'log'>,
   installations: Installations,
   records: Records,
   owner: string,
   request: PackRemoveRequest,
 ): Promise<PackRemoveResponse> {
-  if (!await installations.get(owner, request.pack, request.installation)) {
-    throw new PackError('not_found', 'No installation of this team has that number.');
-  }
+  const installation = await installations.get(owner, request.pack, request.installation);
+  if (!installation) throw new PackError('not_found', 'No installation of this team has that number.');
   const trashed: string[] = [];
   const failed: string[] = [];
   if (request.removeAgents === true) {
@@ -312,6 +506,15 @@ export async function removeInstallation(
         ctx.log.warn(`agent ${record.agent} of a team pack could not be moved to the trash:`, err instanceof Error ? err.message : 'unknown error');
         failed.push(record.agent);
       }
+    }
+    if (trashed.length > 0) await clearRoles(ctx, installation.project, trashed);
+  }
+  // Kept, they would outlive the record that names them: nothing could list or remove them as the pack's.
+  for (const id of installation.pipelines ?? []) {
+    try {
+      await ctx.pipelines.delete(id);
+    } catch (err) {
+      ctx.log.warn('a pipeline of a team pack could not be removed:', messageOf(err));
     }
   }
   // Kept while an agent is left behind: removing again tries those.

@@ -26,6 +26,7 @@ import { formatDateTime } from '@/lib/intl';
 import { settingsPath } from '@/lib/settings-path';
 import { onAddRequest, refreshFleet, takeAddRequest, updateFleetMachine, useFleet } from './fleet-store';
 import { StatusDot } from './status-dot';
+import { ComputerSharing } from './computer-sharing';
 
 const INPUT = 'h-8 w-full min-w-0 rounded-md border border-border bg-background px-2 text-[12.5px]';
 
@@ -240,6 +241,7 @@ function MachineRow({ machine, active }: { machine: FleetMachine; active: boolea
           </div>
         )}
       </div>
+      {mode !== 'confirm' && <ComputerSharing machine={machine} />}
       {mode === 'confirm' && (
         <div role="alertdialog" aria-label={t('machines.settings.remove')} className="space-y-2 rounded-md bg-destructive/10 px-3 py-2">
           <p className="text-[12px] leading-snug">{t('machines.settings.removeConfirm', { name: machine.name })}</p>

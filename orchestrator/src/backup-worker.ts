@@ -31,7 +31,11 @@ export type BackupReply =
 const RECEIPT = '.nightly-backup.receipt.json';
 const LOCK = '.nightly-backup.sqlite';
 const PARTIAL = /^(timon-\d{4}-\d{2}-\d{2}\.tar\.gz)(?:\.[\da-f-]{36})?\.partial$/;
-const READ_FLAGS = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const SAFE_FLAGS = (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const READ_FLAGS = constants.O_RDONLY | SAFE_FLAGS;
+// Windows' fsync is FlushFileBuffers, which refuses a handle opened read-only (EPERM).
+// Opening for writing writes nothing, so mtime and ctime stay as verified.
+const FLUSH_FLAGS = constants.O_RDWR | SAFE_FLAGS;
 type Receipt = {
   version: 1; instance: string; occurrence: number; startedAt: number;
   name: string; partial: string; bytes: number; sha256: string;
@@ -41,10 +45,10 @@ function exists(path: string): boolean {
   return !!lstatSync(path, { throwIfNoEntry: false });
 }
 
-function openRegular(path: string): number {
+function openRegular(path: string, flags = READ_FLAGS): number {
   const entry = lstatSync(path);
   if (!entry.isFile() || entry.nlink !== 1) throw new Error(`Not a regular backup file: ${path}`);
-  const fd = openSync(path, READ_FLAGS);
+  const fd = openSync(path, flags);
   const stat = fstatSync(fd);
   if (stat.isFile() && stat.nlink === 1 && stat.dev === entry.dev && stat.ino === entry.ino) return fd;
   closeSync(fd);
@@ -52,7 +56,7 @@ function openRegular(path: string): number {
 }
 
 function archiveDigest(path: string, bytes: number, flush = false): string {
-  const fd = openRegular(path);
+  const fd = openRegular(path, flush ? FLUSH_FLAGS : READ_FLAGS);
   try {
     const before = fstatSync(fd, { bigint: true });
     if (!Number.isSafeInteger(bytes) || bytes < 20 || before.size !== BigInt(bytes)) {
@@ -129,6 +133,22 @@ function publish(dir: string, partial: string, out: string): void {
   syncDir(dir);
 }
 
+/**
+ * Removes what a failed attempt left, unless its archive was already published
+ * (then the archive and its receipt stay, so a retry of the same occurrence
+ * recovers it). A receipt naming another attempt is not this one's to remove.
+ * Best effort: a leftover partial is removed by the next attempt.
+ */
+function discardAttempt(dir: string, instance: string, partialName: string, out: string): void {
+  if (exists(out)) return;
+  try {
+    rmSync(join(dir, partialName), { force: true });
+    if (readReceipt(dir, instance)?.partial === partialName) rmSync(join(dir, RECEIPT), { force: true });
+  } catch (err) {
+    console.error(`[routines] backup cleanup failed: ${(err as Error).message}`);
+  }
+}
+
 function performBackup(dir: string, request: BackupRequest): BackupReply {
   const { when, occurrence, retention, tarPin } = request;
   const instance = instanceId(TIMON_HOME);
@@ -179,14 +199,21 @@ function performBackup(dir: string, request: BackupRequest): BackupReply {
     return { state: 'failed', message: (err as Error).message, space };
   }
 
-  if (result.out !== partial) throw new Error('Export did not return the reserved backup path');
-  const sha256 = archiveDigest(partial, result.bytes, true);
-  // Persist proof before the rename so either side of it can be recovered.
-  if (occurrence !== null) {
-    writeReceipt(dir, { version: 1, instance, occurrence, startedAt: when, name, partial: partialName,
-      bytes: result.bytes, sha256 });
+  try {
+    if (result.out !== partial) throw new Error('Export did not return the reserved backup path');
+    const sha256 = archiveDigest(partial, result.bytes, true);
+    // Persist proof before the rename so either side of it can be recovered.
+    if (occurrence !== null) {
+      writeReceipt(dir, { version: 1, instance, occurrence, startedAt: when, name, partial: partialName,
+        bytes: result.bytes, sha256 });
+    }
+    publish(dir, partial, out);
+  } catch (err) {
+    // A failure here repeats on a retry, and each retry is a full export:
+    // this occurrence fails, the next one tries again.
+    discardAttempt(dir, instance, partialName, out);
+    return { state: 'failed', message: (err as Error).message };
   }
-  publish(dir, partial, out);
   try {
     // A backwards clock must not immediately prune the archive just published.
     if (listBackupArchives(dir)[0]?.name === name) prune();

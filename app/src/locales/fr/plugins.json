@@ -446,7 +446,20 @@
       "pickDescription": "Choisissez un pack d'équipe activé. Rien n'est installé avant la dernière étape de l'assistant.",
       "pickEmpty": "Aucun pack d'équipe n'est activé.",
       "pickBrowse": "En trouver un dans Plugins",
-      "pickLine": "{count, plural, one {# agent} other {# agents}} · {installed, plural, =0 {pas encore installé} one {dans # projet} other {dans # projets}}"
+      "pickLine": "{count, plural, one {# agent} other {# agents}} · {installed, plural, =0 {pas encore installé} one {dans # projet} other {dans # projets}}",
+      "roles": "Rôles",
+      "rolesHint": "attribués dans un nouveau projet créé par l'équipe",
+      "roleHeldBy": "{role} : {agent}",
+      "pipelines": "Pipelines",
+      "removePipelinesHint": "Ses pipelines partent avec eux : {names}.",
+      "role": {
+        "code": "Codeur",
+        "review": "Relecteur",
+        "merge": "Intégrateur",
+        "research": "Recherche",
+        "doc": "Documentation",
+        "chore": "Tâches diverses"
+      }
     }
   },
   "providersSettings": {

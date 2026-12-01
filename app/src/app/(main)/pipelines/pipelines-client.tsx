@@ -55,9 +55,15 @@ const STATUS_TONE: Record<string, string> = {
   BLOCKED: 'bg-destructive/10 text-destructive border-destructive/25',
 };
 
-export function PipelinesClient({ initialRun }: { initialRun?: string }) {
+/** The pipeline to show: the one asked for while the list holds it, else the first (a stale or deleted `?pipeline=` id included). */
+export function shownPipelineId(pipelines: ReadonlyArray<{ id: string }>, selectedId: string | null): string | null {
+  return pipelines.some((p) => p.id === selectedId) ? selectedId : pipelines[0]?.id ?? null;
+}
+
+/** `initialPipeline`: opened selected (a team pack's assistant links to the pipelines it created). */
+export function PipelinesClient({ initialRun, initialPipeline }: { initialRun?: string; initialPipeline?: string }) {
   const [pipelines, setPipelines] = useState<Pipeline[]>([]);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(initialPipeline ?? null);
   const [runDialog, setRunDialog] = useState<{ open: boolean; id: string } | null>(null);
   const [inputJson, setInputJson] = useState('{}');
   const [run, setRun] = useState<RunStatus | null>(null);
@@ -67,12 +73,13 @@ export function PipelinesClient({ initialRun }: { initialRun?: string }) {
     try {
       const r = await fetch('/api/ui/pipelines', { cache: 'no-store' });
       const j = await r.json();
-      setPipelines(j.pipelines || []);
-      if (!selectedId && j.pipelines?.length) setSelectedId(j.pipelines[0].id);
+      const list: Pipeline[] = j.pipelines || [];
+      setPipelines(list);
+      setSelectedId((id) => shownPipelineId(list, id));
     } catch (err) {
       toast.error((err as Error).message);
     }
-  }, [selectedId]);
+  }, []);
 
   const fetchRun = useCallback(async () => {
     if (!currentRunId) {

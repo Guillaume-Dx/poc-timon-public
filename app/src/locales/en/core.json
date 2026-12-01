@@ -1782,6 +1782,7 @@
     "effortNotApplied": "{backend} did not take the thinking level {effort}: {reason}. The model's default level applies.",
     "sessionlessTurn": "{backend} keeps no session: each message starts without the earlier turns.",
     "triggerCreatedUnattended": "Trigger “{name}” created without a card, since this conversation runs in Bypass. It runs {scripts}. Review it or switch it off on the Triggers page.",
+    "triggerCreatedUnattendedNoScript": "Trigger “{name}” created and switched on without a card, since this conversation runs in Bypass. Review it or switch it off on the Triggers page.",
     "computerUseGranted": "Computer use allowed for {agent} without asking, as this conversation runs in Bypass mode: {apps}.",
     "computerUseGrantedOff": "Computer use turned off for {agent} without asking, as this conversation runs in Bypass mode.",
     "askUserUnrenderable": "The agent's question form could not be displayed — {defect}",

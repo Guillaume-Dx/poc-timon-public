@@ -74,6 +74,60 @@ test('admission refuses every document the agent import refuses, so a pack plugi
 /** Characters a name must never bring to the install sheet: controls, bidi overrides, zero-width. */
 const HIDDEN = /[\p{Cc}\p{Cf}]/u;
 
+const step = (id: string, extra: Record<string, unknown> = {}) => ({ id, agent: AGENT.key, prompt: 'x', ...extra });
+const pipeline = (steps: unknown[], extra: Record<string, unknown> = {}) => ({ name: 'P', steps, ...extra });
+
+test('roles and pipelines: admission refuses every one the agent import refuses, and admits what it installs', () => {
+  const cases: Record<string, unknown> = {
+    'an orchestrator role': { ...DOC, roles: { orchestrator: AGENT.key } },
+    'an unknown role': { ...DOC, roles: { lead: AGENT.key } },
+    'a role on a key the document lacks': { ...DOC, roles: { code: 'ghost' } },
+    'a role that is not a key': { ...DOC, roles: { code: 'Editor One' } },
+    'roles that are a list': { ...DOC, roles: [AGENT.key] },
+    '21 pipelines (docs: 20)': { ...DOC, pipelines: Array.from({ length: 21 }, (_, i) => pipeline([step('a')], { name: `P${i}` })) },
+    '26 steps (docs: 25)': { ...DOC, pipelines: [pipeline(Array.from({ length: 26 }, (_, i) => step(`s${i}`)))] },
+    'no step': { ...DOC, pipelines: [pipeline([])] },
+    'two steps with one id': { ...DOC, pipelines: [pipeline([step('a'), step('a')])] },
+    'a step id with capitals': { ...DOC, pipelines: [pipeline([step('Draft')])] },
+    'a step on a key the document lacks': { ...DOC, pipelines: [pipeline([{ ...step('a'), agent: 'ghost' }])] },
+    'a dependency on a missing step': { ...DOC, pipelines: [pipeline([step('a', { deps_on: ['b'] })])] },
+    'a step depending on itself': { ...DOC, pipelines: [pipeline([step('a', { deps_on: ['a'] })])] },
+    'steps waiting for each other': { ...DOC, pipelines: [pipeline([step('a', { deps_on: ['b'] }), step('b', { deps_on: ['a'] })])] },
+    'a prompt of 20 001 characters': { ...DOC, pipelines: [pipeline([step('a', { prompt: 'x'.repeat(20_001) })])] },
+    'an orchestrator step type': { ...DOC, pipelines: [pipeline([step('a', { type: 'orchestrator' })])] },
+    'priority 6': { ...DOC, pipelines: [pipeline([step('a', { priority: 6 })])] },
+    'priority 2.5': { ...DOC, pipelines: [pipeline([step('a', { priority: 2.5 })])] },
+    'a blank name': { ...DOC, pipelines: [pipeline([step('a')], { name: '   ' })] },
+    'a step choosing a model': { ...DOC, pipelines: [pipeline([step('a', { model_override: 'opus' })])] },
+    'a step granting tools': { ...DOC, pipelines: [pipeline([step('a', { extra_allowed_tools: ['Bash'] })])] },
+  };
+  const offered: string[] = [];
+  for (const [name, document] of Object.entries(cases)) {
+    assert.ok(imported(document), `${name}: the import refuses it (the premise of the case)`);
+    if (admitted(document) === null) offered.push(name);
+  }
+  assert.deepEqual(offered, [], 'admitted, offered on the install sheet, then refused at pack/stage');
+
+  const most = { ...DOC, roles: { code: AGENT.key, review: AGENT.key }, pipelines: Array.from({ length: 20 }, (_, i) => pipeline(
+    Array.from({ length: 25 }, (_, j) => step(`s${j}`, { prompt: 'x'.repeat(20_000), ...(j ? { deps_on: [`s${j - 1}`] } : {}) })), { name: `P${i}` },
+  )) };
+  assert.equal(imported(most), null, 'one agent in two roles, 20 pipelines of 25 steps');
+  assert.equal(admitted(most), null);
+});
+
+test('a pipeline whose steps wait for each other is refused at admission and by the import, as the daemon refuses to create it', () => {
+  // pipelines.ts `validateDefinition` refuses a cycle: admitted, the pack installs with the pipeline silently missing.
+  const cycles: Record<string, unknown> = {
+    'two steps': { ...DOC, pipelines: [pipeline([step('a', { deps_on: ['b'] }), step('b', { deps_on: ['a'] })])] },
+    'three steps': { ...DOC, pipelines: [pipeline([step('a', { deps_on: ['c'] }), step('b', { deps_on: ['a'] }), step('c', { deps_on: ['b'] })])] },
+  };
+  const accepted = Object.entries(cycles).flatMap(([name, document]) => [
+    ...(imported(document) === null ? [`${name}: import`] : []),
+    ...(admitted(document) === null ? [`${name}: admission`] : []),
+  ]);
+  assert.deepEqual(accepted, []);
+});
+
 function sheet(): InstanceType<typeof PluginInstallSources> {
   const n = ++serial;
   const config = join(WORK, `config-${n}.json`);
@@ -94,13 +148,18 @@ test('every text of the install sheet\'s team is plain: no control, bidi or zero
       mcpServers: [{ name: `srv${spoof}`, transport: 'http', url: 'https://x.example.com/mcp', secretNames: ['TOKEN\u200B'] }],
     }],
     warnings: [`careful ${spoof}`],
+    roles: { review: AGENT.key },
+    pipelines: [{ name: `Ship ${spoof}`, steps: [{ id: 'a', agent: AGENT.key, prompt: 'x' }] }],
   };
   const team = sheet().stagePath(packDir(document)).team;
   assert.ok(team);
   const texts: string[] = [
     ...team.agents.flatMap((a) => [a.displayName, a.title ?? '', a.role ?? '', ...a.skillNames, ...a.mcpServerNames, ...a.routineNames]),
     ...team.secretNames, ...team.warnings,
+    ...team.roles.map((r) => r.agent), ...team.pipelines.map((p) => p.name),
   ];
+  assert.equal(team.roles.length, 1);
+  assert.equal(team.pipelines.length, 1);
   assert.deepEqual(texts.filter((s) => HIDDEN.test(s)).map((s) => JSON.stringify(s)), [], 'shown as written: a name can pass for another one');
 });
 

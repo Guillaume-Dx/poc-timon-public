@@ -412,7 +412,20 @@
       "pickDescription": "Wählen Sie ein aktiviertes Team-Paket. Vor dem letzten Schritt des Assistenten wird nichts installiert.",
       "pickEmpty": "Kein Team-Paket ist aktiviert.",
       "pickBrowse": "Eines in Plugins finden",
-      "pickLine": "{count, plural, one {# Agent} other {# Agenten}} · {installed, plural, =0 {noch nicht eingerichtet} one {in # Projekt} other {in # Projekten}}"
+      "pickLine": "{count, plural, one {# Agent} other {# Agenten}} · {installed, plural, =0 {noch nicht eingerichtet} one {in # Projekt} other {in # Projekten}}",
+      "roles": "Rollen",
+      "rolesHint": "in einem neuen Projekt gesetzt, das das Team anlegt",
+      "roleHeldBy": "{role}: {agent}",
+      "pipelines": "Pipelines",
+      "removePipelinesHint": "Seine Pipelines werden mit ihnen entfernt: {names}.",
+      "role": {
+        "code": "Entwickler",
+        "review": "Prüfer",
+        "merge": "Zusammenführer",
+        "research": "Recherche",
+        "doc": "Dokumentation",
+        "chore": "Kleinaufgaben"
+      }
     }
   },
   "providersSettings": {
