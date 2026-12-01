@@ -233,7 +233,9 @@ export async function runPluginStep(
     try {
       held = await bounded(() => registered.check(structuredClone(output[proof.field]), structuredClone(proof.settings ?? {})), registered.timeoutMs);
     } catch (err) {
-      if (!(err instanceof StepTimeout)) console.error(`[plugin-steps] proof ${proof.id} (plugin ${registered.pluginId}) of ${where} threw (code: proof_failed)`);
+      // A proof that misses its deadline had no answer in time, like a run.
+      if (err instanceof StepTimeout) return fail('timeout', output);
+      console.error(`[plugin-steps] proof ${proof.id} (plugin ${registered.pluginId}) of ${where} threw (code: proof_failed)`);
       return fail('proof_failed', output);
     }
     if (held !== true) return fail('proof_failed', output);

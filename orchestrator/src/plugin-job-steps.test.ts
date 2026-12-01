@@ -274,9 +274,27 @@ test('a run or a proof that holds the daemon\'s thread is interrupted at its dea
   const proofStartedAt = Date.now();
   assert.equal(await advancePluginJob(pluginJobOf(proof.root)), 'failed');
   assert.ok(Date.now() - proofStartedAt < 5_000);
-  assert.equal(dbApi.listPluginJobSteps(proof.root.id)[0]?.reason, 'proof_failed');
+  assert.equal(dbApi.listPluginJobSteps(proof.root.id)[0]?.reason, 'timeout');
   // The daemon goes on: a timer still fires.
   await new Promise((r) => setTimeout(r, 1));
+});
+
+test('a proof that answers after its deadline fails the step with a timeout, and its late answer is ignored', async () => {
+  reset();
+  let answered = false;
+  register(PASS, {
+    check: () => new Promise((r) => setTimeout(() => { answered = true; r(true); }, 1300)),
+    proofTimeoutMs: 1000,
+  });
+  const { root, dependent } = job();
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'failed');
+  await new Promise((r) => setTimeout(r, 500));
+  assert.equal(answered, true);
+  const [row] = dbApi.listPluginJobSteps(root.id);
+  assert.equal(row?.status, 'failed');
+  assert.equal(row?.reason, 'timeout');
+  assert.equal(taskDepsGate(dependent).ok, false);
+  assert.equal(await advancePluginJob(pluginJobOf(root)), 'failed');
 });
 
 test('a remote-writing kind writes only for a step a person\'s decision covers', async () => {
