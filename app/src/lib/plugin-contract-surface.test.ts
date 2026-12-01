@@ -30,6 +30,7 @@ import { ProviderRow } from '../components/provider-list/provider-row';
 import { useJobDialog } from '../plugins-client/kanban/job-dialog-context';
 import { usePublishDialog } from '../plugins-client/kanban/publish-dialog-context';
 import { usePullRequestDialog } from '../plugins-client/kanban/pull-request-dialog-context';
+import { usePipelineEditor } from '../plugins-client/kanban/pipeline-editor-context';
 import { GitStackProjectPicker, useGitStackProject } from '../plugins-client/kanban/git-stack-project';
 import { useTodoOpener } from '../plugins-client/kanban/todo-opener';
 import { useFenceGrant } from '../components/chat/fence-grant-card';
@@ -394,4 +395,15 @@ test('the pull request window opens in wave 20, with its slot', () => {
   const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
   assert.ok(declarations.includes('export function usePullRequestDialog(): PullRequestDialogValue | null;'));
   assert.ok(declarations.includes('run(id: PullRequestActionId): void;'));
+});
+
+test('the Kanban pipelines editor opens in wave 21, with its slot', () => {
+  // A plugin naming `kanban.pipeline.editor` declares 21, which
+  // `SLOT_API_VERSIONS` enforces on the daemon side: a host 20 has no hook.
+  assert.ok(snapshot.apiVersion >= 21);
+  assert.equal(UI_KIT.usePipelineEditor, usePipelineEditor);
+  assert.ok(platformModuleExports('ui.js').includes('usePipelineEditor'));
+  assert.equal(snapshot.modules['ui.js']?.usePipelineEditor?.since, 21);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function usePipelineEditor(): PipelineEditorValue | null;'));
 });

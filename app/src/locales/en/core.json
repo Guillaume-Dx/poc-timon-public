@@ -1578,6 +1578,7 @@
     "modelSaveFailed": "Could not change the model: {error}",
     "title": "Kanban",
     "newTask": "New task",
+    "pipelines": "Pipelines",
     "moreTasks": "{count, plural, one {# more task} other {# more tasks}}",
     "moveFailed": "Could not move the task ({status})",
     "inProgressManaged": "IN_PROGRESS is managed by the dispatcher.",

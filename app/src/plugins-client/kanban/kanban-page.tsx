@@ -10,7 +10,8 @@ import {
 } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { toast } from 'sonner';
-import { Plus, Search } from 'lucide-react';
+import { Plus, Route, Search } from 'lucide-react';
+import Link from 'next/link';
 import { cn } from '@/lib/utils';
 import { TaskFormModal } from '@/components/task-form-modal';
 import { agentIdentity, pseudoIdentity, type AgentIdentity } from '@/components/agent-avatar';
@@ -402,6 +403,14 @@ export function KanbanClient({ defaultAgent }: { defaultAgent?: string }) {
           )}
         </div>
         <div className="ml-auto flex items-center gap-3">
+          {/* The pipelines a code task follows; the project filter carries over,
+              so the editor names the agents that would run each step. */}
+          <Button asChild variant="ghost" size="sm" className="h-9 gap-1.5 px-3 text-[13px]">
+            <Link href={filters.project === ALL_FILTER ? '/kanban/pipelines' : `/kanban/pipelines?project=${encodeURIComponent(filters.project)}`}>
+              <Route className="size-4" aria-hidden />
+              {i18n('kanbanPage.pipelines')}
+            </Link>
+          </Button>
           <Button size="sm" onClick={() => setShowNew(true)} className="h-9 gap-1.5 px-4 text-[13px] font-semibold">
             <Plus className="size-4" aria-hidden />
             {i18n('kanbanPage.newTask')}

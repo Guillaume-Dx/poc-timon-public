@@ -1578,6 +1578,7 @@
     "modelSaveFailed": "Impossible de changer le modèle : {error}",
     "title": "Kanban",
     "newTask": "Nouvelle tâche",
+    "pipelines": "Pipelines",
     "moreTasks": "{count, plural, one {# autre tâche} other {# autres tâches}}",
     "moveFailed": "Impossible de déplacer la tâche ({status})",
     "inProgressManaged": "La colonne En cours est gérée par le dispatcher.",

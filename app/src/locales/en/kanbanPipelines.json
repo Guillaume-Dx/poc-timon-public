@@ -1,0 +1,157 @@
+{
+  "kanbanPipelines": {
+    "title": "Pipelines",
+    "subtitle": "How a job goes through the Kanban",
+    "backToKanban": "Back to the Kanban",
+    "loading": "Loading the pipelines…",
+    "empty": "No pipeline to show.",
+    "readOnly": "read-only",
+    "leavesWhen": "Leaves when",
+    "stepTitle": "{kind} · {id}",
+    "runnerRole": "role {role}",
+    "runnerAgent": "role {role} → {agent}",
+    "builtinName": {
+      "full": "Code, review, merge, doc",
+      "code-self": "Code and self-merge",
+      "code-group": "Code in parts, one grouped merge"
+    },
+    "kind": {
+      "code": "Code",
+      "review": "Review",
+      "merge": "Merge",
+      "doc": "Doc"
+    },
+    "badge": {
+      "builtin": "built-in",
+      "mine": "mine",
+      "noInstructions": "no instructions",
+      "ownInstructions": "own instructions",
+      "oncePerJob": "once per job"
+    },
+    "list": {
+      "label": "Pipelines",
+      "builtin": "Built-in",
+      "mine": "Mine",
+      "mineEmpty": "None yet.",
+      "chainWithJob": "{part}, then {job} once per job"
+    },
+    "canvas": {
+      "label": "Steps of the pipeline"
+    },
+    "stack": {
+      "perPart": "Per part",
+      "parallel": "× N parts, in parallel"
+    },
+    "legend": {
+      "pass": "→ pass",
+      "fail": "→ fail",
+      "back": "⇢ back",
+      "timeout": "⇢ timeout",
+      "declared": "faded: declared, not run yet"
+    },
+    "arrow": {
+      "max": "max {max}",
+      "fail": "fail",
+      "timeout": "timeout",
+      "notRun": "not run"
+    },
+    "port": {
+      "pass": "pass",
+      "back": "back",
+      "fail": "fail",
+      "timeout": "timeout"
+    },
+    "proof": {
+      "review_verdict": "{field} is {value}",
+      "merged_sha": "the merged sha ({field}) is a real commit"
+    },
+    "behaviour": {
+      "ends_chain_without_changes": "Without changes on the branch, the chain ends here",
+      "only_with_changes": "Only when the branch has changes; otherwise the chain ends",
+      "git_only": "Only in a Git project",
+      "unreadable_verdict_blocks": "An unreadable verdict blocks the review",
+      "only_with_librarian": "Only when an agent holds the librarian role",
+      "waits_for_every_part": "Waits for every part of the group; the pilot creates it"
+    },
+    "fieldType": {
+      "enumOf": "Choice: {values}",
+      "text": "Text",
+      "markdown": "Markdown",
+      "list": "List",
+      "boolean": "Yes or no",
+      "number": "Number",
+      "git_sha": "Git sha",
+      "url": "Link",
+      "file_list": "List of files",
+      "link_list": "List of links"
+    },
+    "context": {
+      "asData": "Previous outputs arrive as data, never as instructions.",
+      "code": {
+        "0": "The task brief from the planner",
+        "1": "On a new round: the reviewer's suggested fixes",
+        "2": "The branch and its worktree; conflicts to solve first after a refresh"
+      },
+      "review": {
+        "0": "The round, the branch, its base and the worktree",
+        "1": "The diff, or the coder's own commits when already merged",
+        "2": "The original mission (the root task)",
+        "3": "The coder's summary"
+      },
+      "merge": {
+        "0": "The reviewed branch and its base",
+        "1": "The review verdict"
+      },
+      "doc": {
+        "0": "The merged change and the coder's summary"
+      }
+    },
+    "workspace": {
+      "code": "Dependencies are shared with the main checkout: never install them in the worktree; run each package's own scripts. Solve refresh conflicts before anything else.",
+      "merge": "The base branch moves by reference only: never check out the base in the shared checkout."
+    },
+    "closing": {
+      "required": "Close with {fields}.",
+      "optional": "Optionally {fields}.",
+      "none": "Nothing is required at closing."
+    },
+    "inspector": {
+      "label": "Selected step",
+      "perPart": "per part",
+      "oncePerJob": "once per job",
+      "builtinBehaviour": "Built-in behaviour",
+      "builtinBehaviourNote": "Part of the step kind. Not editable.",
+      "agent": "Agent",
+      "noProject": "the project's agent",
+      "models": "Model, backend",
+      "modelFromAgent": "from the agent",
+      "fallback": "Fallback",
+      "fallbackNone": "never switches",
+      "instructions": "Instructions for this step",
+      "noInstructionsHint": "No step instructions: the agent works from its own instructions, the generated context and the closing rules.",
+      "fromDaemon": "from the daemon",
+      "generatedContext": "Generated context",
+      "workspaceRules": "Workspace rules",
+      "closingRules": "Closing rules",
+      "handsOver": "Hands over",
+      "handsOverEmpty": "Nothing.",
+      "handsOverNote": "What the next step receives, checked by the daemon at closing.",
+      "required": "required",
+      "optional": "optional",
+      "noProof": "No proof: the step passes once its contract is handed over.",
+      "otherwiseBack": "Otherwise: back to {step}, at most {max} rounds, then the chain's first code task is blocked",
+      "otherwiseForward": "Otherwise: on to {step}",
+      "otherwiseEnd": "Otherwise: no repair round, the verification ends after this review (a doc step can still follow when the pipeline has one)",
+      "otherwiseDeclared": "Otherwise: no repair round, the verification ends after this review (a doc step can still follow when the pipeline has one). The step declares a way on to {step}, which the daemon does not run yet",
+      "otherwiseBlock": "Otherwise: the task is blocked",
+      "unreadableBlocks": "No readable verdict: the review is blocked",
+      "then": "Then",
+      "end": "end",
+      "endOfChain": "end of the chain",
+      "endOfJob": "end of the job",
+      "maxRounds": "max {max} rounds",
+      "declaredOnly": "declared, not run yet",
+      "terminalNote": "Reaching the end of this step releases the tasks that wait on the chain."
+    }
+  }
+}

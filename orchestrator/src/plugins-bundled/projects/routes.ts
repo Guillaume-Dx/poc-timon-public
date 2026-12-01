@@ -12,6 +12,7 @@ import { autoColorFor, listProjects, readMeta, readRoles, type RoleSpec, writeRo
 import { ProjectHasAgentsError, removeProject, type AgentsFate } from '../../project-removal.js';
 import { ensureProjectOrchestrator, inheritedLlm, previewRoleAgent, roleForTaskType } from '../../agent-seed.js';
 import { readProjectIcon, saveProjectIcon } from '../../uploads.js';
+import { librarianFor } from '../../doc-task.js';
 import { createDemoProject } from '../../project-demo.js';
 import { rejectIfDenied } from '../../users/identity.js';
 import { agentConfigRefusal, agentWideningDenied, isPrivilegedCaller, overrideAuthority, rejectOverride } from '../../users/privileged-overrides.js';
@@ -297,6 +298,11 @@ export function registerRoutes(app: Router): void {
         const preview = previewRoleAgent(req.params.slug, roleForTaskType(type), roles[type]);
         if (preview) resolved[type] = preview;
       }
+      // `doc` is not a convention role: the doc task goes to the librarian,
+      // found the way the doc-task creator finds it (pins in roles.json play
+      // no part there, so none here either). Nobody: no entry, no doc task.
+      const librarian = librarianFor(req.params.slug);
+      if (librarian) resolved.doc = { agent: librarian, source: 'role', exists: true };
       res.json({ roles, resolved });
     } catch (err) {
       res.status(400).json(apiError('project_refused', (err as Error).message, { detail: (err as Error).message }));

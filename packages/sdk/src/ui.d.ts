@@ -2386,6 +2386,64 @@ declare module '@timon/ui' {
   /** The pull request a `kanban.pull.dialog` occupant paints, and the host's gestures (client API 20); `null` outside the slot. */
   export function usePullRequestDialog(): PullRequestDialogValue | null;
 
+  /** A step of a Kanban pipeline, as the daemon answers it (every default applied). */
+  export type KanbanPipelineStep = {
+    id: string;
+    kind: 'code' | 'review' | 'merge' | 'doc';
+    /** Project role whose agent runs the step. */
+    role: string;
+    instructions: string;
+    output: Record<string, { type: string; required: boolean; values?: string[] }>;
+    proof: Array<{ id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string }>;
+    on: { pass?: string; fail?: string; timeout?: string };
+    maxIterations: number;
+    terminal: boolean;
+    /** `part`: once per code task; `job`: once per job, created by the pilot. */
+    scope: 'part' | 'job';
+    createdBy: 'daemon' | 'pilot';
+    backend?: string;
+    model?: string;
+    fallbackBackend?: string;
+    fallbackModel?: string;
+  };
+  /** A Kanban pipeline the signed-in account sees: a built-in, or one of its own. */
+  export type KanbanPipeline = {
+    id: string;
+    name: string;
+    version: number;
+    builtin: boolean;
+    steps: KanbanPipelineStep[];
+    owner_user_id: string | null;
+    created_at: number | null;
+    updated_at: number | null;
+  };
+  /**
+   * The Kanban pipelines editor (client API 21), the body of the
+   * `/kanban/pipelines` page. The page reads the pipelines, keeps the
+   * selection and resolves the roles against the project in context; the
+   * occupant of `kanban.pipeline.editor` paints and calls the gestures.
+   */
+  export type PipelineEditorValue = {
+    /** Built-ins first, in the daemon's order, then the account's own. */
+    pipelines: readonly KanbanPipeline[];
+    loading: boolean;
+    /** Why the list could not be read, in the reader's language; null when it was. */
+    error: string | null;
+    selected: KanbanPipeline | null;
+    select(id: string): void;
+    selectedStepId: string | null;
+    selectStep(id: string): void;
+    /** The project the roles resolve against; null when none is in context. */
+    project: string | null;
+    /** Role → the agent that runs it on `project`; empty without a project. */
+    agents: Readonly<Record<string, string>>;
+    /** Nothing can be changed from the editor. */
+    readOnly: boolean;
+    reload(): Promise<void>;
+  };
+  /** The state of the Kanban pipelines editor, for a `kanban.pipeline.editor` occupant (client API 21); `null` outside the page. */
+  export function usePipelineEditor(): PipelineEditorValue | null;
+
   /**
    * A provider's one status line (client API 16), the same verdict on the list
    * and on its page: green `connected` / `available`, yellow `not-connected` /

@@ -859,6 +859,16 @@ test('the pull request window slot opens in wave 20', () => {
   assert.equal(SLOT_API_VERSIONS['kanban.pull.dialog'], 20);
 });
 
+test('the Kanban pipelines editor slot opens in wave 21', () => {
+  // `usePipelineEditor` is missing from a host 20: a manifest naming the slot
+  // must declare 21, or its browser half would die there on a missing import.
+  const message = refusal(pkg({ apiVersion: 20, client: { slots: ['kanban.pipeline.editor'] } }));
+  assert.ok(message.includes('names `kanban.pipeline.editor`, which needs `apiVersion: 21`'), message);
+  const res = readManifest(pkg({ apiVersion: 21, client: { slots: ['kanban.pipeline.editor'] } }));
+  assert.ok(res.ok, res.ok ? '' : res.message);
+  assert.equal(SLOT_API_VERSIONS['kanban.pipeline.editor'], 21);
+});
+
 test('`root` outside a layout is refused, whatever the other kind', () => {
   // `root` is the whole interface: a non-layout naming it would replace the
   // shell for everyone, with no choice in the appearance settings.
