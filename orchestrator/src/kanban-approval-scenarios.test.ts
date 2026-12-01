@@ -11,7 +11,9 @@
  *   - changes requested: the fail transition with the comment as data in the
  *     next brief, capped by maxIterations; without a fail transition the chain
  *     waits and the pilot is told;
- *   - a terminal step's dependents are held until the approval;
+ *   - a terminal step's dependents are held until the approval, before any
+ *     shortcut, and so are a waiting step's direct dependents; the follow-up
+ *     a rejection creates is let through;
  *   - the routes' access matrix, and a second decision refused;
  *   - the board and the task detail carry the approval, the pilot's return
  *     says the chain waits for a person.
@@ -39,7 +41,7 @@ import { decodeDaemonMessage } from './daemon-message.js';
 import { bus, type BusEvent } from './bus.js';
 import { createKanbanPipeline } from './kanban-pipelines.js';
 import { evaluateDeps } from './merge-gate.js';
-import { terminalApprovalHolds } from './chain-approval.js';
+import { depApprovalOf } from './chain-approval.js';
 import { formatInboxDigest, isUrgentReturn } from './wake-digest.js';
 import { stepClosingRules } from './dispatcher.js';
 import { userPipelineStepOf } from './user-pipeline-step.js';
@@ -169,6 +171,20 @@ const peopleApi = `http://127.0.0.1:${(peopleServer.address() as AddressInfo).po
 const events: BusEvent[] = [];
 const onEvent = (ev: BusEvent): void => { if (ev.kind === 'approval_pending' || ev.kind === 'approval_resolved') events.push(ev); };
 bus.on('event', onEvent);
+
+/** The dispatcher's dependency gate, approvals included. */
+function depGate(id: string) {
+  return evaluateDeps(
+    dbApi.getTask(id)!, (dep) => dbApi.getTask(dep), (root) => dbApi.listTasksByVerificationRoot(root),
+    (root) => dbApi.listVerificationChain(root), () => 'local', (dep) => dbApi.gateDefinitionOf(dep), (dep) => depApprovalOf(dep),
+  );
+}
+
+function mkDependent(title: string, deps: string[], type: 'code' | 'chore' = 'code'): string {
+  const id = randomUUID();
+  dbApi.createTask(id, title, 'desk.coder', { type, project: PROJECT, deps, ownerUserId: owner.id });
+  return id;
+}
 
 const stopChain = startTaskChain();
 after(() => { stopChain(); bus.off('event', onEvent); agentServer.close(); peopleServer.close(); });
@@ -365,12 +381,8 @@ test('changes requested on a step with no fail transition: the chain waits and t
 test('a terminal step waiting for a person holds the dependents and the doc until approved', async () => {
   const root = mkCode('Add the signature', APPROVED_MERGE);
   commitWork(root.wt, 'signature');
-  const dependent = randomUUID();
-  dbApi.createTask(dependent, 'Use the signature', 'desk.coder', { type: 'code', project: PROJECT, deps: [root.id], ownerUserId: owner.id });
-  const gate = () => evaluateDeps(
-    dbApi.getTask(dependent)!, (id) => dbApi.getTask(id), (id) => dbApi.listTasksByVerificationRoot(id),
-    (id) => dbApi.listVerificationChain(id), () => 'local', (dep) => dbApi.gateDefinitionOf(dep), (dep) => terminalApprovalHolds(dep),
-  );
+  const dependent = mkDependent('Use the signature', [root.id]);
+  const gate = () => depGate(dependent);
 
   await close(root.id, { comment: 'signature done' });
   const merge = only(childrenOf(root.id, 'merge'), 'merge');
@@ -454,4 +466,44 @@ test('a merge a person sends back loops to the code step, round after round, up 
   assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${second.id}/request-changes`, { comment: 'And JSON.' })).status, 200);
   assert.equal(childrenOf(merge2.id, 'code').length, 0, 'no third round');
   assert.equal(dbApi.getTask(root.id)?.status, 'BLOCKED');
+});
+
+test('a waiting step holds its direct dependents and the shortcuts of its root, whatever their type', async () => {
+  const { review, approvalId } = await reviewAwaitingApproval('Add the drafts folder');
+  const chore = mkDependent('Announce the drafts folder', [review.id], 'chore');
+  const held = depGate(chore);
+  assert.equal(held.ok, false, 'a dependent of the review itself waits');
+  assert.match(held.ok ? '' : held.waitingFor ?? '', /waits for a person's approval/);
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${approvalId}/approve`, {})).status, 200);
+  assert.deepEqual(depGate(chore), { ok: true });
+
+  // A terminal merge waiting for a person: a sha marked merged on the root,
+  // or no branch at all, does not release its dependents.
+  const root = mkCode('Add the stamp', APPROVED_MERGE);
+  commitWork(root.wt, 'stamp');
+  await close(root.id, { comment: 'stamp done' });
+  const merge = only(childrenOf(root.id, 'merge'), 'merge');
+  await close(merge.id, { comment: 'merged', merged_sha: landOnMain(root.branch) });
+  const onRoot = mkDependent('Use the stamp', [root.id]);
+  const onMerge = mkDependent('Check the stamp', [merge.id], 'chore');
+  dbApi.setTaskMergedSha(root.id, git(REPO, 'rev-parse', 'main'));
+  assert.equal(depGate(onRoot).ok, false, 'marked merged is not approved');
+  db.prepare(`UPDATE tasks SET branch_name = NULL, worktree_path = NULL WHERE id = ?`).run(root.id);
+  assert.equal(depGate(onRoot).ok, false, 'no branch is not approved either');
+  assert.equal(depGate(onMerge).ok, false, 'nor is a dependent of the merge itself');
+  const row = dbApi.chainApprovalOfTask(merge.id)!;
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${row.id}/approve`, {})).status, 200);
+  assert.deepEqual(depGate(onRoot), { ok: true });
+  assert.deepEqual(depGate(onMerge), { ok: true });
+});
+
+test('the round a rejection creates is let through; other dependents of the rejected step still wait', async () => {
+  const { review, approvalId } = await reviewAwaitingApproval('Add the outbox filters');
+  const chore = mkDependent('Announce the filters', [review.id], 'chore');
+  assert.equal((await person('owner', 'POST', `/api/kanban/approvals/${approvalId}/request-changes`, { comment: 'Filter by date.' })).status, 200);
+  const iteration = only(childrenOf(review.id, 'code'), 'iteration 2');
+  assert.deepEqual(depGate(iteration.id), { ok: true }, 'the repair round runs');
+  const held = depGate(chore);
+  assert.equal(held.ok, false);
+  assert.match(held.ok ? '' : held.waitingFor ?? '', /sent back by a person/);
 });

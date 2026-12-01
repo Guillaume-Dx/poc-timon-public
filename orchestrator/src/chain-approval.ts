@@ -14,6 +14,7 @@ import { dbApi, type ChainApprovalRow, type TaskRow } from './db.js';
 import { requiresApproval, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { stepOutcome, terminalStepOf, type ApprovalState } from './pipeline-evaluator.js';
 import { userPipelineStepOf } from './user-pipeline-step.js';
+import type { DepApproval } from './merge-gate.js';
 
 /** Longest comment a person leaves with a decision. */
 export const APPROVAL_COMMENT_MAX = 4000;
@@ -54,18 +55,39 @@ export function awaitsApproval(task: TaskRow): boolean {
 }
 
 /**
- * Is a `code` dependency's chain held at its terminal step by an approval not
- * given yet? A terminal step that carries `approved_by_human` releases the
- * chain's dependents only once a person approved it: the latest approval
- * asked on that step, every iteration together, must say so. A chain with no
- * frozen copy of a user pipeline is never held.
+ * Where a dependency stands on the approvals that hold its dependents
+ * (`merge-gate.ts`, `DepApproval`):
+ *  - `own`: the approval of the dependency's own step, `unasked` while its
+ *    chain has not asked yet, null when the step carries none or failed its
+ *    field proofs (it took its `fail` transition without asking anyone);
+ *  - `terminal`: for a `code` dependency, the approval of its chain's
+ *    terminal step. A terminal step that carries `approved_by_human` releases
+ *    the chain's dependents only once a person approved it: the latest
+ *    approval asked on that step, every iteration together, must say so.
  */
-export function terminalApprovalHolds(dep: Pick<TaskRow, 'id'>): boolean {
+export function depApprovalOf(dep: Pick<TaskRow, 'id'>): DepApproval {
   const row = dbApi.getTask(dep.id);
-  if (!row) return false;
+  if (!row) return { own: null, terminal: 'none' };
+  const gate = approvalGateOf(row);
+  const own = gate ? gate.approval?.status ?? 'unasked' : null;
+  return { own, terminal: row.type === 'code' ? terminalApprovalOf(row) : 'none' };
+}
+
+/** `asked`: requested and not given (pending, sent back, or a terminal task
+ *  closed whose chain has not asked yet); `approved`; `not_asked`: the chain
+ *  has not reached its terminal step; `none`: no terminal approval in its
+ *  pipeline (a built-in, or no frozen copy of a user pipeline). */
+function terminalApprovalOf(row: TaskRow): DepApproval['terminal'] {
   const chain = dbApi.chainDefinitionOf(row);
-  if (chain.source !== 'frozen' || chain.definition.builtin || !chain.rootId) return false;
+  if (chain.source !== 'frozen' || chain.definition.builtin || !chain.rootId) return 'none';
   const terminal = terminalStepOf(chain.definition);
-  if (!terminal || !requiresApproval(terminal)) return false;
-  return dbApi.latestChainApproval(chain.rootId, terminal.id)?.status !== 'approved';
+  if (!terminal || !requiresApproval(terminal)) return 'none';
+  const latest = dbApi.latestChainApproval(chain.rootId, terminal.id);
+  if (latest && latest.status !== 'approved') return 'asked';
+  // A terminal task closed whose chain has not run yet has no row so far,
+  // but its person will be asked: no shortcut may release it in between.
+  const unasked = dbApi.listVerificationChain(chain.rootId).some((t) =>
+    t.type === terminal.kind && t.status === 'DONE' && !dbApi.chainApprovalOfTask(t.id) && approvalGateOf(t) !== null);
+  if (unasked) return 'asked';
+  return latest ? 'approved' : 'not_asked';
 }

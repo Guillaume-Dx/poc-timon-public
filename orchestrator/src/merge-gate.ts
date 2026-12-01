@@ -54,7 +54,7 @@ const SATISFIED: DepGate = { ok: true };
  *  fixtures without fabricating a complete SQLite row. `iteration` and
  *  `verification_root_id` are optional: a dep outside a verification chain
  *  (code task created by hand, chore…) does not carry them. */
-type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'base_branch' | 'landing'>>;
+type GatedTask = Pick<TaskRow, 'type' | 'deps'> & Partial<Pick<TaskRow, 'base_branch' | 'landing' | 'parent_task_id'>>;
 type DepTask = Pick<TaskRow, 'id' | 'type' | 'status' | 'done_comment'> &
   Partial<
     Pick<
@@ -91,11 +91,18 @@ export type DefinitionLookup = (dep: DepTask) => PipelineDefinition;
  *  read (see `codeChainGate`). */
 const BUILTIN_OF_ROW: DefinitionLookup = (dep) => builtinDefinitionFor(dep.pipeline);
 
-/** Is a `code` dependency's chain held at its terminal step by a person's
- *  approval not given yet (`chain-approval.ts`)? Injected: the approvals live
- *  in SQLite. Default: never, as before approvals existed. */
-export type ApprovalHoldLookup = (dep: DepTask) => boolean;
-const NEVER_HELD: ApprovalHoldLookup = () => false;
+/** Where a dependency stands on a person's approval (`approved_by_human`,
+ *  `chain-approval.ts` `depApprovalOf`): its own step's (null when that step
+ *  waits for none), and, for a `code` dependency, its chain's terminal
+ *  step's. */
+export type DepApproval = {
+  own: 'unasked' | 'pending' | 'approved' | 'changes_requested' | null;
+  terminal: 'none' | 'not_asked' | 'asked' | 'approved';
+};
+/** Injected: the approvals live in SQLite. Default: none, as before approvals
+ *  existed. */
+export type ApprovalLookup = (dep: DepTask) => DepApproval;
+const NO_APPROVAL: ApprovalLookup = () => ({ own: null, terminal: 'none' });
 
 /** Other reviews living on the same state of the code as `dep`: same verification
  *  chain, iteration >= its own.
@@ -238,7 +245,7 @@ function codeChainGate(
   dep: DepTask,
   listChain: ChainLookup,
   definitionOf: DefinitionLookup = BUILTIN_OF_ROW,
-  approvalHeld: ApprovalHoldLookup = NEVER_HELD,
+  terminalApproval: DepApproval['terminal'] = 'none',
 ): DepGate | null {
   if (dep.type !== 'code') return null;
   if (task.type === 'review' || task.type === 'doc') return null;
@@ -248,13 +255,15 @@ function codeChainGate(
   // read it from the row it is handed. A dependency naming a user pipeline is
   // judged on its chain's frozen copy, never on the live row, which can be
   // edited or deleted while the chain runs (the caller's `definitionOf`).
+  // A terminal step that carries `approved_by_human` holds the chain's
+  // dependents until a person approves it: always a wait, the decision frees
+  // it. Asked and not given, it holds before any shortcut below (no branch, a
+  // sha marked merged): those say the work landed, not that it was approved.
+  const held: DepGate = { ok: false, blockedReason: null, waitingFor: `the chain of ${dep.type} ${dep.id} waits for a person's approval` };
+  if (terminalApproval === 'asked') return held;
   const definition = definitionOf(dep);
-  // A chain that reached its terminal step still holds its dependents while
-  // that step waits for a person's approval: always a wait, the decision
-  // frees it.
-  const released = (): DepGate | null => approvalHeld(dep)
-    ? { ok: false, blockedReason: null, waitingFor: `the chain of ${dep.type} ${dep.id} waits for a person's approval` }
-    : null;
+  // Reached, the terminal step frees the dependents only once approved.
+  const released = (): DepGate | null => terminalApproval === 'not_asked' ? held : null;
   // The dependency is DONE: a pipeline whose terminal step is the code step
   // itself (code-self, code-group) has reached it.
   if (reachedTerminal(definition, (kind) => kind === 'code')) return released();
@@ -391,7 +400,7 @@ export function evaluateDeps(
   listFullChain: ChainLookup = listChain,
   landingOf: LandingLookup = ALWAYS_LOCAL,
   definitionOf: DefinitionLookup = BUILTIN_OF_ROW,
-  approvalHeld: ApprovalHoldLookup = NEVER_HELD,
+  approvalOf: ApprovalLookup = NO_APPROVAL,
 ): DepGate {
   let deps: string[];
   try {
@@ -404,7 +413,22 @@ export function evaluateDeps(
   for (const depId of deps) {
     const dep = getTask(depId);
     if (!dep || dep.status !== 'DONE') return { ok: false, blockedReason: null };
-    const chainGate = codeChainGate(task, dep, listFullChain, definitionOf, approvalHeld);
+    // A step a person approves holds its direct dependents, whatever their
+    // type and before any other rule, until that person approves it. The one
+    // task its rejection frees is the follow-up the decision itself created
+    // (its `fail` transition): that round answers the comment.
+    const approval = approvalOf(dep);
+    const followUp = approval.own === 'changes_requested' && !!task.parent_task_id && task.parent_task_id === dep.id;
+    if (!followUp && approval.own && approval.own !== 'approved') {
+      return {
+        ok: false,
+        blockedReason: null,
+        waitingFor: approval.own === 'changes_requested'
+          ? `${dep.type} ${dep.id} was sent back by a person: its chain's next round replaces it`
+          : `${dep.type} ${dep.id} waits for a person's approval`,
+      };
+    }
+    const chainGate = codeChainGate(task, dep, listFullChain, definitionOf, followUp ? 'none' : approval.terminal);
     if (chainGate) return chainGate;
     const landed = landingGate(task, dep, landingOf);
     if (landed) return landed;

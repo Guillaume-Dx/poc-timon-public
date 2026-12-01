@@ -39,7 +39,7 @@ import { orchestratorForProject } from './main-agent.js';
 import { messageTime } from './message-dates.js';
 import { CONVENTION_ROLES, inheritedLlm, previewRoleAgent, resolveRoleAgentPreview, roleForTaskType, type RoleAgentPreview } from './agent-seed.js';
 import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
-import { terminalApprovalHolds } from './chain-approval.js';
+import { depApprovalOf } from './chain-approval.js';
 import {
   describeInterruption,
   interruptionMessage,
@@ -305,7 +305,7 @@ function depsGate(task: TaskRow): DepGate {
       return row ? chainLanding(row) : 'local';
     },
     (dep) => dbApi.gateDefinitionOf(dep),
-    (dep) => terminalApprovalHolds(dep),
+    (dep) => depApprovalOf(dep),
   );
 }
 
