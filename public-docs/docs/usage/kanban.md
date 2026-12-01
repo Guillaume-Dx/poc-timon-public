@@ -423,7 +423,12 @@ still pick another. A proposed pipeline your account cannot use is ignored.
 
 A pipeline picked in an earlier draft of the card, proposed by the agent or
 kept in a preset, and deleted since, is replaced by `full`, and the card says
-so.
+so. This holds for a group's pipeline too: the group follows `full`, not the
+series pipeline.
+
+If the card cannot read your list of pipelines, it says so and offers a retry.
+A pipeline of your own stays selected meanwhile, and Launch waits until the
+list is read or you pick another pipeline.
 
 The task then runs through your steps: Timon creates the next step when one
 ends, loops back on a review's `fail` up to the step's `maxIterations` (past
