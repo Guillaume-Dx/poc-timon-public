@@ -14,8 +14,9 @@
  * from a built-in closes exactly as before:
  *  - `verdict` fills the field the step's `review_verdict` proof reads;
  *  - `merged_sha` fills the field the step's `merged_sha` proof reads;
- *  - the comment fills a `summary` field of type text or markdown.
- * A field given both ways must agree.
+ *  - the comment fills a `summary` field of type text or markdown the output
+ *    leaves out (an explicit summary wins, whatever the comment says).
+ * A verdict or sha given both ways must agree.
  *
  * Closings with no agent behind them carry no typed object and are not
  * checked here (see `step-output-close.ts` for the rule each one follows).
@@ -154,9 +155,13 @@ export function readUserStepOutput(step: Pick<PipelineStep, 'output' | 'proof'>,
   const shaProof = step.proof.find((p) => p.id === 'merged_sha');
   fill(given, verdictProof?.field, input.verdict, 'verdict', issues);
   fill(given, shaProof?.field, input.mergedSha, 'merged sha', issues);
+  // The comment is the closing's required prose, not a second copy of the
+  // summary: it stands in only for a summary the output leaves out, and an
+  // explicit summary that differs from it is the agent's handover, kept.
   const summary = step.output.summary;
-  if (summary && (summary.type === 'text' || summary.type === 'markdown')) {
-    fill(given, 'summary', input.comment?.trim() || null, 'comment', issues);
+  const comment = input.comment?.trim();
+  if (summary && (summary.type === 'text' || summary.type === 'markdown') && comment && isEmpty(given.summary)) {
+    given.summary = comment;
   }
 
   for (const [key, field] of Object.entries(step.output)) {

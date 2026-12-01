@@ -73,7 +73,23 @@ test('the closing fields fill the contract: verdict, merged sha, comment', () =>
   assert.equal(foreign.ok, false);
 });
 
-test('a field given twice must agree', () => {
+test('an explicit summary wins over the closing comment', () => {
+  const r = readUserStepOutput(review, {
+    output: { decision: 'approve', summary: 'Handover: the login flow is covered.' },
+    comment: 'Reviewed the diff, ran the tests.',
+  });
+  assert.deepEqual(r, {
+    ok: true,
+    output: { decision: 'approve', summary: 'Handover: the login flow is covered.' },
+    verdict: 'pass',
+    mergedSha: null,
+  });
+  // An empty summary is a summary left out: the comment stands in.
+  const blank = readUserStepOutput(review, { output: { decision: 'approve', summary: '  ' }, comment: 'ok' });
+  assert.equal(blank.ok && blank.output.summary, 'ok');
+});
+
+test('a verdict or sha given twice must agree', () => {
   const r = readUserStepOutput(merge, { output: { merged_sha: SHA }, mergedSha: 'b'.repeat(40) });
   assert.equal(r.ok, false);
   assert.match(!r.ok ? r.issues[0]!.message : '', /differs from the merged sha given with the closing/);
