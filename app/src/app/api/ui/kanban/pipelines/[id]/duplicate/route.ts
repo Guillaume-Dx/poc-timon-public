@@ -4,12 +4,14 @@
  * `kanban-pipelines:manage` and refuses a mission.
  */
 import { proxyJson } from '@/lib/ui/proxy';
+import { readKanbanPipelineBody } from '@/lib/kanban-pipelines-body';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
 
 export async function POST(req: Request, props: { params: Promise<{ id: string }> }): Promise<Response> {
   const { id } = await props.params;
-  const body = await req.json().catch(() => ({}));
-  return proxyJson('POST', `/api/kanban/pipelines/${encodeURIComponent(id)}/duplicate`, body);
+  const read = await readKanbanPipelineBody(req);
+  if (!read.ok) return read.response;
+  return proxyJson('POST', `/api/kanban/pipelines/${encodeURIComponent(id)}/duplicate`, read.body);
 }

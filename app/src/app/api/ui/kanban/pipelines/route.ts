@@ -7,6 +7,7 @@
  * token. Not the legacy workflow templates of `/api/ui/pipelines`.
  */
 import { proxyJson } from '@/lib/ui/proxy';
+import { readKanbanPipelineBody } from '@/lib/kanban-pipelines-body';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,7 @@ export async function GET(): Promise<Response> {
 }
 
 export async function POST(req: Request): Promise<Response> {
-  const body = await req.json().catch(() => ({}));
-  return proxyJson('POST', '/api/kanban/pipelines', body);
+  const read = await readKanbanPipelineBody(req);
+  if (!read.ok) return read.response;
+  return proxyJson('POST', '/api/kanban/pipelines', read.body);
 }

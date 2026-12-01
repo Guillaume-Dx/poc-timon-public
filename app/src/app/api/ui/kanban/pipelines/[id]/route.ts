@@ -5,6 +5,7 @@
  * pipeline someone else owns answering 404.
  */
 import { proxyJson } from '@/lib/ui/proxy';
+import { readKanbanPipelineBody } from '@/lib/kanban-pipelines-body';
 
 export const runtime = 'nodejs';
 export const dynamic = 'force-dynamic';
@@ -18,8 +19,9 @@ export async function GET(_req: Request, props: Props): Promise<Response> {
 
 export async function PATCH(req: Request, props: Props): Promise<Response> {
   const { id } = await props.params;
-  const body = await req.json().catch(() => ({}));
-  return proxyJson('PATCH', `/api/kanban/pipelines/${encodeURIComponent(id)}`, body);
+  const read = await readKanbanPipelineBody(req);
+  if (!read.ok) return read.response;
+  return proxyJson('PATCH', `/api/kanban/pipelines/${encodeURIComponent(id)}`, read.body);
 }
 
 export async function DELETE(_req: Request, props: Props): Promise<Response> {

@@ -73,3 +73,33 @@ test('kanban pipelines: an anonymous request carries no identity, so the daemon 
   assert.equal(headers.cookie, undefined);
   assert.equal(headers.authorization, undefined);
 });
+
+test('kanban pipelines: a malformed JSON body is refused with 400 and never forwarded; an empty one means defaults', async (ctx) => {
+  const requestAsyncStorage = await loadRequestScope();
+  const { list, one, duplicate } = await routes();
+  const calls: Call[] = [];
+  ctx.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return Response.json({ ok: true });
+  });
+  const store = {
+    headers: new Headers(),
+    cookies: { get: (name: string) => (name === 'timon_session' ? { value: 'session' } : undefined) },
+  } as never;
+  const garbled = () => new Request('http://localhost/', { method: 'POST', body: '{"name": "sk_sentinel' });
+  await requestAsyncStorage.run(store, async () => {
+    for (const res of [
+      await duplicate.POST(garbled(), params('full')),
+      await list.POST(garbled()),
+      await one.PATCH(new Request('http://localhost/', { method: 'PATCH', body: '{oops' }), params('mine')),
+    ]) {
+      assert.equal(res.status, 400);
+      const text = await res.text();
+      assert.ok(!text.includes('sk_sentinel'), 'the refusal never repeats the body');
+    }
+    assert.equal(calls.length, 0, 'nothing reaches the daemon');
+    await duplicate.POST(new Request('http://localhost/', { method: 'POST' }), params('full'));
+  });
+  assert.equal(calls.length, 1);
+  assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), {});
+});

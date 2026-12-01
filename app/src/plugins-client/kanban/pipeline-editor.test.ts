@@ -308,7 +308,7 @@ test('clicking a step shows it in the read-only inspector, a user pipeline inclu
     assert.deepEqual(Array.from(inspector.querySelectorAll('[data-output-field]')).map((el) => el.getAttribute('data-output-field')),
       ['verdict', 'findings', 'suggested_fixes']);
     assert.ok(text.includes('Choice: pass · changes_requested'));
-    assert.ok(text.includes('Otherwise: back to Code, at most 3 rounds, then the task is blocked'));
+    assert.ok(text.includes("Otherwise: back to Code, at most 3 rounds, then the chain's first code task is blocked"));
     assert.equal(inspector.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
     assert.equal(inspector.querySelector('[data-then="loop"]')?.hasAttribute('data-declared'), false, 'the repair loop runs');
     assert.ok(text.includes('max 3 rounds'));
@@ -374,7 +374,7 @@ test('a forward fail and a timeout to the same step are two declared outcomes, n
     assert.equal(inspector.querySelector('[data-then="timeout"]')?.getAttribute('data-declared'), 'true');
     assert.ok(text.includes('declared, not run yet'));
     assert.equal(inspector.querySelector('[data-proof]')?.getAttribute('data-otherwise'), 'declared');
-    assert.ok(text.includes('Otherwise: the chain stops after this review. The step declares a way on to Doc, which the daemon does not run yet'));
+    assert.ok(text.includes('Otherwise: no repair round, the verification ends after this review (a doc step can still follow when the pipeline has one). The step declares a way on to Doc, which the daemon does not run yet'));
     assert.equal(text.includes('Otherwise: on to Doc'), false, 'no promise of a hop the daemon does not make');
     assert.equal(inspector.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
     assert.equal(errors.some((args) => String(args[0]).includes('same key')), false, 'each arrow has its own key');
@@ -398,7 +398,7 @@ test('a review with no fail ends the chain on changes requested, and blocks only
     const proof = inspector.querySelector('[data-proof]')!;
     assert.equal(proof.getAttribute('data-otherwise'), 'end');
     const text = proof.textContent ?? '';
-    assert.ok(text.includes('Otherwise: the chain stops after this review, nothing follows'));
+    assert.ok(text.includes('Otherwise: no repair round, the verification ends after this review (a doc step can still follow when the pipeline has one)'));
     assert.equal(text.includes('Otherwise: the task is blocked'), false, 'a readable changes_requested blocks nothing');
     assert.equal(proof.querySelector('[data-unreadable]')?.textContent, 'No readable verdict: the review is blocked');
     assert.equal(inspector.querySelector('[data-then="fail"], [data-then="loop"]'), null);
