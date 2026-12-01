@@ -347,7 +347,7 @@ Each step has these fields:
 | `terminal` | The step whose completion ends the chain and releases the tasks waiting on it |
 | `instructions` | Text for the agent that runs the step |
 | `output`, `proof` | The fields the step's agent reports, and the ones that decide a pass (a review's verdict, a merge's commit) |
-| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task when its agent sets none; the series plan's choice still wins |
+| `backend`, `model`, `fallbackBackend`, `fallbackModel` | The model of the step's task, over the agent's own; the series plan's choice still wins (see below) |
 
 A pipeline is a line: it starts with a `code` step, each step leads to the next
 one on `pass`, only `fail` goes back, a kind appears once, and exactly one step
@@ -398,8 +398,9 @@ a required field missing, a value of the wrong type or a field the step does
 not declare refuses the closing, with the field named (for example
 `output.decision: expected one of: approve, rework`), and the agent closes
 again. `verdict`, `--merged-sha` and the comment still fill the fields your
-proofs read and a `summary` field, so a pipeline duplicated from a built-in
-closes as before. The three built-ins never check an output.
+proofs read, and the comment fills a `summary` field the output leaves out (a
+`summary` the agent gives is kept as it is), so a pipeline duplicated from a
+built-in closes as before. The three built-ins never check an output.
 
 Some closings have no agent behind them:
 
@@ -418,8 +419,23 @@ the series plan override (chosen at launch in the Kanban planner, per role
 then per group), which keeps winning as it always has: the pipeline
 pre-fills, and you can still override at launch. A task's own backend and
 model win over all of them. A step's model only goes with its
-own backend: a task sent to another backend runs on that backend's model. A
-step's `fallbackBackend` stands in for a task that sets none.
+own backend: a task sent to another backend runs on that backend's model.
+
+When a backend runs out of quota, the fallback is read in this order: the
+task's own fallback (`--fallback-backend`), then the planner's fallback for
+its group, then for the series and its role, then the step's
+`fallbackBackend`, then the automatic choices and Timon's global setting. A
+`none` stops there: a step's `none` only applies when the task and the
+planner chose nothing.
+
+A backend a step names (`backend` or `fallbackBackend`) is judged like a
+task's own: an account without the privileged-config permission may only name
+a backend that asks you before each tool use, or a remote one. That is checked
+when the pipeline is saved, when a task or a planner answer chooses it, and
+when its first task starts, for the account that owns that task (the pipeline
+may have changed since); a refusal there blocks the task with the step and the
+field named. The first task reads the pipeline once, as its owner sees it, and
+the whole chain then follows that copy.
 
 If a step goes missing (Timon stopped between two steps), Timon recreates it
 within six hours, as it does for the built-ins; never past a loop's last round,
