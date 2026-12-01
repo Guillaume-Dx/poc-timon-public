@@ -91,6 +91,12 @@ export type DefinitionLookup = (dep: DepTask) => PipelineDefinition;
  *  read (see `codeChainGate`). */
 const BUILTIN_OF_ROW: DefinitionLookup = (dep) => builtinDefinitionFor(dep.pipeline);
 
+/** Is a `code` dependency's chain held at its terminal step by a person's
+ *  approval not given yet (`chain-approval.ts`)? Injected: the approvals live
+ *  in SQLite. Default: never, as before approvals existed. */
+export type ApprovalHoldLookup = (dep: DepTask) => boolean;
+const NEVER_HELD: ApprovalHoldLookup = () => false;
+
 /** Other reviews living on the same state of the code as `dep`: same verification
  *  chain, iteration >= its own.
  *
@@ -232,6 +238,7 @@ function codeChainGate(
   dep: DepTask,
   listChain: ChainLookup,
   definitionOf: DefinitionLookup = BUILTIN_OF_ROW,
+  approvalHeld: ApprovalHoldLookup = NEVER_HELD,
 ): DepGate | null {
   if (dep.type !== 'code') return null;
   if (task.type === 'review' || task.type === 'doc') return null;
@@ -242,9 +249,15 @@ function codeChainGate(
   // judged on its chain's frozen copy, never on the live row, which can be
   // edited or deleted while the chain runs (the caller's `definitionOf`).
   const definition = definitionOf(dep);
+  // A chain that reached its terminal step still holds its dependents while
+  // that step waits for a person's approval: always a wait, the decision
+  // frees it.
+  const released = (): DepGate | null => approvalHeld(dep)
+    ? { ok: false, blockedReason: null, waitingFor: `the chain of ${dep.type} ${dep.id} waits for a person's approval` }
+    : null;
   // The dependency is DONE: a pipeline whose terminal step is the code step
   // itself (code-self, code-group) has reached it.
-  if (reachedTerminal(definition, (kind) => kind === 'code')) return null;
+  if (reachedTerminal(definition, (kind) => kind === 'code')) return released();
   if (!dep.branch_name && !dep.worktree_path) return null;
   // Marked merged (TIM-0109): the branch landed outside the chain — a PR
   // merged on GitHub, a merge by hand — and no merge task will ever say so.
@@ -276,7 +289,7 @@ function codeChainGate(
   // dependents keep waiting (as they always have).
   const done = (kind: string): boolean =>
     kind === 'code' || (kind === 'review' && approved) || (kind === 'merge' && merge?.status === 'DONE');
-  if (reachedTerminal(definition, done)) return null;
+  if (reachedTerminal(definition, done)) return released();
 
   const wait = chainWait(dep, chainTasks, reviewed);
   return {
@@ -378,6 +391,7 @@ export function evaluateDeps(
   listFullChain: ChainLookup = listChain,
   landingOf: LandingLookup = ALWAYS_LOCAL,
   definitionOf: DefinitionLookup = BUILTIN_OF_ROW,
+  approvalHeld: ApprovalHoldLookup = NEVER_HELD,
 ): DepGate {
   let deps: string[];
   try {
@@ -390,7 +404,7 @@ export function evaluateDeps(
   for (const depId of deps) {
     const dep = getTask(depId);
     if (!dep || dep.status !== 'DONE') return { ok: false, blockedReason: null };
-    const chainGate = codeChainGate(task, dep, listFullChain, definitionOf);
+    const chainGate = codeChainGate(task, dep, listFullChain, definitionOf, approvalHeld);
     if (chainGate) return chainGate;
     const landed = landingGate(task, dep, landingOf);
     if (landed) return landed;

@@ -2114,6 +2114,26 @@ CREATE TABLE IF NOT EXISTS task_step_outputs (
   output TEXT NOT NULL,
   updated_at INTEGER NOT NULL
 )`);
+// A person's approval a chain waits for after a user pipeline step carrying
+// `approved_by_human` (`chain-approval.ts`). Not a task status: the step's
+// task stays DONE, what waits is its chain. One row per closing of the task
+// (a re-dispatch clears it: a decision is about the output it was asked on);
+// nothing expires. `comment` is bounded by the route that writes it.
+db.exec(`
+CREATE TABLE IF NOT EXISTS chain_approvals (
+  id TEXT PRIMARY KEY,
+  root_task_id TEXT NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+  task_id TEXT NOT NULL UNIQUE REFERENCES tasks(id) ON DELETE CASCADE,
+  step_id TEXT NOT NULL,
+  iteration INTEGER NOT NULL,
+  status TEXT NOT NULL DEFAULT 'pending',
+  requested_at INTEGER NOT NULL,
+  resolved_by TEXT,
+  resolved_at INTEGER,
+  comment TEXT
+)`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_status ON chain_approvals(status)`);
+db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_root ON chain_approvals(root_task_id, step_id)`);
 // Kanban pipelines written by an account (`kanban-pipelines.ts`). The
 // built-ins stay in code and are never stored here. `definition` is the whole
 // definition as it passed the schema; `name` and `version` repeat it so a list
@@ -2659,6 +2679,20 @@ export type TaskRow = {
   base_ref?: string | null;
   /** see migration: 'pr' = the `merge` task that opens the job's pull request. */
   landing?: string | null;
+};
+
+/** A person's approval a chain waits for (`chain_approvals`). */
+export type ChainApprovalRow = {
+  id: string;
+  root_task_id: string;
+  task_id: string;
+  step_id: string;
+  iteration: number;
+  status: 'pending' | 'approved' | 'changes_requested';
+  requested_at: number;
+  resolved_by: string | null;
+  resolved_at: number | null;
+  comment: string | null;
 };
 
 /** What a job's pilot is told of its integration: its pull request opened,
@@ -3604,8 +3638,11 @@ const listTaskDependentsStmt = db.prepare(
    ORDER BY created_at ASC`,
 );
 const isVerificationRootStmt = db.prepare(`SELECT 1 FROM tasks WHERE verification_root_id = ? LIMIT 1`);
+// A DONE task whose chain waits for a person's approval is still at work for
+// its group: the end-of-batch recap waits for the decision.
 const groupActiveCountStmt = db.prepare(
-  `SELECT COUNT(*) as n FROM tasks WHERE group_id = ? AND status IN ('PENDING', 'IN_PROGRESS')`,
+  `SELECT COUNT(*) as n FROM tasks WHERE group_id = ?
+     AND (status IN ('PENDING', 'IN_PROGRESS') OR id IN (SELECT task_id FROM chain_approvals WHERE status = 'pending'))`,
 );
 const markReturnNotifiedStmt = db.prepare(
   `UPDATE tasks SET return_notified = ? WHERE id = ?`,
@@ -5906,6 +5943,9 @@ export const dbApi = {
     // fresh attempt counter, including after an abandon in CHAIN_FAILED: re-dispatch is
     // precisely how to replay a permanently abandoned chain.
     resetChainStmt.run(id);
+    // A person's approval is about the output it was asked on: the new run
+    // closes with another, which asks again.
+    db.prepare(`DELETE FROM chain_approvals WHERE task_id = ?`).run(id);
     // A root code task freezes the definition its whole chain will follow, at
     // its first start only: a root that already started before copies existed
     // (`started_at` set, no copy) keeps the legacy fallback when re-dispatched.
@@ -5940,6 +5980,49 @@ export const dbApi = {
     } catch {
       return undefined;
     }
+  },
+  /** Asks for a person's approval of a finished step. Once per closing of
+   *  the task: false when the task already has its row. */
+  createChainApproval(a: { id: string; rootTaskId: string; taskId: string; stepId: string; iteration: number }): boolean {
+    return db.prepare(
+      `INSERT OR IGNORE INTO chain_approvals (id, root_task_id, task_id, step_id, iteration, status, requested_at)
+       VALUES (?, ?, ?, ?, ?, 'pending', ?)`,
+    ).run(a.id, a.rootTaskId, a.taskId, a.stepId, a.iteration, Date.now()).changes === 1;
+  },
+  getChainApproval(id: string): ChainApprovalRow | undefined {
+    return db.prepare(`SELECT * FROM chain_approvals WHERE id = ?`).get(id) as ChainApprovalRow | undefined;
+  },
+  /** The approval a task's closing asked for, if any. */
+  chainApprovalOfTask(taskId: string): ChainApprovalRow | undefined {
+    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ?`).get(taskId) as ChainApprovalRow | undefined;
+  },
+  /** The latest approval asked on one step of a chain, every iteration together. */
+  latestChainApproval(rootTaskId: string, stepId: string): ChainApprovalRow | undefined {
+    return db.prepare(
+      `SELECT * FROM chain_approvals WHERE root_task_id = ? AND step_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1`,
+    ).get(rootTaskId, stepId) as ChainApprovalRow | undefined;
+  },
+  listPendingChainApprovals(): ChainApprovalRow[] {
+    return db.prepare(`SELECT * FROM chain_approvals WHERE status = 'pending' ORDER BY requested_at ASC`).all() as ChainApprovalRow[];
+  },
+  /** Resolved approvals whose task's chain has not run since (a daemon that
+   *  stopped between a decision and the chain it resumes). */
+  listResolvedApprovalsAwaitingChain(): ChainApprovalRow[] {
+    return db.prepare(
+      `SELECT a.* FROM chain_approvals a JOIN tasks t ON t.id = a.task_id
+        WHERE a.status != 'pending' AND t.status = 'DONE' AND t.chain_ran NOT IN (2, 3)`,
+    ).all() as ChainApprovalRow[];
+  },
+  /** Records a person's decision; false when the approval is no longer
+   *  pending (resolved already, or gone): only the first decision counts. */
+  resolveChainApproval(id: string, status: 'approved' | 'changes_requested', userId: string, comment: string | null): boolean {
+    return db.prepare(
+      `UPDATE chain_approvals SET status = ?, resolved_by = ?, resolved_at = ?, comment = ? WHERE id = ? AND status = 'pending'`,
+    ).run(status, userId, Date.now(), comment, id).changes === 1;
+  },
+  /** The chain of a task may run again: a resolved approval resumes it. */
+  rearmTaskChain(taskId: string): void {
+    resetChainStmt.run(taskId);
   },
   /** The chain roots whose frozen copy is a user pipeline, not a built-in. */
   listUserChainRoots(): Set<string> {

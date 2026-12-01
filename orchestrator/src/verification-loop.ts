@@ -59,6 +59,7 @@ import { taskProjectSlug } from './task-project.js';
 import { readRoles } from './projects.js';
 import { inheritedLlm, resolveRoleAgent, roleForTaskType } from './agent-seed.js';
 import { stepRoleOf } from './user-pipeline-step.js';
+import { approvalStateOf } from './chain-approval.js';
 import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
 import { warnSandboxCascadeAhead } from './sandbox-cascade.js';
@@ -237,7 +238,7 @@ function hasChildTask(taskId: string, type: 'review' | 'merge'): boolean {
  * chain to converge (merge-gate `codeChainGate`), so counting it left the chain
  * with no iteration and nothing to wake it (TODO #322, 2026-10-12).
  */
-function findIterationChild(review: TaskRow, rootId: string): TaskRow | undefined {
+export function findIterationChild(review: TaskRow, rootId: string): TaskRow | undefined {
   const next = review.iteration + 1;
   return dbApi
     .listTasksByVerificationRoot(rootId)
@@ -248,7 +249,9 @@ async function handleCodeDone(task: TaskRow, resolved?: ChainDefinition): Promis
   // Without a frozen copy a code task reads its own `pipeline`, as it always
   // did (a repair iteration carries the root's).
   const definition = definitionOf(chainOf(task, resolved), task.pipeline);
-  const next = nextStep(definition, { taskType: 'code', outcome: 'pass', iteration: task.iteration });
+  // A step carrying `approved_by_human` goes on only once a person approved
+  // it (`task-chain.ts` holds the chain until then).
+  const next = nextStep(definition, { taskType: 'code', outcome: 'pass', iteration: task.iteration, approval: approvalStateOf(task) });
   // A user pipeline may merge right after its code step. No built-in does, so
   // their path below is unchanged.
   if (spawnsNext(next, 'merge')) {
@@ -526,7 +529,7 @@ async function handleReviewDone(task: TaskRow, resolved?: ChainDefinition): Prom
   const parsed = parseReviewVerdict(task.done_comment);
   const outcome = stepOutcome('review', task);
   if (outcome === 'pass') {
-    if (!spawnsNext(nextStep(definition, { taskType: 'review', outcome, iteration: task.iteration }), 'merge')) {
+    if (!spawnsNext(nextStep(definition, { taskType: 'review', outcome, iteration: task.iteration, approval: approvalStateOf(task) }), 'merge')) {
       console.log(`[verification] review ${task.id} pass → no merge step in pipeline ${definition.id} — skipped`);
       return;
     }
@@ -878,7 +881,13 @@ export async function reconcileMissingUserSteps(): Promise<void> {
     if (chain.source !== 'frozen' || chain.definition.builtin || !chain.rootId) continue;
     const outcome = stepOutcome(task.type, task);
     if (outcome === 'unreadable') continue;
-    const next = nextStep(chain.definition, { taskType: task.type, outcome, iteration: task.iteration });
+    // A step waiting for a person, or one a person sent back (its iteration
+    // is created by the decision itself, `chain-approval-flow.ts`), is never
+    // replayed here: the evaluator answers `waiting`, or the next step is
+    // not a pass of this step.
+    const approval = approvalStateOf(task);
+    if (approval === 'changes_requested') continue;
+    const next = nextStep(chain.definition, { taskType: task.type, outcome, iteration: task.iteration, approval });
     if (next.kind !== 'spawned' || next.step.kind === 'doc') continue;
     const root = dbApi.getTask(chain.rootId);
     if (!root || root.status === 'BLOCKED') continue;

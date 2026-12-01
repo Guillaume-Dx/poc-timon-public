@@ -108,6 +108,7 @@ import { settingNum } from './settings.js';
 import { admitAgentMessage, clearAgentPairs, isHumanInput, resetAgentPairs } from './agent-pair-breaker.js';
 import { isMirrorTask } from './task-mirror.js';
 import { integrationOfTask } from './chain-landing.js';
+import { awaitsApproval } from './chain-approval.js';
 import { integrationTargetLabel, usesIntegrationBranch } from './git-integration.js';
 
 /** Aggregation window before a wake — absorbs bursts of task completions.
@@ -1503,6 +1504,9 @@ export function handleTaskDone(taskId: string): void {
       // Its code, for the screen to read the reason in the reader's language.
       blocked_reason_code: decodeDaemonMessage(task.blocked_reason_code),
       group_id: task.group_id,
+      // Its chain waits for a person: the pilot reads it, and must not try
+      // to approve (an agent never can).
+      ...(awaitsApproval(task) ? { awaiting_approval: true } : {}),
       ...todoReturnFields(task),
     }),
   });

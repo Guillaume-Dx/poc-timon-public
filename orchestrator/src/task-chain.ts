@@ -61,6 +61,7 @@ import { notifyUser } from './notify.js';
 import { daemonMessage } from './daemon-message.js';
 import { applyTodoClosure } from './todo-closure.js';
 import { isMirrorTask } from './task-mirror.js';
+import { holdChainForApproval } from './chain-approval-flow.js';
 
 // The landing replay of an integration branch is the second half of a chain's
 // closure; re-exported so `reconcile.ts` keeps its three imports.
@@ -154,6 +155,13 @@ export async function runTaskChain(taskId: string): Promise<void> {
     // One definition for the whole run: the chain root's frozen copy, else
     // its pipeline. The verification loop and the doc read the same one.
     const chain = dbApi.chainDefinitionOf(task);
+    // A step that waits for a person's approval stops its chain here: nothing
+    // follows it (no next step, no doc, no end-of-batch recap) until that
+    // person decides, which re-arms this chain (`chain-approval-flow.ts`).
+    if (holdChainForApproval(task)) {
+      dbApi.setTaskChainState(taskId, CHAIN_DONE);
+      return;
+    }
     await runVerificationChain(task, chain);
     await maybeCreateDocTask(task, chain);
     // Last task of the batch? The consolidated recap leaves now, not at the reap of
@@ -239,6 +247,16 @@ export async function reconcileUnchainedTasks(): Promise<void> {
   const cutoff = Date.now() - RECONCILE_MAX_AGE_MS;
   // Filter in SQL, not in JS: see `listTasksNeedingChainStmt` (db.ts) — 1290
   // DONE tasks materialised every 120 s to keep none of them.
+  // A person's decision re-arms a chain that may be days old, past the
+  // window below: a daemon stopped between the decision and the chain it
+  // resumes catches up here.
+  for (const approval of dbApi.listResolvedApprovalsAwaitingChain()) {
+    try {
+      await runTaskChain(approval.task_id);
+    } catch (err) {
+      console.error(`[task-chain] reconcile: chain after approval ${approval.id} failed: ${(err as Error).message}`);
+    }
+  }
   for (const task of dbApi.listTasksNeedingChain(cutoff, Date.now() - CHAIN_STALE_MS)) {
     const cause = task.chain_ran === CHAIN_RUNNING
       ? `chain started at ${new Date(task.chain_started_at ?? 0).toISOString()} and never finished`
