@@ -40,7 +40,7 @@ const KANBAN_PIPELINE_STEPS_SCHEMA = {
     'maxIterations? (1-10, bound of a fail loop), terminal?, backend?, model?, fallbackBackend?, fallbackModel? }. ' +
     'After every other step, once each and in this order, the job steps open_pr (role merge, scope job, createdBy pilot), ' +
     'then wait_checks, wait_remote_review, wait_remote_merge (scope job, no role, onFail?: ask|repair on the first two); ' +
-    'a pipeline with open_pr lands its job through a pull request. ' +
+    'a pipeline with open_pr lands its job through a pull request; proof [{ id: "approved_by_human" }] on open_pr makes a person approve before anything is pushed. ' +
     'Start from kanban_pipeline_get on a built-in to see a complete example.',
   items: { type: 'object' },
 };
