@@ -13,13 +13,14 @@
  * comes back from the API as issues, placed on their step and field.
  */
 import {
-  GITHUB_STEP_KINDS, isGithubStepKind,
-  type GithubStepKind, type KanbanPipelineView, type PipelineFieldType, type PipelineOutputField, type PipelineStepKind,
-  type PipelineStepProof, type PipelineStepView,
+  GITHUB_STEP_KINDS, isGithubStepKind, isPluginStepKind,
+  type BuiltinStepKind, type ChainStepKind, type GithubStepKind, type KanbanPipelineView, type PipelineConfigValue,
+  type PipelineExtensions, type PipelineFieldType, type PipelineOutputField, type PipelineStepKind, type PipelineStepProof,
+  type PipelineStepView, type PluginFieldView, type PluginStepKindView,
 } from './pipeline-types';
 
 /** The kinds the editor can insert, in the order a line runs them. */
-export const STEP_KIND_ORDER: readonly PipelineStepKind[] = ['code', 'review', 'merge', 'doc'];
+export const STEP_KIND_ORDER: readonly ChainStepKind[] = ['code', 'review', 'merge', 'doc'];
 
 /** The roles a non-doc step can run on (`TASK_TYPES` of the daemon, less `doc`,
  *  which only a doc step holds: it runs on the librarian). */
@@ -49,7 +50,7 @@ export const ENUM_VALUE = /^[a-z][a-z0-9_]{0,39}$/;
  *  of the faulty field and, for a step, the step's id when it is a valid one. */
 export type PipelineIssue = { path: (string | number)[]; message: string; step?: string };
 
-const order = (kind: PipelineStepKind): number => STEP_KIND_ORDER.indexOf(kind);
+const order = (kind: PipelineStepKind): number => STEP_KIND_ORDER.indexOf(kind as ChainStepKind);
 
 /** The steps run once per part, in the order they run. */
 export function partLine(steps: readonly PipelineStepView[]): PipelineStepView[] {
@@ -68,7 +69,7 @@ export function uniqueStepId(base: string, steps: readonly PipelineStepView[]): 
  * there: a review hands over a verdict its proof reads, a merge proves its
  * sha. Everything else starts empty, the model from the agent.
  */
-export function defaultStep(kind: PipelineStepKind, steps: readonly PipelineStepView[]): PipelineStepView {
+export function defaultStep(kind: BuiltinStepKind, steps: readonly PipelineStepView[]): PipelineStepView {
   const base: PipelineStepView = {
     id: uniqueStepId(kind, steps), kind, role: kind, instructions: '', output: {}, proof: [], on: {},
     maxIterations: 3, terminal: false, scope: 'part', createdBy: 'daemon',
@@ -149,7 +150,7 @@ export function normalizeLine(steps: readonly PipelineStepView[]): PipelineStepV
  * the order code, review, merge, doc). Nothing goes before the first step: a
  * pipeline starts with a code step.
  */
-export function insertableKinds(steps: readonly PipelineStepView[], afterId: string): PipelineStepKind[] {
+export function insertableKinds(steps: readonly PipelineStepView[], afterId: string): ChainStepKind[] {
   const line = partLine(steps).filter((s) => s.createdBy === 'daemon');
   const at = line.findIndex((s) => s.id === afterId);
   if (at < 0) return [];
@@ -160,7 +161,7 @@ export function insertableKinds(steps: readonly PipelineStepView[], afterId: str
 }
 
 /** Inserts a new step of `kind` right after `afterId` on the line. */
-export function insertStep(steps: readonly PipelineStepView[], afterId: string, kind: PipelineStepKind): { steps: PipelineStepView[]; id: string } {
+export function insertStep(steps: readonly PipelineStepView[], afterId: string, kind: ChainStepKind): { steps: PipelineStepView[]; id: string } {
   const step = defaultStep(kind, steps);
   const index = steps.findIndex((s) => s.id === afterId);
   const next = [...steps];
@@ -433,9 +434,13 @@ export function setPublicationApproval(step: PipelineStepView, on: boolean): Pip
   return { ...step, proof: on ? [{ id: APPROVAL_PROOF }, ...others] : others };
 }
 
-/** Does the pipeline push and open pull requests on the forge? */
-export function writesOnForge(pipeline: Pick<KanbanPipelineView, 'steps'>): boolean {
-  return pipeline.steps.some((s) => s.kind === 'open_pr');
+/**
+ * Does the pipeline write on a remote: push and open pull requests on the
+ * forge (`open_pr`), or run a plugin step whose kind writes remotely?
+ */
+export function writesOnForge(pipeline: Pick<KanbanPipelineView, 'steps'>, extensions?: PipelineExtensions): boolean {
+  return pipeline.steps.some((s) => s.kind === 'open_pr'
+    || (isPluginStepKind(s.kind) && extensions?.kinds.some((k) => k.kind === s.kind && k.writes_remote) === true));
 }
 
 /**
@@ -446,6 +451,72 @@ export function writesOnForge(pipeline: Pick<KanbanPipelineView, 'steps'>): bool
 export function needsRemoteWriteConfirmation(
   saved: Pick<KanbanPipelineView, 'steps' | 'remoteWrites'> | null | undefined,
   draft: Pick<KanbanPipelineView, 'steps'>,
+  extensions?: PipelineExtensions,
 ): boolean {
-  return writesOnForge(draft) && !saved?.remoteWrites;
+  return writesOnForge(draft, extensions) && !saved?.remoteWrites;
+}
+
+// ── Plugin steps ───────────────────────────────────────────────────────────
+
+/** The output contract a plugin declares, as a definition writes it. */
+export function contractOf(fields: Record<string, PluginFieldView>): Record<string, PipelineOutputField> {
+  const out: Record<string, PipelineOutputField> = {};
+  for (const [name, field] of Object.entries(fields)) {
+    out[name] = field.type === 'enum'
+      ? { type: 'enum', values: [...(field.values ?? [])], required: field.required }
+      : { type: field.type, required: field.required };
+  }
+  return out;
+}
+
+/**
+ * A new step of a plugin's kind, as the daemon requires it: a job step it
+ * runs itself (no role, instructions or model), handing over what the kind
+ * declares, with the proofs the kind starts with. Its settings start empty:
+ * the inspector asks for the required ones, and the save names what is missing.
+ */
+export function pluginStep(view: PluginStepKindView, steps: readonly PipelineStepView[]): PipelineStepView {
+  const local = view.kind.slice(view.kind.indexOf(':') + 1).replace(/_/g, '-');
+  return {
+    id: uniqueStepId(SLUG.test(local) ? local : 'plugin-step', steps), kind: view.kind, instructions: '',
+    output: contractOf(view.output_fields), proof: view.proofs.map((p) => ({ id: p.id as `${string}:${string}`, field: p.field })),
+    on: {}, maxIterations: 3, terminal: false, scope: 'job', createdBy: 'daemon', config: {},
+  };
+}
+
+/**
+ * What the "+" after the part stack may add: the GitHub steps still missing,
+ * and the plugin kinds registered now. A pipeline ends its job either on the
+ * forge or on plugin steps, never both (the daemon refuses the mix), so one
+ * family hides the other once a step of it is there.
+ */
+export function insertableJobKinds(
+  steps: readonly PipelineStepView[], extensions: PipelineExtensions,
+): { github: GithubStepKind[]; plugins: PluginStepKindView[] } {
+  const hasPlugin = steps.some((s) => isPluginStepKind(s.kind));
+  const hasGithub = steps.some((s) => isGithubStepKind(s.kind));
+  return {
+    github: hasPlugin ? [] : insertableGithubKinds(steps),
+    plugins: hasGithub ? [] : extensions.kinds,
+  };
+}
+
+/** Adds a plugin step after every other step. */
+export function insertPluginStep(steps: readonly PipelineStepView[], view: PluginStepKindView): { steps: PipelineStepView[]; id: string } {
+  const step = pluginStep(view, steps);
+  return { steps: [...steps, step], id: step.id };
+}
+
+/** Sets one of a plugin step's settings; an empty value is stored as absent. */
+export function setStepConfig(step: PipelineStepView, name: string, value: PipelineConfigValue | undefined): PipelineStepView {
+  const config: Record<string, PipelineConfigValue> = { ...(step.config ?? {}) };
+  const empty = value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+  if (empty) delete config[name];
+  else config[name] = value;
+  return { ...step, config };
+}
+
+/** The registered kind of a plugin step; undefined when no plugin provides it now. */
+export function pluginKindOf(step: Pick<PipelineStepView, 'kind'>, extensions: PipelineExtensions): PluginStepKindView | undefined {
+  return isPluginStepKind(step.kind) ? extensions.kinds.find((k) => k.kind === step.kind) : undefined;
 }

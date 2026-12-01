@@ -6,7 +6,7 @@
  */
 import { apiErrorMessage, responseErrorMessage } from '@/lib/api-error';
 import { readIssues, type PipelineIssue } from './pipeline-edit-model';
-import type { KanbanPipelineView, PipelineStepView } from './pipeline-types';
+import type { KanbanPipelineView, PipelineExtensions, PipelineStepView } from './pipeline-types';
 
 export type Read<T> = { ok: true; value: T } | { ok: false; error: string };
 
@@ -104,5 +104,21 @@ export async function deleteKanbanPipeline(id: string): Promise<{ ok: true } | {
     return { ok: true };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/**
+ * The step kinds and proofs plugins provide now (`/api/kanban/pipeline-extensions`):
+ * what the "+" after the part stack offers and the inspector draws. Empty
+ * when it cannot be read: the editor then offers the built-ins only.
+ */
+export async function readPipelineExtensions(): Promise<PipelineExtensions> {
+  try {
+    const res = await fetch('/api/ui/kanban/pipeline-extensions', { cache: 'no-store' });
+    if (!res.ok) return { kinds: [], proofs: [] };
+    const body = (await res.json()) as Partial<PipelineExtensions>;
+    return { kinds: Array.isArray(body.kinds) ? body.kinds : [], proofs: Array.isArray(body.proofs) ? body.proofs : [] };
+  } catch {
+    return { kinds: [], proofs: [] };
   }
 }

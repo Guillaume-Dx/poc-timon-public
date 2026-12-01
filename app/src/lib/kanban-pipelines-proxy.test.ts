@@ -103,3 +103,22 @@ test('kanban pipelines: a malformed JSON body is refused with 400 and never forw
   assert.equal(calls.length, 1);
   assert.deepEqual(JSON.parse(String(calls[0]!.init.body)), {});
 });
+
+test('pipeline extensions: the proxy reaches the daemon route with the session cookie only', async (ctx) => {
+  const requestAsyncStorage = await loadRequestScope();
+  const extensions = await import('../app/api/ui/kanban/pipeline-extensions/route');
+  const calls: Call[] = [];
+  ctx.mock.method(globalThis, 'fetch', async (url: unknown, init: RequestInit) => {
+    calls.push({ url: String(url), init });
+    return Response.json({ kinds: [], proofs: [] });
+  });
+  const store = {
+    headers: new Headers({ authorization: 'Bearer untrusted' }),
+    cookies: { get: (name: string) => (name === 'timon_session' ? { value: 'session' } : undefined) },
+  } as never;
+  await requestAsyncStorage.run(store, () => extensions.GET());
+  assert.deepEqual(calls.map((c) => [c.init.method, new URL(c.url).pathname]), [['GET', '/api/kanban/pipeline-extensions']]);
+  const headers = calls[0]!.init.headers as Record<string, string>;
+  assert.equal(headers.cookie, 'timon_session=session');
+  assert.equal(headers.authorization, undefined, 'no bearer crosses the proxy');
+});

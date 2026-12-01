@@ -2391,8 +2391,8 @@ declare module '@timon/ui' {
   /** A step of a Kanban pipeline, as the daemon answers it (every default applied). */
   export type KanbanPipelineStep = {
     id: string;
-    /** A part's chain (`code`, `review`, `merge`, `doc`), or how the job reaches the forge, once per job and in this order (`open_pr`, `wait_checks`, `wait_remote_review`, `wait_remote_merge`). */
-    kind: 'code' | 'review' | 'merge' | 'doc' | 'open_pr' | 'wait_checks' | 'wait_remote_review' | 'wait_remote_merge';
+    /** A part's chain (`code`, `review`, `merge`, `doc`), or how the job reaches the forge, once per job and in this order (`open_pr`, `wait_checks`, `wait_remote_review`, `wait_remote_merge`), or a plugin's job step (`<plugin-id>:<kind>`, run by the daemon). */
+    kind: 'code' | 'review' | 'merge' | 'doc' | 'open_pr' | 'wait_checks' | 'wait_remote_review' | 'wait_remote_merge' | `${string}:${string}`;
     /** Project role whose agent runs the step; absent on a `wait_*` step, which the daemon runs. */
     role?: string;
     instructions: string;
@@ -2401,6 +2401,7 @@ declare module '@timon/ui' {
     proof: Array<
       | { id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string } | { id: 'approved_by_human' }
       | { id: 'checks_green' } | { id: 'pr_merged' }
+      | { id: `${string}:${string}`; field: string; settings?: Record<string, string | number | boolean | string[]> }
     >;
     on: { pass?: string; fail?: string; timeout?: string };
     maxIterations: number;
@@ -2414,6 +2415,22 @@ declare module '@timon/ui' {
     fallbackModel?: string;
     /** `wait_checks` and `wait_remote_review`: a failure the forge reports is left to a person (`ask`, absent) or repaired by the daemon (`repair`). */
     onFail?: 'ask' | 'repair';
+    /** A plugin step's settings, checked against the fields its kind declares. */
+    config?: Record<string, string | number | boolean | string[]>;
+  };
+  /** A field a plugin declares, from the closed vocabulary of the output fields. */
+  export type KanbanPipelinePluginField = { type: string; label?: string; values?: string[]; required: boolean };
+  /** The step kinds and proofs plugins provide now (`ctx.kanban.pipelines.registerStepKind` / `registerProof`). */
+  export type KanbanPipelineExtensions = {
+    kinds: Array<{
+      kind: `${string}:${string}`; plugin_id: string; plugin_version: string; label: string; description: string | null; scope: 'job';
+      config_fields: Record<string, KanbanPipelinePluginField>; output_fields: Record<string, KanbanPipelinePluginField>;
+      proofs: Array<{ id: string; field: string }>; writes_remote: boolean;
+    }>;
+    proofs: Array<{
+      proof: `${string}:${string}`; plugin_id: string; plugin_version: string; label: string; description: string | null;
+      field_type: string; settings_fields: Record<string, KanbanPipelinePluginField>;
+    }>;
   };
   /** A Kanban pipeline the signed-in account sees: a built-in, or one of its own. */
   export type KanbanPipeline = {
@@ -2424,6 +2441,8 @@ declare module '@timon/ui' {
     steps: KanbanPipelineStep[];
     /** Who allowed the pipeline to push and open pull requests, and when: set by the daemon when a step is `open_pr` (`userId` null for the operator), never by a client. */
     remoteWrites?: { userId: string | null; name: string; at: number };
+    /** Which plugin, at which version, provides each plugin kind and proof the steps name: set by the daemon. */
+    plugins?: Record<string, { plugin: string; version: string }>;
     owner_user_id: string | null;
     created_at: number | null;
     updated_at: number | null;
@@ -2449,6 +2468,8 @@ declare module '@timon/ui' {
     project: string | null;
     /** Role → the agent that runs it on `project`; empty without a project. */
     agents: Readonly<Record<string, string>>;
+    /** The step kinds and proofs plugins provide now, for the "+" after the part stack and the inspector; empty while unread. */
+    extensions: KanbanPipelineExtensions;
     /** The account may create, change and delete its pipelines (`kanban-pipelines:manage`). */
     canEdit: boolean;
     /** The selected pipeline cannot be changed: no right to, or a built-in (duplicate it first). */

@@ -1673,3 +1673,110 @@ test('the "+" after the stack adds the GitHub steps still missing; saving one as
     await m.unmount();
   }
 });
+
+const EXTENSIONS = {
+  kinds: [{
+    kind: 'acme-notes:post_summary', plugin_id: 'acme-notes', plugin_version: '1.2.0', label: 'Post a summary',
+    description: 'Posts what the job did to the notification center.', scope: 'job',
+    config_fields: {
+      title: { type: 'text', label: 'Title', required: true },
+      tone: { type: 'enum', values: ['short', 'long'], required: false },
+      tags: { type: 'list', required: false },
+    },
+    output_fields: { posted: { type: 'boolean', required: true } },
+    proofs: [{ id: 'acme-notes:is_true', field: 'posted' }], writes_remote: false,
+  }],
+  proofs: [{
+    proof: 'acme-notes:is_true', plugin_id: 'acme-notes', plugin_version: '1.2.0', label: 'Is true', description: null,
+    field_type: 'boolean', settings_fields: {},
+  }],
+};
+
+test('the "+" after the stack lists the plugin kinds by label; the inspector draws their settings from the declared fields', async () => {
+  const m = await mount([], {
+    can: true,
+    respond: ({ url, method, body }) => {
+      if (url === '/api/ui/kanban/pipeline-extensions') return Response.json(EXTENSIONS);
+      if (url === '/api/ui/kanban/pipelines/review-twice' && method === 'PATCH') {
+        return Response.json({ pipeline: { ...userPipeline(), ...(body as object), version: 3 } });
+      }
+      return undefined;
+    },
+  });
+  try {
+    await openUserPipeline(m);
+    await m.until(() => m.requests.includes('/api/ui/kanban/pipeline-extensions'), 'the extensions read');
+    await m.click(document.querySelector('[data-insert-github]'));
+    await m.until(() => !!document.querySelector('[data-insert-plugin-kind]'), 'the plugin kinds');
+    const plugin = document.querySelector('[data-insert-plugin-kind="acme-notes:post_summary"]')!;
+    assert.match(plugin.textContent ?? '', /Post a summary.*Posts what the job did/);
+    // The forge steps are offered beside it while the pipeline has neither.
+    assert.ok(document.querySelector('[data-insert-kind="open_pr"]'));
+    await m.click(plugin);
+    await m.until(() => !!card('post-summary'), 'the plugin step');
+    assert.equal(card('post-summary')?.getAttribute('data-step-kind'), 'acme-notes:post_summary');
+    assert.match(card('post-summary')?.textContent ?? '', /Run by the daemon: Post a summary/);
+
+    const inspector = () => document.querySelector('[data-pipeline-inspector="post-summary"]')!;
+    assert.match(inspector().textContent ?? '', /Post a summary, from the plugin acme-notes/);
+    assert.ok(!inspector().querySelector('[data-edit-agent]'), 'no agent, model or instructions');
+    // Settings from the closed vocabulary: a text input, a select of the enum's values, a list area.
+    assert.equal(inspector().querySelector('input[data-plugin-config="title"]')?.tagName, 'INPUT');
+    const tone = inspector().querySelector('select[data-plugin-config="tone"]') as HTMLSelectElement;
+    assert.deepEqual(Array.from(tone.options).map((o) => o.value), ['', 'short', 'long']);
+    assert.equal(inspector().querySelector('[data-plugin-config="tags"]')?.tagName, 'TEXTAREA');
+    assert.match(inspector().querySelector('[data-proof="acme-notes:is_true"]')?.textContent ?? '', /Is true holds on posted/);
+    await type(m, inspector().querySelector('input[data-plugin-config="title"]'), 'Weekly');
+    await type(m, tone, 'short');
+
+    // Once a plugin step is there, the forge steps are not offered (the daemon refuses the mix).
+    await m.click(document.querySelector('[data-insert-github]'));
+    await m.until(() => !!document.querySelector('[data-insert-plugin-kind]'), 'the menu again');
+    assert.ok(!document.querySelector('[data-insert-kind="open_pr"]'));
+
+    await m.click(document.querySelector('[data-pipeline-save]'));
+    await m.until(() => patches(m).length === 1, 'the PATCH');
+    const sent = (patches(m)[0]!.body as { steps: KanbanPipelineView['steps'] }).steps.at(-1)!;
+    assert.deepEqual(
+      { kind: sent.kind, scope: sent.scope, createdBy: sent.createdBy, role: sent.role, config: sent.config, output: sent.output, proof: sent.proof },
+      {
+        kind: 'acme-notes:post_summary', scope: 'job', createdBy: 'daemon', role: undefined, config: { title: 'Weekly', tone: 'short' },
+        output: { posted: { type: 'boolean', required: true } }, proof: [{ id: 'acme-notes:is_true', field: 'posted' }],
+      },
+    );
+  } finally {
+    await m.unmount();
+  }
+});
+
+test('a plugin step whose plugin is gone says the job waits, and is still shown read-only', async () => {
+  const withPlugin = (): KanbanPipelineView => ({
+    ...userPipeline(),
+    steps: [...userPipeline().steps, {
+      ...step('summary', 'acme-notes:post_summary', { scope: 'job', role: undefined }), config: { title: 'Weekly' },
+      output: { posted: { type: 'boolean', required: true } },
+    }],
+    plugins: { 'acme-notes:post_summary': { plugin: 'acme-notes', version: '1.0.0' } },
+  });
+  // Set once mounted: the daemon's built-ins come back from `mount`.
+  let builtins: unknown[] = [];
+  const m = await mount([], {
+    can: true,
+    respond: ({ url }) => {
+      if (url === '/api/ui/kanban/pipeline-extensions') return Response.json({ kinds: [], proofs: [] });
+      if (url === '/api/ui/kanban/pipelines') return Response.json({ pipelines: [...builtins, withPlugin()] });
+      return undefined;
+    },
+  });
+  builtins = m.builtins;
+  try {
+    await openUserPipeline(m);
+    await m.click(card('summary'));
+    const inspector = document.querySelector('[data-pipeline-inspector="summary"]')!;
+    assert.match(inspector.querySelector('[data-plugin-missing]')?.textContent ?? '', /The plugin acme-notes does not provide this step now.*never runs a built-in step instead/);
+    assert.match(inspector.querySelector('[data-plugin-setting="title"]')?.closest('div')?.textContent ?? '', /Weekly/);
+    assert.match(card('summary')?.textContent ?? '', /No plugin provides this step now/);
+  } finally {
+    await m.unmount();
+  }
+});

@@ -23,7 +23,8 @@
       "open_pr": "Pull request",
       "wait_checks": "Wait for checks",
       "wait_remote_review": "Wait for review",
-      "wait_remote_merge": "Wait for merge"
+      "wait_remote_merge": "Wait for merge",
+      "plugin": "Plugin step"
     },
     "badge": {
       "builtin": "built-in",
@@ -72,7 +73,8 @@
       "pr_opened": "the pull request is open",
       "checks_green": "every check of the pull request passed",
       "remote_review_approved": "the pull request is approved on GitHub",
-      "pr_merged": "the pull request is merged"
+      "pr_merged": "the pull request is merged",
+      "plugin": "{proof} holds on {field}"
     },
     "behaviour": {
       "ends_chain_without_changes": "Without changes on the branch, the chain ends here",
@@ -86,7 +88,9 @@
       "github_only": "GitHub only for now",
       "run_by_daemon": "Run by the daemon: no agent, no model, no instructions",
       "leaves_on_remote_approval": "Leaves when a reviewer approves on GitHub",
-      "holds_dependents_until_merged": "The job’s dependents wait for the merge"
+      "holds_dependents_until_merged": "The job’s dependents wait for the merge",
+      "plugin_runs_once_parts_complete": "Runs once, when every part of the job is complete",
+      "plugin_holds_dependents": "Holds the job's dependents until it passes"
     },
     "fieldType": {
       "enumOf": "Choice: {values}",
@@ -261,7 +265,11 @@
       "banner": "Pushes branches and opens pull requests on GitHub. {who}.",
       "confirmTitle": "This pipeline pushes and opens pull requests on GitHub",
       "confirmDescription": "Every job that follows it pushes its branch and opens a pull request on GitHub, with the account of its project. You are recorded as the person who allowed it.",
-      "confirm": "Allow"
+      "confirm": "Allow",
+      "byPlugin": "Allowed by the plugin {plugin} on {date}",
+      "pendingPlugin": "Not allowed yet: saving asks you to confirm.",
+      "confirmTitlePlugin": "This pipeline writes on a remote system",
+      "confirmDescriptionPlugin": "A plugin step of this pipeline writes on a remote system for every job that follows it. You are recorded as the person who allowed it."
     },
     "githubOtherwise": {
       "open_pr": "Otherwise: the pull request task is blocked with the check that failed, and nothing is pushed",
@@ -279,6 +287,24 @@
       "label": "On failure",
       "ask": "Ask a person",
       "repair": "Repair automatically"
+    },
+    "plugin": {
+      "fromPlugins": "From plugins",
+      "providedBy": "Provided by the plugin {plugin}",
+      "runner": "Run by the daemon: {label}",
+      "runBy": "{label}, from the plugin {plugin}",
+      "version": "version {version}",
+      "missingShort": "No plugin provides this step now",
+      "missing": "The plugin {plugin} does not provide this step now: it is disabled, removed or changed. A job that reaches it waits, and its pilot and owner are told; it never runs a built-in step instead. Saving needs the plugin back.",
+      "settings": "Settings",
+      "noSettings": "This step has no settings.",
+      "choose": "Choose…",
+      "none": "None",
+      "onePerLine": "One per line",
+      "handsOverNote": "What the plugin hands over is set by its step kind: the next plugin steps of the job read it.",
+      "proof": "{proof} holds on {field}",
+      "passes": "The plugin reports a pass, and what it hands over meets its fields",
+      "otherwise": "Otherwise the step fails: the job's dependents wait, and its pilot and owner are told. Running a part again runs the plugin steps again."
     }
   }
 }
