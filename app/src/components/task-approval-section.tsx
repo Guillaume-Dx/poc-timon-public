@@ -55,11 +55,13 @@ export function TaskApprovalSection({ approval, output, onDecided }: {
               : t('taskForm.approval.waitingForSomeone', { step: approval.step_id })}
         </div>
         {approval.can_resolve && (
-          <p className="text-[11.5px] text-muted-foreground">{t('taskForm.approval.hint', { step: approval.step_id })}</p>
+          <p className="text-[11.5px] text-muted-foreground">
+            {approval.kind === 'publish' ? t('taskForm.approval.publishHint') : t('taskForm.approval.hint', { step: approval.step_id })}
+          </p>
         )}
       </div>
 
-      <div data-approval-output className="space-y-1.5 rounded-md bg-background/70 px-3 py-2">
+      {approval.kind !== 'publish' && <div data-approval-output className="space-y-1.5 rounded-md bg-background/70 px-3 py-2">
         <div className="text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">{t('taskForm.approval.output')}</div>
         {entries.length ? (
           <dl className="space-y-1.5 text-[12.5px]">
@@ -73,7 +75,7 @@ export function TaskApprovalSection({ approval, output, onDecided }: {
         ) : (
           <p className="text-[11.5px] text-muted-foreground">{t('taskForm.approval.outputEmpty')}</p>
         )}
-      </div>
+      </div>}
 
       {approval.can_resolve && !asking && (
         <div className="flex flex-wrap gap-2">

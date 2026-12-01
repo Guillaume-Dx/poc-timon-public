@@ -59,6 +59,8 @@ timon task create --type merge --landing pr --agent my-app.merger --base feat/ad
 
 Jobs already under way keep the mode they started with: changing the setting, or going back to the local merge with `timon project set-integration my-app --reset`, applies to the next jobs.
 
+A Kanban pipeline can also ask for this landing on its own: one with a **Pull request** step lands its job through a pull request even in a project that merges locally, as long as the project names its `account` and `remote_url`, and its wait steps can watch the checks, the review and the merge, and repair the pull request automatically. See [GitHub steps](kanban.md#github-steps).
+
 ### A job run sequentially
 
 When you pick a sequential mode in the planner (**in this mission**, or **in a new mission**), the job has no task to cut its branch, so the agent asks Timon for it first:

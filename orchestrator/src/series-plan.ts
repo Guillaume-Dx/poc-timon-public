@@ -613,6 +613,28 @@ export function partPipeline(answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' 
   return (group !== undefined ? answer.groups?.[group]?.pipeline : undefined) ?? answer.pipeline ?? builtin;
 }
 
+/**
+ * The user pipelines the parts of the job really follow, each once, sorted:
+ * a series pipeline every group replaces does not count, and a built-in never
+ * has GitHub steps. What the planner reads the job's GitHub steps from
+ * (`job-landing-policy.ts`): if one of them opens a pull request (an
+ * `open_pr` step), the whole job lands through one, whatever its project's
+ * own setting (`plan-landing.ts`), since the job has one integration branch
+ * and one last task.
+ */
+export function planPartPipelineIds(
+  answer: Pick<SeriesPlanAnswer, 'mode' | 'pipeline' | 'groups'>,
+  volets: readonly SeriesPlanVolet[],
+): string[] {
+  const groups = volets.length ? volets.map((v) => v.group) : [undefined];
+  const ids = new Set<string>();
+  for (const group of groups) {
+    const id = partPipeline(answer, group);
+    if (id && !isBuiltinPipelineId(id)) ids.add(id);
+  }
+  return [...ids].sort();
+}
+
 /** Roles of the form whose main model is set for the series: those that
  *  are task types. `orchestrator` and `mission` are missions, not
  *  tasks — their model does not go through the dispatcher. */
@@ -675,11 +697,15 @@ export type SeriesPlanLanding = {
    *  `timon job branch`, as no pull request is ever opened there. Absent:
    *  `pr`, the earlier commands to the byte. */
   projectMode?: 'pr' | 'local';
+  /** The job lands through a pull request its pipeline opens, although its
+   *  project merges locally: it gets `timon pr branch`, as its landing does. */
+  forced?: boolean;
 };
 
-/** The command that gives a sequential job its branch and a worktree on it. */
-export function jobBranchCommand(landing: Pick<SeriesPlanLanding, 'projectMode'>): string {
-  return landing.projectMode === 'local' ? 'timon job branch' : 'timon pr branch';
+/** The command that gives a sequential job its branch and a worktree on it:
+ *  named after the job's own landing, not the project's setting alone. */
+export function jobBranchCommand(landing: Pick<SeriesPlanLanding, 'projectMode' | 'forced'>): string {
+  return landing.projectMode === 'local' && !landing.forced ? 'timon job branch' : 'timon pr branch';
 }
 
 /** The task that ends the job, or null when the work stays on its branch. */

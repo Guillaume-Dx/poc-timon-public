@@ -38,8 +38,8 @@ import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { orchestratorForProject } from './main-agent.js';
 import { messageTime } from './message-dates.js';
 import { CONVENTION_ROLES, inheritedLlm, previewRoleAgent, resolveRoleAgentPreview, roleForTaskType, type RoleAgentPreview } from './agent-seed.js';
-import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
-import { depApprovalOf } from './chain-approval.js';
+import { repairWaitStall } from './merge-gate.js';
+import { taskDepsGate } from './task-deps-gate.js';
 import {
   describeInterruption,
   interruptionMessage,
@@ -62,7 +62,8 @@ import {
   localTargetOf, usesIntegrationBranch, type IntegrationMode,
 } from './git-integration.js';
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
-import { chainLanding } from './chain-landing.js';
+import { plannedJobOf } from './job-landing-policy.js';
+import { holdForPublication } from './publication-approval.js';
 import { accountOverrideAuthority, bypassMissionGrant, pipelineLlmRefusal, spawnWideningRefusal } from './users/privileged-overrides.js';
 import { isMirrorTask } from './task-mirror.js';
 import { liveTaskHolder } from './task-launch-guard.js';
@@ -287,26 +288,6 @@ function fallbackOrchestratorMission(orchestratorName: string | null): string | 
   const missions = dbApi.listMissions(20, [orchestratorName]);
   const running = missions.find((m) => m.status === 'running');
   return (running ?? missions[0])?.id ?? null;
-}
-
-/** Evaluates a task's deps (all DONE, + `pass` verdict required on a
- *  `merge` task's `review` deps, agreement across the WHOLE verification
- *  chain, and a `code` dep of a `full` pipeline only counts once its chain's
- *  merge is DONE, and one integrated into another base only once that base
- *  landed). Logic lives in merge-gate.ts. */
-function depsGate(task: TaskRow): DepGate {
-  return evaluateDeps(
-    task,
-    (id) => dbApi.getTask(id),
-    (rootId) => dbApi.listTasksByVerificationRoot(rootId),
-    (rootId) => dbApi.listVerificationChain(rootId),
-    (dep) => {
-      const row = dbApi.getTask(dep.id);
-      return row ? chainLanding(row) : 'local';
-    },
-    (dep) => dbApi.gateDefinitionOf(dep),
-    (dep) => depApprovalOf(dep),
-  );
 }
 
 /** Last wait reason logged per task: the dispatcher ticks every few seconds,
@@ -1184,6 +1165,11 @@ export function projectLanding(
     if (row && row.remote === '' && row.state === 'branch') {
       return { kind: 'integration', mode: 'branch', baseRef: localBaseRef(row.target), branch: row.branch };
     }
+    // A job the planner landed through a pull request (its pipeline opens
+    // one) keeps that mode for its own branch, whatever the series planned
+    // after it: its pull request task created later still publishes it.
+    const job = task.base_branch ? plannedJobOf({ project: slug, repo: cfg?.cwd ?? null, branch: task.base_branch }) : undefined;
+    if (job?.forced === 1) return { kind: 'integration', mode: 'pr', baseRef: job.base_ref, branch: job.branch };
     return { kind: 'local' };
   }
   const baseRef = integrationBaseRef(setting);
@@ -1739,7 +1725,7 @@ async function dispatch(): Promise<void> {
         continue;
       }
     }
-    const gate = depsGate(task);
+    const gate = taskDepsGate(task);
     if (!gate.ok) {
       // Justified refusal (a merge whose review didn't say `pass`): we
       // move the task to BLOCKED with the reason rather than leaving it
@@ -1760,6 +1746,16 @@ async function dispatch(): Promise<void> {
       } else if (gate.waitingFor && lastWaitLogged.get(task.id) !== gate.waitingFor) {
         lastWaitLogged.set(task.id, gate.waitingFor);
         console.log(`[dispatcher] task ${task.id} waiting: ${gate.waitingFor}`);
+      }
+      continue;
+    }
+    // A job's pull request task whose pipeline waits for a person before it
+    // publishes: held (asked once) until they approve, blocked if they refuse.
+    const publication = holdForPublication(task);
+    if (publication !== 'go') {
+      if (publication === 'held' && lastWaitLogged.get(task.id) !== 'publication') {
+        lastWaitLogged.set(task.id, 'publication');
+        console.log(`[dispatcher] task ${task.id} waiting: a person's approval before the pull request is published`);
       }
       continue;
     }

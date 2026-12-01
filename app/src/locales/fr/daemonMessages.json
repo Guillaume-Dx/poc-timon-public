@@ -362,6 +362,10 @@
       "title": "{pr, select, none {Branche d'intégration fermée : {branch}} other {Pull request fermée : {branch}}}",
       "body": "{branch} n'a pas atterri dans {target} : rien ne se ferme et les branches sont gardées. Son pilote décide de la suite."
     },
+    "integration_takeover": {
+      "title": "Pull request à reprendre : {branch}",
+      "body": "Le pipeline de {branch} a utilisé toutes les réparations automatiques de sa pull request {pr} : reprenez le job à la main."
+    },
     "mcp_server_left_out": {
       "title": "Serveur MCP `{serverId}` laissé de côté",
       "body": "Timon n’a pas pu démarrer le serveur MCP `{serverId}` pour cette mission ({cause, select, vault {ses variables sont illisibles dans le coffre de secrets} mission_limit {cette mission fait déjà tourner {max} serveurs MCP relayés} daemon_limit {le daemon fait déjà tourner {max} serveurs MCP relayés} restarts {il a redémarré trop souvent} stopped {son pont a été arrêté} other {{detail}}}) : l’agent tourne sans lui. Ses variables n’ont pas été transmises à l’agent."
@@ -370,6 +374,11 @@
       "title": "Une étape attend votre validation",
       "body": "{title} : l'étape {step} est terminée et attend votre décision. Validez-la ou demandez des changements depuis la tâche sur le tableau."
     },
+    "publication_approval_requested": {
+      "title": "Une pull request attend votre validation",
+      "body": "{title} : rien de {branch} n'est poussé tant que vous n'avez pas validé sa pull request. Validez-la ou demandez des changements depuis la tâche sur le tableau."
+    },
+    "publication_changes_requested": "Une personne a demandé des changements avant la publication de la pull request de {branch} : rien n'a été poussé. Faites les changements dont le job a besoin, puis relancez cette tâche : elle redemande la validation.",
     "approval_cap_reached": "Étape {step} : plafond de {max} itérations atteint, et une personne a de nouveau demandé des changements. Une intervention humaine est nécessaire.",
     "approval_changes_waiting": {
       "title": "Changements demandés, la chaîne attend : {title}",

@@ -113,6 +113,12 @@ export type SeriesPlanLanding = {
   target?: string;
   /** The repository's branches a job may start from, newest first. */
   branches?: Array<{ name: string; committed_at: number }>;
+  /** In a project that merges locally: what the job becomes when the chosen
+   *  pipeline opens a pull request (`open_pr`), and why the project cannot yet. */
+  pull_request?: { base_ref: string; refusal?: string };
+  /** Set by the card (`landingForPipeline`): the pipeline, not the project,
+   *  lands this job through a pull request. */
+  viaPipeline?: { refusal?: string };
 };
 
 export type SeriesPlanFormPayload = {
@@ -943,6 +949,21 @@ export function landingTarget(landing: SeriesPlanLanding): string {
   return landing.mode !== 'local' && slash > 0 ? landing.base_ref.slice(slash + 1) : landing.base_ref;
 }
 
+/**
+ * The landing the card shows once its pipelines are chosen: a pipeline that
+ * opens a pull request (`open_pr`) lands the job of a project that merges
+ * locally through one, as the daemon plans it (`plan-landing.ts`), so the
+ * field reads as in a project that lands through pull requests.
+ */
+export function landingForPipeline(landing: SeriesPlanLanding, opensPr: boolean): SeriesPlanLanding {
+  if (!opensPr || landing.mode !== 'local' || !landing.pull_request) return landing;
+  const { refusal } = landing.pull_request;
+  return {
+    ...landing, mode: 'pr', base_ref: landing.pull_request.base_ref, target: landingTarget(landing),
+    viaPipeline: refusal ? { refusal } : {},
+  };
+}
+
 /** A project without `mode` is one the field already knew: pull requests. */
 export function landsThroughPr(landing: SeriesPlanLanding): boolean {
   return landing.mode !== 'local';
@@ -1205,6 +1226,16 @@ function BranchField({
           )}
         </span>
       </button>
+      {landing.viaPipeline && (
+        <p className="m-0 px-2.5 pb-2 text-[11px] text-muted-foreground" data-testid="plan-pipeline-pr">
+          {t('taskForm.seriesPlan.branch.pipelinePr', { target })}
+          {landing.viaPipeline.refusal && (
+            <span role="alert" className="block text-destructive">
+              {t('taskForm.seriesPlan.branch.pipelinePrRefused', { detail: landing.viaPipeline.refusal })}
+            </span>
+          )}
+        </p>
+      )}
       {open && (
         <div id={panelId} className="flex flex-col gap-1.5 px-2.5 pb-2.5">
           <div className="flex items-center gap-2">
@@ -1699,9 +1730,19 @@ export function SeriesPlanForm({
     ]
     : [];
   const waitsForList = unresolved.length > 0;
+  // A part on a pipeline that opens a pull request lands the whole job through
+  // one (`planOpensPullRequest` of the daemon), read from the pipelines the
+  // parts really follow.
+  const opensPr = kanban && (form.volets.length ? form.volets : [{ title: '' }]).some((volet) => {
+    const own = typeof volet.group === 'string' && volet.group.trim() !== '' ? groupPipelineOf(volet.group).option : null;
+    return (own ?? series).steps.some((s) => s.kind === 'open_pr');
+  });
+  const shownLanding = landing ? landingForPipeline(landing, opensPr) : undefined;
   // Every mode and every project: a sequential job lands the same way.
-  const showsBranch = landing !== undefined;
-  const branchRefused = showsBranch && branchCheck.state === 'refused';
+  const showsBranch = shownLanding !== undefined;
+  // A project that cannot open the pull request its pipeline asks for: the
+  // daemon would refuse the plan, the card says why before.
+  const branchRefused = showsBranch && (branchCheck.state === 'refused' || !!shownLanding?.viaPipeline?.refusal);
 
   const groupNames = useMemo(() => planGroupNames(form.volets), [form.volets]);
   const indexed = form.volets.map((volet, index) => ({ volet, index }));
@@ -1756,8 +1797,8 @@ export function SeriesPlanForm({
       ...(Object.keys(groups).length > 0 ? { groups } : {}),
       ...(pipelines.pipeline ? { pipeline: pipelines.pipeline } : {}),
       note: trimmed || undefined,
-      ...(showsBranch ? { branch: answerBranch(landing, branchKind, topic, picked), finish } : {}),
-      ...(showsBranch && landsThroughPr(landing) && finish === 'merge' && resolvesIssues ? { resolves_issues: true } : {}),
+      ...(showsBranch ? { branch: answerBranch(shownLanding, branchKind, topic, picked), finish } : {}),
+      ...(showsBranch && landsThroughPr(shownLanding) && finish === 'merge' && resolvesIssues ? { resolves_issues: true } : {}),
     });
     if (sent !== false) clearSeriesPlanDraft(sessionDraftStorage(), missionId, form);
   }
@@ -2021,7 +2062,7 @@ export function SeriesPlanForm({
 
       {showsBranch && (
         <BranchField
-          landing={landing}
+          landing={shownLanding}
           kind={branchKind}
           onKind={setBranchKind}
           topic={topic}
@@ -2046,7 +2087,7 @@ export function SeriesPlanForm({
           count: indexed.filter(({ volet }) => volet.group === name).length,
           pipeline: groupPipelineOf(name).option,
         }))}
-        landing={landing}
+        landing={shownLanding}
         finish={finish}
         branch={branchCheck.state === 'ok' ? branchCheck.branch : landing?.branch}
       />

@@ -27,6 +27,7 @@ import { loadConfig } from './agent-config.js';
 import { registeredProjects } from './browser-project.js';
 import { dbApi } from './db.js';
 import { integrationBranchName, integrationBranchRefusal, localBaseRef } from './git-integration.js';
+import { githubRepoFromUrl } from './host/forge.js';
 import { integrationBaseRef, readProjectIntegration, type ProjectIntegration } from './project-integration.js';
 import { listRepoBranches, repoBranchExists, type RepoBranch } from './repo-branches.js';
 import { planBranchChoice, type SeriesPlanAnswer, type SeriesPlanLanding } from './series-plan.js';
@@ -45,12 +46,17 @@ export type PlanLanding = SeriesPlanLanding & {
   project: string;
   /** `feat/`: shown before the field, never asked again. */
   prefix: string;
+  /** The job lands through a pull request because its pipeline opens one
+   *  (`open_pr`), in a project whose own setting merges locally. */
+  forced: boolean;
   /** `branch` is the branch of the series' job still under way, offered
    *  first so that a plan opened again carries on with it; any other name
    *  starts a new job. */
   continues: boolean;
   /** Why the proposed name cannot be used; `branch` then holds it as typed. */
   refusal?: string;
+  /** Why the project cannot open the pull request the pipeline asks for. */
+  forgeRefusal?: string;
   /** The project's own setting. */
   projectMode: 'pr' | 'local';
   /** The tasks' `integration_mode`. */
@@ -164,6 +170,31 @@ export function checkPlanBranch(
   return { ok: true, branch: free };
 }
 
+/**
+ * Why the project cannot open a job's pull request, naming the setting to
+ * fill, or null: what `pr-open.ts` needs of the setting beyond its mode. A
+ * pipeline that opens a pull request (`open_pr`) is refused when it is
+ * planned rather than at the end of the job.
+ */
+export function pullRequestForgeRefusal(slug: string, setting: ProjectIntegration): string | null {
+  const how = `\`timon project set-integration ${slug}\``;
+  if (setting.forge !== 'github') {
+    return `project ${slug} names a forge Timon cannot open pull requests on: set its integration setting \`forge\` to github with ${how}`;
+  }
+  if (!setting.account) {
+    return `project ${slug} names no GitHub account to open pull requests as: fill its integration setting \`account\` with ${how}`;
+  }
+  if (!setting.remote_url) {
+    return `project ${slug} names no push URL for its remote: fill its integration setting \`remote_url\` with ${how}`;
+  }
+  // The same reading as the opening (`pr-open.ts`): a local path or another
+  // host is refused now, not once the job ran.
+  if (!githubRepoFromUrl(setting.remote_url)) {
+    return `project ${slug} has a push URL that names no GitHub repository (owner/name): set its integration setting \`remote_url\` to the repository's GitHub URL with ${how}`;
+  }
+  return null;
+}
+
 /** The project's setting when it lands through pull requests, with its repository. */
 export function prLandingSetting(slug: string, cwd?: string | null): {
   setting: ProjectIntegration; repo: string | null;
@@ -210,6 +241,10 @@ function seriesBranch(seriesId: string | null | undefined, slug: string, repo: s
 }
 
 export type PlanLandingOptions = {
+  /** The chosen pipeline opens a pull request (`open_pr`): the job lands
+   *  through one even in a project that merges locally, provided the project
+   *  names what the forge needs (`pullRequestForgeRefusal`). */
+  pullRequest?: boolean;
   /** The name the agent (`kanban_plan`) proposed, or the branch the answer chose. */
   branch?: SeriesPlanAnswer['branch'] | null;
   /** Where the job's branch ends up; `merge` by default. */
@@ -285,7 +320,8 @@ export function planLanding(agentName: string, chantier: string, opts: PlanLandi
   const found = landingSetting(slug, target.cwd);
   if (!found) return null;
   const { setting, repo } = found;
-  const local = setting.mode !== 'pr';
+  const forced = opts.pullRequest === true && setting.mode !== 'pr';
+  const local = setting.mode !== 'pr' && !forced;
   const choice = planBranchChoice(opts.branch ?? undefined);
   // The earlier bare name only ever applied to a project that lands through
   // pull requests: a project that merges locally stays what it was without a
@@ -324,8 +360,9 @@ export function planLanding(agentName: string, chantier: string, opts: PlanLandi
   // An agent outside the project would create tasks the project's setting
   // never reaches: they name it.
   const taskProject = slug !== target.agentSlug ? slug : null;
+  const forgeRefusal = opts.pullRequest ? pullRequestForgeRefusal(slug, setting) : null;
   const note = landingNote({
-    slug, branch, baseRef, target: setting.target, kind, last, local,
+    slug, branch, baseRef, target: setting.target, kind, last, local, forced,
     sequential: opts.sequential === true, taskProject,
   });
   return {
@@ -337,11 +374,13 @@ export function planLanding(agentName: string, chantier: string, opts: PlanLandi
     continues: held !== null && branch === held,
     ...(taskProject ? { taskProject } : {}),
     ...(refusal ? { refusal } : {}),
+    ...(forgeRefusal ? { forgeRefusal } : {}),
     // The bare name of a project that lands through pull requests: the last
     // task stays implicit, so the commands are the earlier ones to the byte.
     ...(local || finish === 'keep' ? { last, target: setting.target } : {}),
     note,
-    projectMode: local ? 'local' : 'pr',
+    projectMode: setting.mode === 'pr' ? 'pr' : 'local',
+    forced,
     mode,
     kind,
     finish,
@@ -354,7 +393,7 @@ export function planLanding(agentName: string, chantier: string, opts: PlanLandi
 /** What the orchestrator must know before it applies the plan. */
 function landingNote(p: {
   slug: string; branch: string; baseRef: string; target: string; kind: PlanBranchKind;
-  last: NonNullable<SeriesPlanLanding['last']>; local: boolean; sequential: boolean; taskProject: string | null;
+  last: NonNullable<SeriesPlanLanding['last']>; local: boolean; forced: boolean; sequential: boolean; taskProject: string | null;
 }): string {
   const { slug, branch, target } = p;
   const named = branch.endsWith('<topic>')
@@ -362,7 +401,9 @@ function landingNote(p: {
     : '';
   const head = p.local
     ? `Project ${slug} merges locally into ${target}, and this job works on a branch of its own. `
-    : `Project ${slug} lands through a pull request into ${p.baseRef}. `;
+    : p.forced
+      ? `This job's pipeline lands it through a pull request into ${p.baseRef} (project ${slug} otherwise merges locally). `
+      : `Project ${slug} lands through a pull request into ${p.baseRef}. `;
   const cutFrom = p.local ? target : p.baseRef;
   const what = p.local ? 'branch' : 'integration branch';
   const kept = p.local
@@ -419,6 +460,10 @@ export type PlanLandingForm = {
   refusal?: string;
   /** The repository's branches a job may start from, newest first. */
   branches: RepoBranch[];
+  /** In a project that merges locally: what the job becomes when the pipeline
+   *  chosen in the card opens a pull request (`open_pr`), the remote ref its
+   *  branch is cut from, and why the project cannot open one yet. */
+  pull_request?: { base_ref: string; refusal?: string };
 };
 
 /**
@@ -445,5 +490,16 @@ export function planLandingForm(
     continues: landing.continues,
     ...(landing.refusal ? { refusal: landing.refusal } : {}),
     branches: (landing.repo ? listRepoBranches(landing.repo) : null) ?? [],
+    ...pullRequestPreview(landing),
   };
+}
+
+/** The pull request a pipeline with `open_pr` would land a job of a project
+ *  that merges locally through; nothing for a project already in `pr` mode. */
+function pullRequestPreview(landing: PlanLanding): Pick<PlanLandingForm, 'pull_request'> {
+  if (landing.projectMode !== 'local') return {};
+  const found = landingSetting(landing.project, landing.repo);
+  if (!found) return {};
+  const refusal = pullRequestForgeRefusal(landing.project, found.setting);
+  return { pull_request: { base_ref: integrationBaseRef(found.setting), ...(refusal ? { refusal } : {}) } };
 }

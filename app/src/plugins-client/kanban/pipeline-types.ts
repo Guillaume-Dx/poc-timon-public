@@ -8,7 +8,24 @@
  * whose value carries these types on every page.
  */
 
-export type PipelineStepKind = 'code' | 'review' | 'merge' | 'doc';
+/** The kinds of a part's chain, each a task. */
+export type ChainStepKind = 'code' | 'review' | 'merge' | 'doc';
+
+/** How the job reaches the forge: once per job, after every other step, in
+ *  this order (`GITHUB_STEP_KINDS` of the daemon's `pipeline-definition.ts`). */
+export const GITHUB_STEP_KINDS = ['open_pr', 'wait_checks', 'wait_remote_review', 'wait_remote_merge'] as const;
+export type GithubStepKind = (typeof GITHUB_STEP_KINDS)[number];
+
+export type PipelineStepKind = ChainStepKind | GithubStepKind;
+
+export function isGithubStepKind(kind: string): kind is GithubStepKind {
+  return (GITHUB_STEP_KINDS as readonly string[]).includes(kind);
+}
+
+/** The steps the daemon runs itself: no agent, so no role, instructions or model. */
+export function isDaemonRunKind(kind: string): boolean {
+  return kind === 'wait_checks' || kind === 'wait_remote_review' || kind === 'wait_remote_merge';
+}
 
 export type PipelineFieldType =
   | 'text' | 'markdown' | 'enum' | 'list' | 'boolean' | 'number' | 'git_sha' | 'url' | 'file_list' | 'link_list';
@@ -21,15 +38,18 @@ export type PipelineStepProof =
   | { id: 'review_verdict'; field: string; equals: string }
   | { id: 'merged_sha'; field: string }
   /** A person approves the step once its other proofs pass: no field. */
-  | { id: 'approved_by_human' };
+  | { id: 'approved_by_human' }
+  /** The forge's state, read by the daemon: on `wait_checks` and `wait_remote_merge`. */
+  | { id: 'checks_green' }
+  | { id: 'pr_merged' };
 
 export type PipelineTransitions = { pass?: string; fail?: string; timeout?: string };
 
 export type PipelineStepView = {
   id: string;
   kind: PipelineStepKind;
-  /** Project role whose agent runs the step. */
-  role: string;
+  /** Project role whose agent runs the step; absent on a step the daemon runs. */
+  role?: string;
   instructions: string;
   output: Record<string, PipelineOutputField>;
   proof: PipelineStepProof[];
@@ -43,7 +63,14 @@ export type PipelineStepView = {
   model?: string;
   fallbackBackend?: string;
   fallbackModel?: string;
+  /** `wait_checks` and `wait_remote_review`: a failure the forge reports is
+   *  left to a person (`ask`, absent) or repaired by the daemon (`repair`). */
+  onFail?: 'ask' | 'repair';
 };
+
+/** Who allowed a pipeline to push and open pull requests, and when (set by
+ *  the daemon; `userId` null for the operator). */
+export type PipelineRemoteWrites = { userId: string | null; name: string; at: number };
 
 export type KanbanPipelineView = {
   id: string;
@@ -51,6 +78,8 @@ export type KanbanPipelineView = {
   version: number;
   builtin: boolean;
   steps: PipelineStepView[];
+  /** Present when a step writes on the forge (`open_pr`). */
+  remoteWrites?: PipelineRemoteWrites;
   owner_user_id: string | null;
   created_at: number | null;
   updated_at: number | null;
@@ -67,6 +96,10 @@ export const STEP_KIND_BEHAVIOURS: Readonly<Record<PipelineStepKind, readonly st
   review: ['only_with_changes', 'git_only', 'unreadable_verdict_blocks'],
   merge: ['git_only'],
   doc: ['only_with_librarian'],
+  open_pr: ['lands_through_pull_request', 'daemon_pushes', 'github_only'],
+  wait_checks: ['run_by_daemon'],
+  wait_remote_review: ['run_by_daemon', 'leaves_on_remote_approval'],
+  wait_remote_merge: ['run_by_daemon', 'holds_dependents_until_merged'],
 };
 
 /** The order of the built-ins in the list, as the daemon answers them. */

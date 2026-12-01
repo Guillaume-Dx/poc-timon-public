@@ -2391,13 +2391,17 @@ declare module '@timon/ui' {
   /** A step of a Kanban pipeline, as the daemon answers it (every default applied). */
   export type KanbanPipelineStep = {
     id: string;
-    kind: 'code' | 'review' | 'merge' | 'doc';
-    /** Project role whose agent runs the step. */
-    role: string;
+    /** A part's chain (`code`, `review`, `merge`, `doc`), or how the job reaches the forge, once per job and in this order (`open_pr`, `wait_checks`, `wait_remote_review`, `wait_remote_merge`). */
+    kind: 'code' | 'review' | 'merge' | 'doc' | 'open_pr' | 'wait_checks' | 'wait_remote_review' | 'wait_remote_merge';
+    /** Project role whose agent runs the step; absent on a `wait_*` step, which the daemon runs. */
+    role?: string;
     instructions: string;
     output: Record<string, { type: string; required: boolean; values?: string[] }>;
-    /** `approved_by_human` names no field: a person approves the step once its other proofs pass. */
-    proof: Array<{ id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string } | { id: 'approved_by_human' }>;
+    /** `approved_by_human` names no field: a person approves the step once its other proofs pass (on `open_pr`, before anything of the job is pushed). `checks_green` (on `wait_checks`) and `pr_merged` (on `wait_remote_merge`) read the forge. */
+    proof: Array<
+      | { id: 'review_verdict'; field: string; equals: string } | { id: 'merged_sha'; field: string } | { id: 'approved_by_human' }
+      | { id: 'checks_green' } | { id: 'pr_merged' }
+    >;
     on: { pass?: string; fail?: string; timeout?: string };
     maxIterations: number;
     terminal: boolean;
@@ -2408,6 +2412,8 @@ declare module '@timon/ui' {
     model?: string;
     fallbackBackend?: string;
     fallbackModel?: string;
+    /** `wait_checks` and `wait_remote_review`: a failure the forge reports is left to a person (`ask`, absent) or repaired by the daemon (`repair`). */
+    onFail?: 'ask' | 'repair';
   };
   /** A Kanban pipeline the signed-in account sees: a built-in, or one of its own. */
   export type KanbanPipeline = {
@@ -2416,6 +2422,8 @@ declare module '@timon/ui' {
     version: number;
     builtin: boolean;
     steps: KanbanPipelineStep[];
+    /** Who allowed the pipeline to push and open pull requests, and when: set by the daemon when a step is `open_pr` (`userId` null for the operator), never by a client. */
+    remoteWrites?: { userId: string | null; name: string; at: number };
     owner_user_id: string | null;
     created_at: number | null;
     updated_at: number | null;

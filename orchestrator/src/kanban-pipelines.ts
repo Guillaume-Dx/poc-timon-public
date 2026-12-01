@@ -25,7 +25,9 @@ import { dbApi, TASK_TYPES, viewerSeesAll, type DbViewer, type KanbanPipelineRow
 import { catalogBackend, catalogClaimsModel } from './backends/catalog.js';
 import { installedProfiles } from './backends/registry.js';
 import { baseBackendId } from './backends/instance-id.js';
-import { pipelineDefinitionSchema, pipelineStepSchema, requiresApproval, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
+import {
+  opensPullRequest, pipelineDefinitionSchema, pipelineStepSchema, requiresApproval, type PipelineDefinition, type PipelineStep,
+} from './pipeline-definition.js';
 import { BUILTIN_PIPELINES, isBuiltinPipelineId, PIPELINES } from './pipeline-modes.js';
 import { readPipelineCopy } from './pipeline-chain.js';
 
@@ -143,6 +145,8 @@ const SCHEMA_KEYS: ReadonlySet<string> = new Set([
   // Output fields, proofs and transitions (schemas `pipeline-definition.ts`
   // keeps to itself).
   'type', 'values', 'required', 'field', 'equals', 'pass', 'fail', 'timeout',
+  // Who allowed the remote writes (set by the store, read back by a client).
+  'userId', 'at',
   // What a pipeline answers with beside its definition (the route's view).
   'owner_user_id', 'created_at', 'updated_at',
 ]);
@@ -304,6 +308,8 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
   if (isBuiltinPipelineId(def.id)) issues.push({ path: ['id'], message: `"${def.id}" is a built-in pipeline id` });
   if (def.builtin) issues.push({ path: ['builtin'], message: 'a user pipeline is never built-in' });
   def.steps.forEach((step, i) => {
+    // A step the daemon runs has no role, which the schema already checked.
+    if (step.role === undefined) return;
     if (!KNOWN_ROLES.includes(step.role)) {
       issues.push({ path: ['steps', i, 'role'], message: `unknown role (expected: ${KNOWN_ROLES.join(' | ')})` });
     } else if ((step.kind === 'doc') !== (step.role === 'doc')) {
@@ -441,6 +447,25 @@ function claimedId(id: string): void {
   }
 }
 
+type RemoteWrites = NonNullable<PipelineDefinition['remoteWrites']>;
+
+/**
+ * Who allowed the pipeline to write on the forge, for a definition with an
+ * `open_pr` step: `kept` when it already had that permission (an edit keeps the
+ * first decision), else the writer, now. Read from the caller of the write,
+ * never from the body (whose schemas have no such field): the operator (the
+ * daemon token, an install without accounts) is recorded with no user.
+ */
+function remoteWritesOf(
+  def: PipelineDefinition, kept: RemoteWrites | undefined, viewer: DbViewer | null | undefined, now: number,
+): PipelineDefinition {
+  const { remoteWrites: _dropped, ...rest } = def;
+  if (!opensPullRequest(def)) return rest;
+  if (kept) return { ...rest, remoteWrites: kept };
+  const user = viewer ? dbApi.getUserById(viewer.id) : undefined;
+  return { ...rest, remoteWrites: { userId: user?.id ?? null, name: (user?.name ?? '').slice(0, 200), at: now } };
+}
+
 function store(def: PipelineDefinition, ownerUserId: string | null, now: number): KanbanPipeline {
   const row: KanbanPipelineRow = {
     id: def.id, name: def.name, owner_user_id: ownerUserId, definition: JSON.stringify(def),
@@ -460,7 +485,8 @@ export function createKanbanPipeline(
   if (body.id !== undefined) claimedId(body.id);
   const id = body.id ?? freeIdFrom(body.name);
   const def = authorized(validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels), opts);
-  return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
+  const now = (opts.now ?? Date.now)();
+  return store(remoteWritesOf(def, undefined, viewer, now), viewer?.id ?? null, now);
 }
 
 /**
@@ -485,7 +511,7 @@ export function updateKanbanPipeline(
   if (body.version !== undefined && body.version !== row.version) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" is at version ${row.version}, not ${body.version}: reload it`);
   }
-  const def = validateUserPipeline({
+  let def = validateUserPipeline({
     id,
     name: body.name ?? row.name,
     version: row.version + 1,
@@ -494,6 +520,9 @@ export function updateKanbanPipeline(
   }, opts.checkModels);
   authorized(def, opts);
   const now = (opts.now ?? Date.now)();
+  // A pipeline that already wrote on the forge keeps who allowed it; one that
+  // starts to now records this writer, and one that stops drops the record.
+  def = remoteWritesOf(def, current?.definition.remoteWrites, viewer, now);
   if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
   }
@@ -520,7 +549,9 @@ export function duplicateKanbanPipeline(
   const id = body.id ?? freeIdFrom(`${source.definition.id}-copy`);
   const steps: unknown[] = structuredClone(source.definition.steps);
   const def = authorized(validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels), opts);
-  return store(def, viewer?.id ?? null, (opts.now ?? Date.now)());
+  // The copy keeps the steps, not the decision: whoever duplicates allows it anew.
+  const now = (opts.now ?? Date.now)();
+  return store(remoteWritesOf(def, undefined, viewer, now), viewer?.id ?? null, now);
 }
 
 /**

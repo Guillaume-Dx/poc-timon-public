@@ -362,6 +362,10 @@
       "title": "{pr, select, none {Integration branch closed: {branch}} other {Pull request closed: {branch}}}",
       "body": "{branch} did not land in {target}: nothing closes and the branches are kept. Its pilot decides what comes next."
     },
+    "integration_takeover": {
+      "title": "Pull request to take over: {branch}",
+      "body": "The pipeline of {branch} used every automatic repair of its pull request {pr}: take the job over by hand."
+    },
     "mcp_server_left_out": {
       "title": "MCP server `{serverId}` left out",
       "body": "Timon could not start the MCP server `{serverId}` for this mission ({cause, select, vault {its variables cannot be read from the secrets vault} mission_limit {this mission already runs {max} bridged MCP servers} daemon_limit {the daemon already runs {max} bridged MCP servers} restarts {it restarted too often} stopped {its bridge was stopped} other {{detail}}}), so the agent runs without it. Its variables were not handed to the agent."
@@ -370,6 +374,11 @@
       "title": "A step is waiting for your approval",
       "body": "{title}: step {step} is done and waits for your decision. Approve it or request changes from the task on the board."
     },
+    "publication_approval_requested": {
+      "title": "A pull request is waiting for your approval",
+      "body": "{title}: nothing of {branch} is pushed until you approve its pull request. Approve it or request changes from the task on the board."
+    },
+    "publication_changes_requested": "A person asked for changes before the pull request of {branch} is published, so nothing was pushed. Make the changes the job needs, then retry this task: it asks for the approval again.",
     "approval_cap_reached": "Step {step}: cap of {max} iterations reached, and a person asked for changes again. Human intervention required.",
     "approval_changes_waiting": {
       "title": "Changes requested, the chain waits: {title}",

@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import {
   readBuiltinStepOutput, readCodeOutput, readDocOutput, readMergeOutput, readReviewOutput, readStepOutput, type ContractSource,
 } from './pipeline-contracts.js';
-import { IMPLEMENTED_STEP_KINDS } from './pipeline-definition.js';
+import { CHAIN_STEP_KINDS } from './pipeline-definition.js';
 import { BUILTIN_PIPELINES } from './pipeline-modes.js';
 import { parseReviewVerdict } from './review-verdict.js';
 
@@ -111,7 +111,7 @@ test('each parser hands over only fields its built-in step declares, the require
       }
     }
   }
-  assert.deepEqual([...IMPLEMENTED_STEP_KINDS], ['code', 'review', 'merge', 'doc']);
+  assert.deepEqual([...CHAIN_STEP_KINDS], ['code', 'review', 'merge', 'doc']);
 });
 
 test('a merged sha stored on a code task reaches the next step only where the contract declares it', () => {

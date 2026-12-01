@@ -13,6 +13,8 @@ export type TaskApproval = {
   step_id: string;
   iteration: number;
   status: 'pending' | 'approved' | 'changes_requested';
+  /** `publish`: the job's pull request waits for it, and nothing is pushed before. Absent from an older daemon: a step. */
+  kind?: 'step' | 'publish';
   requested_at: number;
   owner_user_id: string | null;
   owner_name: string | null;

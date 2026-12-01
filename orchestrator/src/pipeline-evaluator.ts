@@ -25,7 +25,7 @@
  * Pure (no SQLite, no I/O): the dispatch gate (`merge-gate.ts`) and the wake
  * digest read it, and both must stay testable without the database.
  */
-import { requiresApproval, type ImplementedStepKind, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
+import { isChainStepKind, requiresApproval, type ChainStepKind, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { readReviewOutput, type ContractSource } from './pipeline-contracts.js';
 
 /** How a finished step left: its contract read as `pass`, as `fail`, or not
@@ -113,7 +113,7 @@ export function nextStep(
 }
 
 /** Does the chain create a step of `kind` right after this finished step? */
-export function spawnsNext(next: ChainNext, kind: ImplementedStepKind): next is Extract<ChainNext, { kind: 'spawned' }> {
+export function spawnsNext(next: ChainNext, kind: ChainStepKind): next is Extract<ChainNext, { kind: 'spawned' }> {
   return next.kind === 'spawned' && next.step.kind === kind;
 }
 
@@ -146,9 +146,10 @@ export function stepOutcome(taskType: string, task: ContractSource): StepOutcome
  * of the last iteration DONE behind reviews that all passed). A definition
  * without a terminal step never releases its dependents.
  */
-export function reachedTerminal(def: PipelineDefinition, done: (kind: ImplementedStepKind) => boolean): boolean {
+export function reachedTerminal(def: PipelineDefinition, done: (kind: ChainStepKind) => boolean): boolean {
   const terminal = terminalStepOf(def);
-  return terminal ? done(terminal.kind) : false;
+  // A terminal step is a part step, which is always a chain kind (schema).
+  return terminal && isChainStepKind(terminal.kind) ? done(terminal.kind) : false;
 }
 
 /**

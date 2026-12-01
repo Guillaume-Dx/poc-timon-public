@@ -2134,6 +2134,34 @@ CREATE TABLE IF NOT EXISTS chain_approvals (
 )`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_status ON chain_approvals(status)`);
 db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_root ON chain_approvals(root_task_id, step_id)`);
+// 'step': a closed step of a part's chain waits for the decision (above).
+// 'publish': a job's pull request task waits for it before it is dispatched,
+// and nothing of the job is pushed before it (`publication-approval.ts`, an
+// `open_pr` step that carries `approved_by_human`). A publication approval
+// is about the job, not about one run of its task: a re-dispatch keeps it.
+const chainApprovalCols = (db.prepare(`PRAGMA table_info(chain_approvals)`).all() as { name: string }[]).map((c) => c.name);
+if (!chainApprovalCols.includes('kind')) db.exec(`ALTER TABLE chain_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'step'`);
+// What the Kanban planner decided for one job's pull request, keyed by the
+// job's branch (`job-landing-policy.ts`): written when a person answers a
+// plan whose pipeline opens a pull request (`open_pr`). `forced` = the
+// project merges locally and the pipeline lands this job through a pull
+// request anyway (what `pr-open.ts` and the dispatcher read, for this branch
+// only, whatever the series plans next); `github_steps` = the job's GitHub
+// steps, frozen once for the whole job (JSON array of pipeline steps), so the
+// order its groups' code roots start in never changes them.
+db.exec(`
+CREATE TABLE IF NOT EXISTS job_pull_request_plans (
+  project TEXT NOT NULL,
+  branch TEXT NOT NULL,
+  repo TEXT,
+  series_id TEXT,
+  base_ref TEXT NOT NULL,
+  forced INTEGER NOT NULL,
+  github_steps TEXT NOT NULL,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (project, branch)
+)`);
 // Kanban pipelines written by an account (`kanban-pipelines.ts`). The
 // built-ins stay in code and are never stored here. `definition` is the whole
 // definition as it passed the schema; `name` and `version` repeat it so a list
@@ -2205,6 +2233,10 @@ if (!integrationCols.includes('cleaned_at')) db.exec(`ALTER TABLE integrations A
 // over.
 if (!integrationCols.includes('cleanup_started_at')) db.exec(`ALTER TABLE integrations ADD COLUMN cleanup_started_at INTEGER`);
 if (!integrationCols.includes('cleanup_token')) db.exec(`ALTER TABLE integrations ADD COLUMN cleanup_token TEXT`);
+// When a job whose pipeline repairs its pull request on its own (`onFail:
+// repair`) used every repair and its pilot and owner were told the job is
+// theirs to take over (`job-github-steps.ts`): once, across restarts.
+if (!integrationCols.includes('auto_repairs_exhausted_at')) db.exec(`ALTER TABLE integrations ADD COLUMN auto_repairs_exhausted_at INTEGER`);
 // The relecture of a contributor's pull request (`external-pr-review.ts`): one
 // row per pull request, the latest one. 'draft' holds the brief the person
 // reads before sending it; 'running' names the reviewer's mission; 'done' or
@@ -2693,6 +2725,21 @@ export type ChainApprovalRow = {
   resolved_by: string | null;
   resolved_at: number | null;
   comment: string | null;
+  /** 'step' (a closed chain step) or 'publish' (a job's pull request); see the `kind` migration. */
+  kind?: 'step' | 'publish';
+};
+
+/** What the planner decided for one job's pull request (`job_pull_request_plans`). */
+export type JobPullRequestPlanRow = {
+  project: string;
+  branch: string;
+  repo: string | null;
+  series_id: string | null;
+  base_ref: string;
+  forced: number;
+  github_steps: string;
+  created_at: number;
+  updated_at: number;
 };
 
 /** What a job's pilot is told of its integration: its pull request opened,
@@ -2726,6 +2773,9 @@ export type IntegrationRow = {
   /** The cleanup's reservation (see the `cleanup_started_at` migration). */
   cleanup_started_at?: number | null;
   cleanup_token?: string | null;
+  /** When the pilot and owner were told its pipeline ran out of automatic
+   *  repairs (see the `auto_repairs_exhausted_at` migration). */
+  auto_repairs_exhausted_at?: number | null;
   created_at: number;
   updated_at: number;
 };
@@ -3521,6 +3571,12 @@ const listRecentIntegrationsStmt = db.prepare(
 // What the forge last said of the pull request (JSON, `integration-preview.ts`).
 // Never moves the state: the poller alone concludes a merge or a closing.
 const setIntegrationChecksStmt = db.prepare(`UPDATE integrations SET checks = ? WHERE id = ?`);
+// The forge's reading of one pull request at one head: a reading that started
+// before a repair pushed (or a new pull request replaced the closed one) is
+// dropped, never written over the cleared copy.
+const setIntegrationChecksForHeadStmt = db.prepare(
+  `UPDATE integrations SET checks = ? WHERE id = ? AND state = 'open' AND pr_number = ? AND head_sha IS ?`,
+);
 // Only from 'branch': a pull request recorded once is never replaced by another.
 const markIntegrationOpenStmt = db.prepare(`
   UPDATE integrations SET state = 'open', pr_number = ?, pr_url = ?, head_sha = ?, updated_at = ?
@@ -3602,6 +3658,9 @@ const claimIntegrationNoticeStmt = db.prepare(`
   UPDATE integrations SET notified_state = ?, updated_at = ?
   WHERE id = ? AND state = ? AND (notified_state IS NULL OR notified_state != ?)
 `);
+const claimAutoRepairsExhaustedStmt = db.prepare(
+  `UPDATE integrations SET auto_repairs_exhausted_at = ?, updated_at = ? WHERE id = ? AND auto_repairs_exhausted_at IS NULL`,
+);
 const releaseIntegrationNoticeStmt = db.prepare(
   `UPDATE integrations SET notified_state = NULL, updated_at = ? WHERE id = ? AND notified_state = ?`,
 );
@@ -5945,7 +6004,8 @@ export const dbApi = {
     resetChainStmt.run(id);
     // A person's approval is about the output it was asked on: the new run
     // closes with another, which asks again.
-    db.prepare(`DELETE FROM chain_approvals WHERE task_id = ?`).run(id);
+    // A publication approval is about the job: it outlives a run of its task.
+    db.prepare(`DELETE FROM chain_approvals WHERE task_id = ? AND kind = 'step'`).run(id);
     // A root code task freezes the definition its whole chain will follow, at
     // its first start only: a root that already started before copies existed
     // (`started_at` set, no copy) keeps the legacy fallback when re-dispatched.
@@ -5994,12 +6054,28 @@ export const dbApi = {
   },
   /** The approval a task's closing asked for, if any. */
   chainApprovalOfTask(taskId: string): ChainApprovalRow | undefined {
-    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ?`).get(taskId) as ChainApprovalRow | undefined;
+    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ? AND kind = 'step'`).get(taskId) as ChainApprovalRow | undefined;
+  },
+  /** Asks a person to approve the publication of a job, on its pull request
+   *  task. Once per task: false when it already has its row. */
+  createPublicationApproval(a: { id: string; taskId: string; stepId: string }): boolean {
+    return db.prepare(
+      `INSERT OR IGNORE INTO chain_approvals (id, root_task_id, task_id, step_id, iteration, status, requested_at, kind)
+       VALUES (?, ?, ?, ?, 1, 'pending', ?, 'publish')`,
+    ).run(a.id, a.taskId, a.taskId, a.stepId, Date.now()).changes === 1;
+  },
+  /** The publication approval of a job's pull request task, if any. */
+  publicationApprovalOfTask(taskId: string): ChainApprovalRow | undefined {
+    return db.prepare(`SELECT * FROM chain_approvals WHERE task_id = ? AND kind = 'publish'`).get(taskId) as ChainApprovalRow | undefined;
+  },
+  /** Forgets a publication approval a person refused: a retry of the task asks again. */
+  deletePublicationApproval(id: string): void {
+    db.prepare(`DELETE FROM chain_approvals WHERE id = ? AND kind = 'publish'`).run(id);
   },
   /** The latest approval asked on one step of a chain, every iteration together. */
   latestChainApproval(rootTaskId: string, stepId: string): ChainApprovalRow | undefined {
     return db.prepare(
-      `SELECT * FROM chain_approvals WHERE root_task_id = ? AND step_id = ? ORDER BY requested_at DESC, rowid DESC LIMIT 1`,
+      `SELECT * FROM chain_approvals WHERE root_task_id = ? AND step_id = ? AND kind = 'step' ORDER BY requested_at DESC, rowid DESC LIMIT 1`,
     ).get(rootTaskId, stepId) as ChainApprovalRow | undefined;
   },
   listPendingChainApprovals(): ChainApprovalRow[] {
@@ -6010,7 +6086,7 @@ export const dbApi = {
   listResolvedApprovalsAwaitingChain(): ChainApprovalRow[] {
     return db.prepare(
       `SELECT a.* FROM chain_approvals a JOIN tasks t ON t.id = a.task_id
-        WHERE a.status != 'pending' AND t.status = 'DONE' AND t.chain_ran NOT IN (2, 3)`,
+        WHERE a.status != 'pending' AND a.kind = 'step' AND t.status = 'DONE' AND t.chain_ran NOT IN (2, 3)`,
     ).all() as ChainApprovalRow[];
   },
   /** Records a person's decision and re-arms the chain of its task, in one
@@ -6653,6 +6729,16 @@ export const dbApi = {
     setIntegrationChecksStmt.run(checks, id);
     if (checksSignature(before.checks) !== checksSignature(checks)) publishIntegrationChange(id, ['checks']);
   },
+  /** Stores the forge's reading of the open pull request `prNumber` read
+   *  while the job's recorded head was `headSha`; false, and nothing written,
+   *  once either moved (a repair pushed, another pull request, a closing). */
+  setIntegrationChecksForHead(id: string, checks: string, expect: { prNumber: number; headSha: string | null }): boolean {
+    const before = getIntegrationByIdStmt.get(id) as IntegrationRow | undefined;
+    if (!before) return false;
+    const written = setIntegrationChecksForHeadStmt.run(checks, id, expect.prNumber, expect.headSha).changes === 1;
+    if (written && checksSignature(before.checks) !== checksSignature(checks)) publishIntegrationChange(id, ['checks']);
+    return written;
+  },
   /** Records the pull request opened for an integration branch; false when
    *  the row is gone or already past the 'branch' state. */
   markIntegrationOpen(id: string, pr: { number: number; url: string; headSha: string }): boolean {
@@ -6730,6 +6816,11 @@ export const dbApi = {
    *  caller only, and only while the row is in that state. */
   claimIntegrationNotice(id: string, state: IntegrationNotice): boolean {
     return claimIntegrationNoticeStmt.run(state, Date.now(), id, state, state).changes === 1;
+  },
+  /** Claims the one notice that a job ran out of automatic repairs; false when it was given already. */
+  claimAutoRepairsExhausted(id: string): boolean {
+    const now = Date.now();
+    return claimAutoRepairsExhaustedStmt.run(now, now, id).changes === 1;
   },
   /** Hands back a notice that could not be sent. */
   releaseIntegrationNotice(id: string, state: IntegrationNotice): void {
@@ -6917,6 +7008,25 @@ export const dbApi = {
        WHERE series_id = ? AND branch IS NOT NULL AND mode IS NOT NULL AND base_ref IS NOT NULL`,
     ).get(seriesId) as SeriesPlanLandingRecord | undefined;
     return row;
+  },
+  /** Records what the planner decided for one job's pull request; a plan of the
+   *  same job again (same project and branch) replaces it. */
+  setJobPullRequestPlan(plan: Omit<JobPullRequestPlanRow, 'created_at' | 'updated_at'>): void {
+    const now = Date.now();
+    db.prepare(
+      `INSERT INTO job_pull_request_plans (project, branch, repo, series_id, base_ref, forced, github_steps, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT (project, branch) DO UPDATE SET repo = excluded.repo, series_id = excluded.series_id,
+         base_ref = excluded.base_ref, forced = excluded.forced, github_steps = excluded.github_steps, updated_at = excluded.updated_at`,
+    ).run(plan.project, plan.branch, plan.repo, plan.series_id, plan.base_ref, plan.forced, plan.github_steps, now, now);
+  },
+  /** What the planner decided for the job on `branch`, found by its project or,
+   *  for a row that names none, its repository. */
+  getJobPullRequestPlan(project: string | null, repo: string | null, branch: string): JobPullRequestPlanRow | undefined {
+    return db.prepare(
+      `SELECT * FROM job_pull_request_plans WHERE branch = ? AND (project = ? OR (repo IS NOT NULL AND repo = ?))
+       ORDER BY (project = ?) DESC, updated_at DESC LIMIT 1`,
+    ).get(branch, project, repo, project) as JobPullRequestPlanRow | undefined;
   },
   /** The series resolves its issues entirely: true only when the planner said so. */
   seriesResolvesIssues(seriesId: string): boolean {

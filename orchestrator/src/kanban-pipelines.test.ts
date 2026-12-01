@@ -526,3 +526,58 @@ test('a step a person approves may fail back: their request for changes takes it
     /steps\.2\.on\.fail: a merge step never fails: only a review step, or a step a person approves, has a fail transition/);
   deleteKanbanPipeline('approved-merge', alice);
 });
+
+/** The steps above, then a job that opens a pull request and waits for its merge. */
+function githubSteps(): unknown[] {
+  return [
+    ...steps(),
+    { id: 'pr', kind: 'open_pr', role: 'merge', scope: 'job', createdBy: 'pilot' },
+    { id: 'checks', kind: 'wait_checks', scope: 'job', proof: [{ id: 'checks_green' }], onFail: 'repair' },
+    { id: 'merged', kind: 'wait_remote_merge', scope: 'job', proof: [{ id: 'pr_merged' }] },
+  ];
+}
+
+test('a user pipeline with GitHub steps is stored with who allowed its remote writes', () => {
+  reset();
+  for (const [id, name] of [['alice', 'Alice Martin'], ['bob', 'Bob Stone']] as const) {
+    db.prepare('INSERT OR IGNORE INTO users (id, email, name, password_hash, created_at) VALUES (?, ?, ?, ?, 1)').run(id, `${id}@example.test`, name, 'x');
+  }
+  const opts = { checkModels: anyModel, now: () => 1_000 };
+  const created = createKanbanPipeline({ id: 'to-forge', name: 'To the forge', steps: githubSteps() }, alice, opts);
+  assert.deepEqual(created.definition.remoteWrites, { userId: 'alice', name: 'Alice Martin', at: 1_000 });
+  assert.deepEqual(getKanbanPipeline('to-forge', alice)?.definition.remoteWrites, created.definition.remoteWrites);
+  // The wait steps carry no role, as stored and read back.
+  assert.equal(getKanbanPipeline('to-forge', alice)?.definition.steps.at(-1)?.role, undefined);
+
+  // Not settable from the body: the create, update and duplicate bodies refuse the field.
+  const forged = { userId: 'bob', name: 'Bob Stone', at: 1 };
+  refused(() => createKanbanPipeline({ id: 'forged', name: 'Forged', steps: githubSteps(), remoteWrites: forged }, alice, opts), 'invalid', /remoteWrites/);
+  refused(() => updateKanbanPipeline('to-forge', { remoteWrites: forged }, alice, opts), 'invalid', /remoteWrites/);
+  // Nor through a step.
+  const smuggled = githubSteps();
+  (smuggled[3] as Record<string, unknown>).remoteWrites = forged;
+  refused(() => createKanbanPipeline({ id: 'smuggled', name: 'Smuggled', steps: smuggled }, alice, opts), 'invalid');
+
+  // An edit by someone else keeps the first decision, by the admin included.
+  const renamed = updateKanbanPipeline('to-forge', { name: 'Renamed' }, admin, { ...opts, now: () => 2_000 });
+  assert.deepEqual(renamed.definition.remoteWrites, { userId: 'alice', name: 'Alice Martin', at: 1_000 });
+
+  // Removing open_pr drops the record; adding it back records the writer anew.
+  const local = updateKanbanPipeline('to-forge', { steps: steps() }, alice, { ...opts, now: () => 3_000 });
+  assert.equal(local.definition.remoteWrites, undefined);
+  const again = updateKanbanPipeline('to-forge', { steps: githubSteps() }, alice, { ...opts, now: () => 4_000 });
+  assert.deepEqual(again.definition.remoteWrites, { userId: 'alice', name: 'Alice Martin', at: 4_000 });
+
+  // A duplicate keeps the steps and resets the record to whoever duplicates.
+  const bobAdmin: Viewer = { id: 'bob', isSuperadmin: true };
+  const copy = duplicateKanbanPipeline('to-forge', { id: 'bobs-copy' }, bobAdmin, { ...opts, now: () => 5_000 });
+  assert.equal(copy.definition.steps.some((s) => s.kind === 'open_pr'), true);
+  assert.deepEqual(copy.definition.remoteWrites, { userId: 'bob', name: 'Bob Stone', at: 5_000 });
+
+  // The operator (no account behind the caller) is recorded with no user.
+  const operator = createKanbanPipeline({ id: 'operator', name: 'Operator', steps: githubSteps() }, null, opts);
+  assert.deepEqual(operator.definition.remoteWrites, { userId: null, name: '', at: 1_000 });
+
+  // A pipeline that never writes on the forge records nothing.
+  assert.equal(createKanbanPipeline({ id: 'local-only', name: 'Local', steps: steps() }, alice, opts).definition.remoteWrites, undefined);
+});

@@ -1836,6 +1836,46 @@ export function notifyIntegrationOutcome(
   return true;
 }
 
+/**
+ * Tells the pilot and the owner of a job that its pull request is theirs to
+ * take over (`job-github-steps.ts`: its pipeline used every automatic repair).
+ * The same two channels as `notifyIntegrationOutcome`, without its claim: the
+ * caller claims the notice itself, once per job. `lines` says why.
+ */
+export function notifyJobTakeover(
+  row: IntegrationRow, lines: readonly string[], wake: (agent: string) => void = scheduleWake,
+): void {
+  const pr = row.pr_url ?? (row.pr_number ? `#${row.pr_number}` : row.branch);
+  const title = `Pull request to take over: ${row.branch}`;
+  const tasks = tasksOfIntegration(row);
+  const anchor = tasks.find((t) => t.mission_id && t.series_id) ?? tasks.find((t) => t.mission_id) ?? tasks[0];
+  const owner = tasks.find((t) => t.owner_user_id)?.owner_user_id ?? null;
+  try {
+    const agent = integrationPilot(tasks, anchor, row.series_id);
+    if (agent) {
+      enqueueRecap(agent, anchor?.mission_id ?? null, title, [`Pull request to take over: ${pr}`, ...lines].join('\n'), anchor?.id ?? null, owner);
+      wake(agent);
+    }
+  } catch (err) {
+    console.error(`[wake] takeover recap of ${row.branch} not sent: ${(err as Error).message}`);
+  }
+  try {
+    createNotification({
+      type: 'alert',
+      urgent: false,
+      title,
+      body: `The pipeline of ${row.branch} used every automatic repair of its pull request ${pr}: take the job over by hand.`,
+      message: daemonMessage('integration_takeover', { branch: row.branch, pr }),
+      taskId: anchor?.id ?? null,
+      missionId: anchor?.mission_id ?? null,
+      anchor: `integration:${row.id}:takeover`,
+      ownerUserId: owner,
+    });
+  } catch (err) {
+    console.error(`[wake] takeover card of ${row.branch} not created: ${(err as Error).message}`);
+  }
+}
+
 function handleMissionComplete(missionId: string, status: 'completed' | 'failed' | 'terminated'): void {
   wakeMissions.delete(missionId); // clean the wake entry if this was a wake
   closureQuestions.delete(missionId);

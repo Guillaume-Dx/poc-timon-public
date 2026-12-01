@@ -11,7 +11,7 @@
  * `pipeline-definition.ts` (checked by the tests, not at import time, so this
  * module does not load zod).
  */
-import type { ImplementedStepKind, PipelineDefinition, PipelineStep } from './pipeline-definition.js';
+import type { ChainStepKind, PipelineDefinition, PipelineStep } from './pipeline-definition.js';
 
 /** Accepted values for `tasks.pipeline` (null = 'full'). Validated at the API
  *  boundary: an unknown value that slipped through would silently disable the
@@ -173,7 +173,7 @@ export function definitionFor(pipeline: unknown): PipelineDefinition {
 }
 
 /** Does the daemon create a step of this kind for each part of the chain? */
-export function hasDaemonStep(def: PipelineDefinition, kind: ImplementedStepKind): boolean {
+export function hasDaemonStep(def: PipelineDefinition, kind: ChainStepKind): boolean {
   return def.steps.some((s) => s.kind === kind && s.scope === 'part' && s.createdBy === 'daemon');
 }
 

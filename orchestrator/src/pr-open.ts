@@ -29,6 +29,8 @@ import { nodeRuntime } from './host/node-runtime.js';
 import type { ExecResult } from './host/types.js';
 import { readProjectIntegration, type ProjectIntegration } from './project-integration.js';
 import { issueLines, jobIssueClosings, pullRequestBody } from './issue-closing.js';
+import { plannedForcedPullRequest } from './job-landing-policy.js';
+import { publicationRefusal } from './publication-approval.js';
 import { notifyIntegrationOutcome } from './wake.js';
 
 export const PR_CHECKS = [
@@ -461,8 +463,24 @@ export async function runPrChecks(input: PrChecksInput): Promise<{ checks: PrChe
 
 const busy = new Set<string>();
 
+/**
+ * The Kanban planner landed this job through a pull request: a pipeline with
+ * an `open_pr` step does so in a project that otherwise merges locally
+ * (`plan-landing.ts`). Read from the job's own record, keyed by its branch
+ * (`job-landing-policy.ts`), so a later plan of the same series on another
+ * branch never takes it away; the series' latest plan still answers for a
+ * branch it names (a job whose branch was not named when it was planned).
+ * Only the daemon writes either record, when a person answered the planner.
+ */
+function plannedPullRequest(row: IntegrationRow): boolean {
+  if (plannedForcedPullRequest(row)) return true;
+  if (!row.series_id) return false;
+  const planned = dbApi.getSeriesPlanLanding(row.series_id);
+  return planned?.mode === 'pr' && planned.branch === row.branch && (planned.repo === null || planned.repo === row.repo);
+}
+
 function settingRefusal(setting: ProjectIntegration, row: IntegrationRow): string | null {
-  if (setting.mode !== 'pr') return 'the project does not land through pull requests (mode "local")';
+  if (setting.mode !== 'pr' && !plannedPullRequest(row)) return 'the project does not land through pull requests (mode "local")';
   if (setting.forge !== 'github') return `forge ${setting.forge} cannot open pull requests`;
   if (!setting.account) return 'the project names no GitHub account (account)';
   if (!setting.remote_url) return 'the project names no push URL for its remote (remote_url)';
@@ -531,6 +549,10 @@ export async function openPullRequest(request: PrOpenRequest, deps: PrOpenDeps =
   const resolvedSetting = pullRequestSetting(row, project);
   if ('refusal' in resolvedSetting) return refuse(409, 'pr_refused', resolvedSetting.refusal);
   const { setting, remoteUrl, account, repository } = resolvedSetting;
+  // A pipeline whose `open_pr` waits for a person: nothing is checked on the
+  // forge, pushed or opened before they approved, whoever asks.
+  const unapproved = publicationRefusal(row);
+  if (unapproved) return refuse(409, 'pr_refused', unapproved);
 
   const key = `${row.repo}\0${row.branch}`;
   if (busy.has(key)) return refuse(409, 'pr_open_busy', `a pull request is already being opened for ${row.branch}`);

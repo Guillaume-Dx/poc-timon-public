@@ -504,6 +504,85 @@ signed-in session of the app. Others read whose approval the task waits for.
 An agent never can: no tool, command or agent token reaches these decisions,
 and the pilot is only told that the chain waits for you.
 
+#### GitHub steps
+
+A pipeline can also say how its job reaches GitHub, with steps run once per
+job, after every part, in this order. Each one is optional, but a wait step
+needs **Pull request** before it:
+
+- **Pull request** (`open_pr`): the job's last task, the one the planner's
+  commands already create (`--landing pr`). It runs on the project's merge
+  role; the daemon pushes the job's branch and opens the pull request after its
+  own checks, never an agent. It leaves once the pull request is open.
+- **Wait for checks** (`wait_checks`): leaves once every check of the pull
+  request passed (skipped ones count as passed).
+- **Wait for review** (`wait_remote_review`): leaves once a reviewer approves
+  the pull request on GitHub.
+- **Wait for merge** (`wait_remote_merge`): leaves once the pull request is
+  merged.
+
+In the editor, the **+** below the parts offers the GitHub steps the pipeline
+still lacks; removing **Pull request** removes the wait steps with it. The
+daemon runs the wait steps itself, so they have no agent, no model, no
+instructions and hand nothing over; a definition that gives them one is
+refused. Their proofs are `checks_green` (on `wait_checks`) and `pr_merged`
+(on `wait_remote_merge`), which name no field.
+
+**Pull request** can also wait for your approval (**Approved by you before
+pushing**, the `approved_by_human` proof): the job's pull request task then
+waits on the board until you approve it, and nothing of the job is pushed or
+opened before, whoever asks (the task's own `timon pr open`, or the board's
+landing gesture). You are asked only once every part of the job is finished,
+and an approval does not count while a part is reopened. Requesting changes
+instead blocks the task with your comment; retrying it asks you again. The
+wait steps never wait for a person.
+
+Choosing a pipeline with **Pull request** in the Kanban planner, for the
+series or for any group, lands the whole job through a pull request, even in a
+project that merges locally: one integration branch cut from the remote's
+target, `--base` on every task and the final pull request task, exactly as in
+a project set to `pr` ([Land a job through a pull request](pull-requests.md)).
+The project still needs what a pull request needs: its integration setting must
+name the GitHub `account` and the `remote_url` (`timon project
+set-integration <slug>`), and the `remote_url` must be the repository's GitHub
+URL (a local path or another host is refused). Without them, the planner card
+says which one is missing and holds the launch, and the plan is refused. A
+pipeline without **Pull request**, and every built-in, keeps the project's own
+setting.
+
+A job has one pull request, so one set of GitHub steps. When the series and
+its groups run different pipelines, every one of them that has GitHub steps
+must have the same ones (the same steps, **On failure** settings and approval);
+otherwise the planner refuses the plan and names the two that differ. A
+pipeline without GitHub steps has no say. Once planned, the job keeps that set:
+planning it again with other GitHub steps is refused, planning it again with a
+pipeline that has none (or a built-in) keeps its pull request and its steps,
+even in a project that merges locally, and planning another job of the same
+series on another branch changes nothing for it.
+
+A pipeline that pushes and opens pull requests is a decision you take: the
+first time you save one (a new one, a duplicate, or one that gains **Pull
+request**), the editor asks you to allow it, and Timon records who allowed it
+and when, shown on the pipeline. That record is written by Timon from your
+signed-in session (or the operator's CLI), never from what is sent: a
+duplicate keeps the steps and records whoever duplicates it.
+
+When a check fails or a reviewer asks for changes, **On failure** decides
+what **Wait for checks** and **Wait for review** do:
+
+- **Ask a person** (the default): nothing happens on its own; the job's
+  pull request offers the repair to click, as it always did.
+- **Repair automatically** (`"onFail": "repair"`): Timon asks for that same
+  repair itself, with the same brief, once for each new head of the branch,
+  one at a time, and within the job's three repairs. Past them, the job's
+  pilot and you are told once that the job is yours to take over.
+
+With **Wait for merge**, the tasks that depend on the job wait for the pull
+request to be merged, as for any job that lands through a pull request.
+Without it, the job ends once its last step is met (the pull request open, its
+checks green or its review approved): a task that depends on it starts then.
+The job's TO DO ideas and its doc tasks still wait for the merge.
+
 The `backend` and `model` of a step pre-fill the models of its task. From
 weakest to strongest: the agent's own setting (the default, with the
 project's role) < the pipeline step's models (pre-filled by the pipeline) <

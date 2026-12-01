@@ -12,8 +12,10 @@
  * (a proof on a field just removed, a model the catalogue no longer serves)
  * comes back from the API as issues, placed on their step and field.
  */
-import type {
-  KanbanPipelineView, PipelineFieldType, PipelineOutputField, PipelineStepKind, PipelineStepProof, PipelineStepView,
+import {
+  GITHUB_STEP_KINDS, isGithubStepKind,
+  type GithubStepKind, type KanbanPipelineView, type PipelineFieldType, type PipelineOutputField, type PipelineStepKind,
+  type PipelineStepProof, type PipelineStepView,
 } from './pipeline-types';
 
 /** The kinds the editor can insert, in the order a line runs them. */
@@ -94,6 +96,26 @@ export function defaultStep(kind: PipelineStepKind, steps: readonly PipelineStep
         output: { merged_sha: { type: 'git_sha', required: true } },
         proof: [{ id: 'merged_sha', field: 'merged_sha' }],
       };
+    default:
+      return githubStep(kind, steps);
+  }
+}
+
+/**
+ * A new GitHub step, as the daemon requires it: once per job, the pull request
+ * task created by the pilot on the merge role, the wait steps run by the daemon
+ * with no role, each naming the proof of its exit.
+ */
+export function githubStep(kind: GithubStepKind, steps: readonly PipelineStepView[]): PipelineStepView {
+  const { role: _role, ...base }: PipelineStepView = {
+    id: uniqueStepId(kind.replace(/_/g, '-'), steps), kind, instructions: '', output: {}, proof: [], on: {},
+    maxIterations: 3, terminal: false, scope: 'job', createdBy: 'daemon',
+  };
+  switch (kind) {
+    case 'open_pr': return { ...base, role: 'merge', createdBy: 'pilot' };
+    case 'wait_checks': return { ...base, proof: [{ id: 'checks_green' }] };
+    case 'wait_remote_review': return base;
+    case 'wait_remote_merge': return { ...base, proof: [{ id: 'pr_merged' }] };
   }
 }
 
@@ -155,7 +177,9 @@ export function canRemoveStep(steps: readonly PipelineStepView[], id: string): b
 /** Removes a step; the line closes over it (its neighbours pass to each other). */
 export function removeStep(steps: readonly PipelineStepView[], id: string): PipelineStepView[] {
   if (!canRemoveStep(steps, id)) return [...steps];
-  return normalizeLine(steps.filter((s) => s.id !== id));
+  // The wait steps wait on the pull request open_pr opens: they go with it.
+  const opens = steps.find((s) => s.id === id)?.kind === 'open_pr';
+  return normalizeLine(steps.filter((s) => s.id !== id && !(opens && isGithubStepKind(s.kind))));
 }
 
 /** Replaces one step by `patch` applied to it. */
@@ -366,4 +390,62 @@ export function readIssues(body: unknown): PipelineIssue[] {
     out.push(typeof step === 'string' ? { path: clean, message, step } : { path: clean, message });
   }
   return out;
+}
+
+// ── GitHub steps ───────────────────────────────────────────────────────────
+
+/**
+ * The GitHub steps the "+" after the part stack may add: `open_pr` while the
+ * pipeline has none, then the wait steps still missing, in their order (each
+ * needs the pull request `open_pr` opens).
+ */
+export function insertableGithubKinds(steps: readonly PipelineStepView[]): GithubStepKind[] {
+  const present = new Set(steps.map((s) => s.kind));
+  if (!present.has('open_pr')) return ['open_pr'];
+  return GITHUB_STEP_KINDS.filter((k) => !present.has(k));
+}
+
+/** Adds a GitHub step at its place: after every other step and the GitHub
+ *  steps that come before it. */
+export function insertGithubStep(steps: readonly PipelineStepView[], kind: GithubStepKind): { steps: PipelineStepView[]; id: string } {
+  const step = githubStep(kind, steps);
+  const rank = GITHUB_STEP_KINDS.indexOf(kind);
+  const after = steps.findIndex((s) => isGithubStepKind(s.kind) && GITHUB_STEP_KINDS.indexOf(s.kind) > rank);
+  const next = [...steps];
+  next.splice(after < 0 ? next.length : after, 0, step);
+  return { steps: next, id: step.id };
+}
+
+/** Sets what a wait step does when the forge reports a failure; `ask` is the
+ *  default, so it is stored as absent. */
+export function setOnFail(step: PipelineStepView, mode: 'ask' | 'repair'): PipelineStepView {
+  const { onFail: _gone, ...rest } = step;
+  return mode === 'repair' ? { ...rest, onFail: 'repair' } : rest;
+}
+
+/**
+ * Turns on or off a person's approval before the job's pull request is
+ * published (`approved_by_human` on `open_pr`): nothing of the job is pushed
+ * before they approve. The only approval a job step may carry.
+ */
+export function setPublicationApproval(step: PipelineStepView, on: boolean): PipelineStepView {
+  const others = step.proof.filter((p) => p.id !== APPROVAL_PROOF);
+  return { ...step, proof: on ? [{ id: APPROVAL_PROOF }, ...others] : others };
+}
+
+/** Does the pipeline push and open pull requests on the forge? */
+export function writesOnForge(pipeline: Pick<KanbanPipelineView, 'steps'>): boolean {
+  return pipeline.steps.some((s) => s.kind === 'open_pr');
+}
+
+/**
+ * Must a save ask the person first? When the draft opens pull requests and
+ * the stored pipeline did not (a new one, a duplicate, one that gains
+ * `open_pr`): the daemon then records them as the one who allowed it.
+ */
+export function needsRemoteWriteConfirmation(
+  saved: Pick<KanbanPipelineView, 'steps' | 'remoteWrites'> | null | undefined,
+  draft: Pick<KanbanPipelineView, 'steps'>,
+): boolean {
+  return writesOnForge(draft) && !saved?.remoteWrites;
 }

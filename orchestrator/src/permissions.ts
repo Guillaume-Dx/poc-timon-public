@@ -31,6 +31,8 @@ import { randomUUID } from 'node:crypto';
 import { bus, type BusEvent } from './bus.js';
 import { dbApi } from './db.js';
 import { getKanbanPipelineForAccount } from './kanban-pipelines.js';
+import { combineGithubSteps, freezeSteps, githubPolicyText, parseFrozenSteps, type JobGithubSteps } from './job-landing-policy.js';
+import type { PipelineDefinition } from './pipeline-definition.js';
 import { missionOverrideAuthority, pipelineLlmRefusal } from './users/privileged-overrides.js';
 import { builtinDefinitionFor, isBuiltinPipelineId } from './pipeline-modes.js';
 import { getTurnState, respawnWithResume, sendToAgent, isAutonomousMission } from './agent.js';
@@ -44,6 +46,7 @@ import {
   seriesPlanCommands,
   planGroupNames,
   planPipelineIds,
+  planPartPipelineIds,
   partPipeline,
   pipelineRoleBindings,
   usableFormPipelines,
@@ -55,7 +58,7 @@ import {
   type SeriesPlanVolet,
 } from './series-plan.js';
 import { seriesPlanDefaults } from './series-plan-defaults.js';
-import { planLanding, planLandingForm } from './plan-landing.js';
+import { planLanding, planLandingForm, type PlanLanding } from './plan-landing.js';
 import type { ApprovalScope } from './backends/types.js';
 import { approvalMotif, findApproval, motifLabel, rememberApproval, rememberableScopes, shellCommandOfTool } from './approval-rules.js';
 import { loadConfig } from './agent-config.js';
@@ -1405,6 +1408,18 @@ function planPipelinesSummary(
 }
 
 /**
+ * The GitHub steps the planner froze for the job a plan lands on, if any: the
+ * record of its branch (`job-landing-policy.ts`). Only the job under way or a
+ * branch the answer named can have one; a name not chosen yet has none.
+ */
+function frozenPolicyOf(landing: PlanLanding | null): { branch: string; steps: JobGithubSteps } | null {
+  if (!landing || landing.branch.includes('<')) return null;
+  const record = dbApi.getJobPullRequestPlan(landing.project, landing.repo, landing.branch);
+  const steps = record ? parseFrozenSteps(record.github_steps) : null;
+  return steps ? { branch: landing.branch, steps } : null;
+}
+
+/**
  * Completes a `series_plan` form's decision before it goes to the agent:
  * validates the answer, then ADDS the exact `timon` commands that materialize
  * the plan.
@@ -1464,11 +1479,85 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
   const proposed = plan.branch ?? (typeof form.branch === 'string' ? form.branch : null);
   // A sequential job lands the same way: its pilot asks for the branch, codes
   // on it, and ends on the same last task.
-  const landing = planLanding(p.agent, chantier, {
+  // A pipeline that opens a pull request (`open_pr`) lands the job through
+  // one, even in a project that merges locally; one that cannot (no project,
+  // no forge setting) is refused now rather than at the end of the job.
+  // The job's GitHub steps are decided once, for the whole job, from every
+  // pipeline its parts follow: they must agree, whatever order the groups run.
+  const owner = dbApi.getMission(p.mission_id)?.owner_user_id ?? null;
+  const partDefinitions = planPartPipelineIds(plan, volets)
+    .map((id): PipelineDefinition | null => {
+      try { return getKanbanPipelineForAccount(id, owner)?.definition ?? null; } catch { return null; }
+    })
+    .filter((def): def is PipelineDefinition => def !== null);
+  const github = combineGithubSteps(partDefinitions);
+  if (!github.ok) {
+    console.log(`[permissions] series plan GitHub steps refused (mission ${p.mission_id.slice(0, 8)}) — ${github.conflict}`);
+    return {
+      behavior: 'deny',
+      message:
+        `The Kanban pipelines chosen in the planner land the same job differently: ${github.conflict}. A job has one `
+        + 'pull request, so one set of GitHub steps. Nothing was applied: call `kanban_plan` again with pipelines whose '
+        + 'GitHub steps are the same (or that have none, except one), or plan the groups as separate jobs.',
+    };
+  }
+  const landingFor = (pullRequest: boolean) => planLanding(p.agent, chantier, {
     branch: proposed, finish: plan.finish, seriesId: p.mission_id, sequential: !PIPELINE_BY_MODE[plan.mode],
+    ...(pullRequest ? { pullRequest } : {}),
   });
+  let jobSteps = github.steps;
+  let landing = landingFor(jobSteps !== null);
+  // A job already planned keeps the GitHub steps it was planned with: what
+  // its dependents, its repairs and its pull request already follow. Read
+  // before anything is generated or recorded: a plan that goes on with that
+  // job (its branch named again, or the job under way of a project that
+  // merges locally, which names none) carries them forward when its own
+  // pipelines have none, and is refused when they differ. A project that
+  // merges locally gives a plan without GitHub steps no branch unless the
+  // answer named one: the job under way is the only one it can still be
+  // going on with.
+  const underWay = landing === null && jobSteps === null ? landingFor(true) : null;
+  const frozen = frozenPolicyOf(landing ?? (underWay?.continues ? underWay : null));
+  if (frozen) {
+    if (jobSteps && githubPolicyText(frozen.steps) !== githubPolicyText(jobSteps)) {
+      const was = githubPolicyText(frozen.steps);
+      console.log(`[permissions] series plan GitHub steps refused (mission ${p.mission_id.slice(0, 8)}) — ${frozen.branch} keeps ${was}`);
+      return {
+        behavior: 'deny',
+        message:
+          `The job on ${frozen.branch} was planned to end with ${was}, and the pipeline chosen now ends it with `
+          + `${githubPolicyText(jobSteps)}. Nothing was applied: call \`kanban_plan\` again with a pipeline whose GitHub `
+          + 'steps are the same (or none), or plan the work as a new job on another branch.',
+      };
+    }
+    if (!jobSteps) {
+      jobSteps = frozen.steps;
+      landing = landingFor(true);
+    }
+  }
+  const pullRequest = jobSteps !== null;
+  if (pullRequest && !landing) {
+    console.log(`[permissions] series plan pull request refused (mission ${p.mission_id.slice(0, 8)}) — no project`);
+    return {
+      behavior: 'deny',
+      message:
+        'The Kanban pipeline chosen in the planner opens a pull request, but this job belongs to no project, so no '
+        + 'forge setting applies. Nothing was applied: run the job from a project whose integration setting names its '
+        + 'GitHub account and push URL, or call `kanban_plan` again with another pipeline.',
+    };
+  }
   // Another branch than the job under way is a new job of the series: judged
   // like any other name, never refused for its difference.
+  if (landing?.forgeRefusal) {
+    console.log(`[permissions] series plan pull request refused (mission ${p.mission_id.slice(0, 8)}) — ${landing.forgeRefusal}`);
+    return {
+      behavior: 'deny',
+      message:
+        `The Kanban pipeline chosen in the planner opens a pull request, which this project cannot do yet: `
+        + `${landing.forgeRefusal}. Nothing was applied: ask the user to fill that setting, then call \`kanban_plan\` `
+        + 'again, or call it again with another pipeline.',
+    };
+  }
   const branchDefect = landing?.refusal ?? null;
   if (branchDefect) {
     console.log(`[permissions] series plan branch refused (mission ${p.mission_id.slice(0, 8)}) — ${branchDefect}`);
@@ -1483,14 +1572,17 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
   const pipelines = planPipelinesSummary(plan, volets, lookup);
   const withPipelines = pipelines ? { pipelines } : {};
   // Read again by the pull request's `Fixes`/`Refs` (`issue-closing.ts`).
-  if (landing && landing.projectMode === 'pr' && typeof plan.resolves_issues === 'boolean') {
+  if (landing && (landing.projectMode === 'pr' || landing.forced) && typeof plan.resolves_issues === 'boolean') {
     try { dbApi.setSeriesResolvesIssues(p.mission_id, plan.resolves_issues); } catch (err) {
       console.error(`[permissions] series plan issue closing not recorded: ${(err as Error).message}`);
     }
   }
   // What the dispatcher and `timon pr branch` read to cut or find the branch.
   // A branch named with its kind, a project that merges locally, or a job kept
-  // on its branch; the earlier bare name keeps the earlier path.
+  // on its branch; the earlier bare name keeps the earlier path. A job a
+  // pipeline lands through a pull request in a project that merges locally
+  // is recorded too (as a project that merges locally always is): it is what
+  // tells the dispatcher and the pull request opening it lands as `pr`.
   if (landing && (landing.explicit || landing.projectMode === 'local' || landing.finish === 'keep')) {
     try {
       dbApi.setSeriesPlanLanding(p.mission_id, {
@@ -1502,13 +1594,26 @@ function withSeriesPlan(p: Omit<Pending, 'resolve'>, final: PermissionDecision):
       console.error(`[permissions] series plan branch not recorded: ${(err as Error).message}`);
     }
   }
+  // The job's own record, keyed by its branch: a later plan of the series on
+  // another branch never takes its pull request or its GitHub steps away. A
+  // branch not named yet (`feat/<topic>`) has nothing to key it by.
+  if (landing && jobSteps && !landing.branch.includes('<')) {
+    try {
+      dbApi.setJobPullRequestPlan({
+        project: landing.project, branch: landing.branch, repo: landing.repo, series_id: p.mission_id,
+        base_ref: landing.baseRef, forced: landing.forced ? 1 : 0, github_steps: freezeSteps(jobSteps),
+      });
+    } catch (err) {
+      console.error(`[permissions] job pull request plan not recorded: ${(err as Error).message}`);
+    }
+  }
   return {
     behavior: 'allow',
     updatedInput: landing
       ? {
         ...updated, plan, commands, ...withPipelines,
         integration: {
-          mode: landing.projectMode === 'local' ? 'branch' : 'pr',
+          mode: landing.projectMode === 'local' && !landing.forced ? 'branch' : 'pr',
           branch: landing.branch, base_ref: landing.baseRef, note: landing.note,
           ...(landing.explicit || landing.finish === 'keep' || landing.projectMode === 'local'
             ? { kind: landing.kind, finish: landing.finish, target: landing.target }

@@ -1,5 +1,6 @@
 /**
- * A person's approval of a user pipeline step (`approved_by_human`), under
+ * A person's approval of a user pipeline step (`approved_by_human`), or of
+ * the publication of a job's pull request (`publication-approval.ts`), under
  * `/api/kanban/approvals`: the caller's pending approvals, and the two
  * decisions.
  *
@@ -59,6 +60,8 @@ export type ApprovalView = {
   step_id: string;
   iteration: number;
   status: ChainApprovalRow['status'];
+  /** `step`: a closed step's chain waits; `publish`: nothing of the job is pushed before the decision. */
+  kind: 'step' | 'publish';
   requested_at: number;
   owner_user_id: string | null;
   owner_name: string | null;
@@ -82,6 +85,7 @@ export function approvalView(req: Request, row: ChainApprovalRow): ApprovalView 
     step_id: row.step_id,
     iteration: row.iteration,
     status: row.status,
+    kind: row.kind === 'publish' ? 'publish' : 'step',
     requested_at: row.requested_at,
     owner_user_id: ownerId,
     owner_name: ownerId ? dbApi.getUserById(ownerId)?.name ?? null : null,
@@ -95,7 +99,7 @@ export function approvalView(req: Request, row: ChainApprovalRow): ApprovalView 
  * data. Nothing for any other task.
  */
 export function approvalDetail(req: Request, taskId: string): { awaiting_approval?: ApprovalView; step_output?: Record<string, unknown> } {
-  const row = dbApi.chainApprovalOfTask(taskId);
+  const row = dbApi.chainApprovalOfTask(taskId) ?? dbApi.publicationApprovalOfTask(taskId);
   if (!row || row.status !== 'pending') return {};
   const output = dbApi.getTaskStepOutput(taskId)?.output;
   return { awaiting_approval: approvalView(req, row), ...(output ? { step_output: output } : {}) };
@@ -106,7 +110,7 @@ function listed(scope: ReturnType<typeof scopedDb>, row: ChainApprovalRow): Reco
   const root = scope.getTask(row.root_task_id);
   return {
     id: row.id, task_id: row.task_id, root_task_id: row.root_task_id, step_id: row.step_id,
-    iteration: row.iteration, status: row.status, requested_at: row.requested_at,
+    iteration: row.iteration, status: row.status, kind: row.kind === 'publish' ? 'publish' : 'step', requested_at: row.requested_at,
     task_title: task?.title ?? null, root_title: root?.title ?? null,
   };
 }

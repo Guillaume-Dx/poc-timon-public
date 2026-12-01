@@ -1,22 +1,31 @@
 'use client';
 
 import { useCallback, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
-import { BookOpen, Code2, Copy, GitMerge, Lock, Plus, SearchCheck, Trash2, type LucideIcon } from 'lucide-react';
+import {
+  BookOpen, Code2, Copy, GitMerge, GitPullRequest, ListChecks, Lock, Plus, SearchCheck, Trash2, UserCheck, type LucideIcon,
+} from 'lucide-react';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/utils';
 import { hasKey, t } from '@/lib/i18n';
+import { formatDate } from '@/lib/intl';
 import { usePipelineEditor, type PipelineEditorValue } from './pipeline-editor-context';
-import { canRemoveStep, NEW_PIPELINE_ID, pipelineIssues, removeStep, stepIssues } from './pipeline-edit-model';
 import {
-  AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, ProofRow, TransitionFields,
+  canRemoveStep, needsRemoteWriteConfirmation, NEW_PIPELINE_ID, pipelineIssues, removeStep, stepIssues, writesOnForge,
+} from './pipeline-edit-model';
+import {
+  AddGithubStepButton, AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, OnFailField, ProofRow, PublicationApprovalField,
+  TransitionFields,
 } from './pipeline-step-editing';
 import {
-  canvasArrows, canvasLayout, chainSummary, approvalOtherwise, failGoesBack, hasOwnInstructions, orderPipelines, passTarget, proofOtherwise, proofText,
-  stepBehaviours, transitionRuns, type CanvasArrow, type CanvasArrowKind,
+  canvasArrows, canvasLayout, chainSummary, approvalOtherwise, failGoesBack, hasOwnInstructions, leavesWhen, orderPipelines, passTarget, proofOtherwise,
+  proofText, stepBehaviours, transitionRuns, type CanvasArrow, type CanvasArrowKind,
 } from './pipeline-editor-model';
-import type { KanbanPipelineView, PipelineOutputField, PipelineStepKind, PipelineStepView } from './pipeline-types';
+import {
+  isDaemonRunKind, isGithubStepKind, type ChainStepKind, type KanbanPipelineView, type PipelineOutputField, type PipelineStepKind,
+  type PipelineStepView,
+} from './pipeline-types';
 
 /** Each kind's picture and colour (theme tokens: the same in light and dark). */
 const KIND_LOOK: Record<PipelineStepKind, { icon: LucideIcon; tint: string }> = {
@@ -24,6 +33,10 @@ const KIND_LOOK: Record<PipelineStepKind, { icon: LucideIcon; tint: string }> = 
   review: { icon: SearchCheck, tint: '--primary' },
   merge: { icon: GitMerge, tint: '--success' },
   doc: { icon: BookOpen, tint: '--info' },
+  open_pr: { icon: GitPullRequest, tint: '--success' },
+  wait_checks: { icon: ListChecks, tint: '--warning' },
+  wait_remote_review: { icon: UserCheck, tint: '--info' },
+  wait_remote_merge: { icon: GitMerge, tint: '--success' },
 };
 
 const kindLabel = (kind: PipelineStepKind): string => t(`kanbanPipelines.kind.${kind}`);
@@ -45,6 +58,7 @@ function stepTitle(step: PipelineStepView): string {
 
 /** Who runs the step: the role, and the project's agent for it when a project is in context. */
 function runnerText(step: PipelineStepView, agents: Readonly<Record<string, string>>): string {
+  if (step.role === undefined) return t('kanbanPipelines.runnerDaemon');
   const agent = agents[step.role];
   return agent ? t('kanbanPipelines.runnerAgent', { role: step.role, agent }) : t('kanbanPipelines.runnerRole', { role: step.role });
 }
@@ -146,6 +160,7 @@ function StepCard({ step, editor, pipeline }: { step: PipelineStepView; editor: 
   const behaviour = stepBehaviours(step)[0];
   // The API's refusals land on their step: a ring and a count, the card's layout unchanged.
   const issues = stepIssues(editor.issues, pipeline.steps, step.id).length;
+  const exits = leavesWhen(step);
   return (
     <button
       type="button"
@@ -179,13 +194,10 @@ function StepCard({ step, editor, pipeline }: { step: PipelineStepView; editor: 
           {t(`kanbanPipelines.behaviour.${behaviour}`)}
         </span>
       )}
-      {step.proof.length > 0 && (
+      {exits.length > 0 && (
         <span data-leaves-when className="flex flex-col gap-0.5 bg-muted/60 px-3 py-2 text-[11.5px]">
           <span className="text-[10.5px] font-semibold uppercase tracking-wide text-muted-foreground">{t('kanbanPipelines.leavesWhen')}</span>
-          {step.proof.map((proof, i) => {
-            const { key, vars } = proofText(proof);
-            return <span key={i}>{t(key, vars)}</span>;
-          })}
+          {exits.map(({ key, vars }, i) => <span key={i} data-leaves-line={key.split('.').pop()}>{t(key, vars)}</span>)}
         </span>
       )}
     </button>
@@ -352,12 +364,19 @@ function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: Pi
       </div>
       {job.map((step) => (
         <div key={step.id} className="flex flex-col items-center">
-          {/* Not a transition: the step waits for every part, then the pilot creates it. */}
+          {/* Not a transition: the step waits for every part (a wait step,
+              for the pull request), then runs once for the job. */}
           <div className="h-3.5" aria-hidden />
           <Connector tint={ARROW_TINT.timeout} dashed />
           <StepCard step={step} editor={editor} pipeline={pipeline} />
         </div>
       ))}
+      {/* After the stack: the GitHub steps the job still lacks, in order. */}
+      {!editor.readOnly && (
+        <div className="flex h-[34px] items-end">
+          <AddGithubStepButton editor={editor} pipeline={pipeline} kindLabel={kindLabel} />
+        </div>
+      )}
       <Arcs arrows={arcs} boxes={boxes} />
     </div>
   );
@@ -414,7 +433,81 @@ function fallbackText(step: PipelineStepView): string | null {
   return [step.fallbackBackend, step.fallbackModel].filter(Boolean).join(' · ');
 }
 
-const CONTEXT_LINES: Record<PipelineStepKind, number> = { code: 3, review: 4, merge: 2, doc: 1 };
+const CONTEXT_LINES: Record<ChainStepKind, number> = { code: 3, review: 4, merge: 2, doc: 1 };
+
+/** Repairs per job the landing allows (`REPAIR_CAP` of the daemon's `landing-repair.ts`). */
+const REPAIR_CAP = 3;
+
+/** "Allowed by Ada on 1 Dec 2026", from what the daemon recorded. */
+function remoteWritesText(writes: NonNullable<KanbanPipelineView['remoteWrites']>): string {
+  const date = formatDate(writes.at);
+  return writes.userId === null || !writes.name
+    ? t('kanbanPipelines.remoteWrites.byOperator', { date })
+    : t('kanbanPipelines.remoteWrites.by', { name: writes.name, date });
+}
+
+/** What happens when a GitHub step's exit is not met; `approval`: the line
+ *  of a person's approval before the pull request is published. */
+function githubOtherwise(step: PipelineStepView, approval = false): string {
+  if (approval) return t('kanbanPipelines.publication.otherwise');
+  if (step.kind === 'wait_checks' || step.kind === 'wait_remote_review') {
+    return step.onFail === 'repair'
+      ? t('kanbanPipelines.githubOtherwise.repair', { max: REPAIR_CAP })
+      : t('kanbanPipelines.githubOtherwise.ask');
+  }
+  return t(`kanbanPipelines.githubOtherwise.${step.kind}`);
+}
+
+/**
+ * What a GitHub step shows in place of an agent and a contract: who runs it
+ * (the daemon, or the merge role for the pull request task), who allowed the
+ * pipeline to write on the forge, and its exit with what happens otherwise.
+ * Nothing else is set on these steps: the daemon refuses it.
+ */
+function GithubStepSections({ pipeline, editor, step }: {
+  pipeline: KanbanPipelineView; editor: PipelineEditorValue; step: PipelineStepView;
+}): ReactElement {
+  const editing = !editor.readOnly;
+  const writes = pipeline.remoteWrites;
+  const onFail = step.kind === 'wait_checks' || step.kind === 'wait_remote_review';
+  return (
+    <>
+      <Section title={t('kanbanPipelines.inspector.runs')}>
+        {isDaemonRunKind(step.kind) ? (
+          <Row>{t('kanbanPipelines.inspector.runByDaemon')}</Row>
+        ) : (
+          <Row aside={editor.agents.merge ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
+            {t('kanbanPipelines.runnerRole', { role: 'merge' })}
+          </Row>
+        )}
+        <p className="m-0 text-[11.5px] text-muted-foreground">{t(`kanbanPipelines.kindHelp.${step.kind}`)}</p>
+      </Section>
+      {step.kind === 'open_pr' && (
+        <Section title={t('kanbanPipelines.remoteWrites.title')}>
+          <p data-remote-writes={writes ? 'allowed' : 'pending'} className="m-0 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+            {writes ? remoteWritesText(writes) : t('kanbanPipelines.remoteWrites.pending')}
+          </p>
+        </Section>
+      )}
+      <Section title={t('kanbanPipelines.leavesWhen')}>
+        {leavesWhen(step).map(({ key, vars }) => {
+          const approval = key === 'kanbanPipelines.proof.approved_by_human';
+          return (
+            <div key={key} data-proof={key.split('.').pop()} data-otherwise={onFail ? step.onFail ?? 'ask' : undefined}
+              className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+              <span className="font-medium">{approval ? t('kanbanPipelines.publication.leaves') : t(key, vars)}</span>
+              <span className="text-[11.5px] text-muted-foreground">{githubOtherwise(step, approval)}</span>
+            </div>
+          );
+        })}
+        {step.kind === 'open_pr' && editing && <PublicationApprovalField editor={editor} pipeline={pipeline} step={step} />}
+        {onFail && (editing
+          ? <OnFailField editor={editor} pipeline={pipeline} step={step} />
+          : <Row aside={t(`kanbanPipelines.onFail.${step.onFail ?? 'ask'}`)}>{t('kanbanPipelines.onFail.label')}</Row>)}
+      </Section>
+    </>
+  );
+}
 
 function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: PipelineEditorValue }): ReactElement | null {
   const step = pipeline.steps.find((s) => s.id === editor.selectedStepId) ?? pipeline.steps[0];
@@ -489,11 +582,12 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
           </Section>
         )}
 
+        {isGithubStepKind(step.kind) ? <GithubStepSections pipeline={pipeline} editor={editor} step={step} /> : (<>
         <Section title={t('kanbanPipelines.inspector.agent')}>
           {editing ? <AgentFields editor={editor} pipeline={pipeline} step={step} /> : (
             <>
-              <Row aside={editor.agents[step.role] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
-                {t('kanbanPipelines.runnerRole', { role: step.role })}
+              <Row aside={editor.agents[step.role ?? ''] ?? (editor.project ? null : t('kanbanPipelines.inspector.noProject'))}>
+                {t('kanbanPipelines.runnerRole', { role: step.role ?? '' })}
               </Row>
               <Row aside={modelText(step)}>{t('kanbanPipelines.inspector.models')}</Row>
               {fallback && <Row aside={fallback}>{t('kanbanPipelines.inspector.fallback')}</Row>}
@@ -510,7 +604,7 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
           )}
           <Locked title={t('kanbanPipelines.inspector.generatedContext')}>
             <ul className="m-0 flex list-disc flex-col gap-0.5 pl-4">
-              {Array.from({ length: CONTEXT_LINES[step.kind] }, (_, i) => (
+              {Array.from({ length: CONTEXT_LINES[step.kind as ChainStepKind] }, (_, i) => (
                 <li key={i}>{t(`kanbanPipelines.context.${step.kind}.${i}`)}</li>
               ))}
             </ul>
@@ -581,6 +675,8 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
             </>
           )}
         </Section>
+
+        </>)}
 
         <Section title={t('kanbanPipelines.inspector.then')}>
           <Row aside={next ? null : t(step.scope === 'job' ? 'kanbanPipelines.inspector.endOfJob' : 'kanbanPipelines.inspector.endOfChain')}>
@@ -663,6 +759,22 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
     });
     if (yes) await editor.remove(pipeline.id);
   };
+  // A pipeline that pushes and opens pull requests is a decision the person
+  // takes: asked the first time (a new one, a duplicate, one that gains
+  // open_pr), after which the daemon records who took it.
+  const confirmRemoteWrites = (): Promise<boolean> => confirmAction({
+    title: t('kanbanPipelines.remoteWrites.confirmTitle'),
+    description: t('kanbanPipelines.remoteWrites.confirmDescription'),
+    confirmLabel: t('kanbanPipelines.remoteWrites.confirm'),
+  });
+  const save = async () => {
+    if (needsRemoteWriteConfirmation(pipeline, pipeline) && !(await confirmRemoteWrites())) return;
+    await editor.save();
+  };
+  const duplicate = async () => {
+    if (writesOnForge(pipeline) && !(await confirmRemoteWrites())) return;
+    await editor.duplicate(pipeline.id);
+  };
   // A reload that could not read the list keeps the draft and says why.
   const [reloadFailed, setReloadFailed] = useState(false);
   // While it reads, `saving` holds: Reload and the fields wait, and Save does
@@ -699,7 +811,7 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
         <span className="ml-auto flex flex-wrap items-center gap-1.5">
           {editor.canEdit && !isNew && (
             <Button type="button" size="sm" variant={pipeline.builtin ? 'default' : 'ghost'} data-pipeline-duplicate
-              disabled={editor.saving} onClick={() => void editor.duplicate(pipeline.id)}>
+              disabled={editor.saving} onClick={() => void duplicate()}>
               <Copy aria-hidden />{t(pipeline.builtin ? 'kanbanPipelines.edit.duplicateToEdit' : 'kanbanPipelines.edit.duplicate')}
             </Button>
           )}
@@ -716,7 +828,7 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
           )}
           {editing && (
             <Button type="button" size="sm" data-pipeline-save disabled={!editor.dirty || editor.saving || editor.conflict}
-              onClick={() => void editor.save()}>
+              onClick={() => void save()}>
               {t(editor.saving && !reloading ? 'kanbanPipelines.edit.saving' : 'kanbanPipelines.edit.save')}
             </Button>
           )}
@@ -724,6 +836,9 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
       </header>
       {!editor.canEdit && <Banner tone="muted">{t('kanbanPipelines.edit.noRight')}</Banner>}
       {editor.canEdit && pipeline.builtin && <Banner tone="muted">{t('kanbanPipelines.edit.builtinNote')}</Banner>}
+      {pipeline.remoteWrites && writesOnForge(pipeline) && (
+        <Banner tone="muted"><span data-pipeline-remote-writes>{t('kanbanPipelines.remoteWrites.banner', { who: remoteWritesText(pipeline.remoteWrites) })}</span></Banner>
+      )}
       {editor.conflict ? (
         <Banner tone="warning" action={(
           <Button type="button" size="sm" variant="ghost" data-pipeline-reload disabled={editor.saving}
