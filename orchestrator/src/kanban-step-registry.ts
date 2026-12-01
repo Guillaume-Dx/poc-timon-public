@@ -24,6 +24,7 @@ import {
   type FieldType, type OutputField, type PipelineDefinition, type PluginConfigValue, type PluginProofId,
   type PluginRecord, type PluginStepKind,
 } from './pipeline-definition.js';
+import type { PluginStepJob, PluginStepRunContext } from './plugins/contract/kanban-pipelines.js';
 
 /** How long a step's `run` may take unless the kind asks for less or more. */
 export const STEP_RUN_DEFAULT_TIMEOUT_MS = 60_000;
@@ -90,27 +91,8 @@ export const proofDeclarationSchema = z.strictObject({
 });
 export type ProofDeclaration = z.output<typeof proofDeclarationSchema>;
 
-/** The job a plugin step runs for, as its `run` receives it: ids and titles only. */
-export type PluginStepJob = {
-  /** Stable id of the job (its group, or its single code root). */
-  id: string;
-  project: string | null;
-  pipeline: { id: string; version: number };
-  /** The job's code roots, oldest first. */
-  parts: Array<{ taskId: string; title: string }>;
-  /** What the earlier plugin steps of this job handed over, by step id. */
-  outputs: Record<string, Record<string, unknown>>;
-};
-
-/** What a step's `run` receives beside the job. */
-export type PluginStepRunContext = {
-  stepId: string;
-  config: Record<string, PluginConfigValue>;
-  /** Aborted when the step's time is up: stop and return. */
-  signal: AbortSignal;
-};
-
-export type PluginStepResult = { outcome: 'pass' | 'fail'; output?: Record<string, unknown> };
+// What a step's `run` receives and answers: the public contract's own types.
+export type { PluginStepJob, PluginStepResult, PluginStepRunContext } from './plugins/contract/kanban-pipelines.js';
 
 export type RegisteredStepKind = StepKindDeclaration & {
   kind: PluginStepKind;

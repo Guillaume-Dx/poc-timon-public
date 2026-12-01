@@ -2145,6 +2145,59 @@
       "type": "function",
       "arity": 1,
       "since": 10
+    },
+    "approvals": {
+      "type": "object",
+      "since": 21
+    },
+    "approvals.list": {
+      "type": "function",
+      "arity": 0,
+      "since": 21
+    },
+    "kanban.pipelines": {
+      "type": "object",
+      "since": 21
+    },
+    "kanban.pipelines.create": {
+      "type": "function",
+      "arity": 1,
+      "since": 21
+    },
+    "kanban.pipelines.delete": {
+      "type": "function",
+      "arity": 1,
+      "since": 21
+    },
+    "kanban.pipelines.duplicate": {
+      "type": "function",
+      "arity": 2,
+      "since": 21
+    },
+    "kanban.pipelines.get": {
+      "type": "function",
+      "arity": 1,
+      "since": 21
+    },
+    "kanban.pipelines.list": {
+      "type": "function",
+      "arity": 0,
+      "since": 21
+    },
+    "kanban.pipelines.registerProof": {
+      "type": "function",
+      "arity": 1,
+      "since": 21
+    },
+    "kanban.pipelines.registerStepKind": {
+      "type": "function",
+      "arity": 1,
+      "since": 21
+    },
+    "kanban.pipelines.update": {
+      "type": "function",
+      "arity": 2,
+      "since": 21
     }
   },
   "providerTypes": {

@@ -84,6 +84,11 @@ export type KanbanPipelineWriteOptions = {
    * stored. Absent: no judgement (the operator's CLI, the tests).
    */
   authorize?: (definition: PipelineDefinition) => string | null;
+  /**
+   * Who allows the remote writes when the writer is not an account (a
+   * plugin's job): recorded as is instead of the viewer's account.
+   */
+  remoteWriter?: { userId: string | null; name: string };
 };
 
 /** Runs `opts.authorize` on a definition about to be stored. */
@@ -554,10 +559,12 @@ type RemoteWrites = NonNullable<PipelineDefinition['remoteWrites']>;
  */
 function remoteWritesOf(
   def: PipelineDefinition, kept: RemoteWrites | undefined, viewer: DbViewer | null | undefined, now: number,
+  writer?: KanbanPipelineWriteOptions['remoteWriter'],
 ): PipelineDefinition {
   const { remoteWrites: _dropped, ...rest } = def;
   if (!writesRemotely(def)) return rest;
   if (kept) return { ...rest, remoteWrites: kept };
+  if (writer) return { ...rest, remoteWrites: { userId: writer.userId, name: writer.name.slice(0, 200), at: now } };
   const user = viewer ? dbApi.getUserById(viewer.id) : undefined;
   return { ...rest, remoteWrites: { userId: user?.id ?? null, name: (user?.name ?? '').slice(0, 200), at: now } };
 }
@@ -582,7 +589,7 @@ export function createKanbanPipeline(
   const id = body.id ?? freeIdFrom(body.name);
   const def = authorized(validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels), opts);
   const now = (opts.now ?? Date.now)();
-  return store(remoteWritesOf(def, undefined, viewer, now), viewer?.id ?? null, now);
+  return store(remoteWritesOf(def, undefined, viewer, now, opts.remoteWriter), viewer?.id ?? null, now);
 }
 
 /**
@@ -618,7 +625,7 @@ export function updateKanbanPipeline(
   const now = (opts.now ?? Date.now)();
   // A pipeline that already wrote on the forge keeps who allowed it; one that
   // starts to now records this writer, and one that stops drops the record.
-  def = remoteWritesOf(def, current?.definition.remoteWrites, viewer, now);
+  def = remoteWritesOf(def, current?.definition.remoteWrites, viewer, now, opts.remoteWriter);
   if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
   }
@@ -647,7 +654,7 @@ export function duplicateKanbanPipeline(
   const def = authorized(validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels), opts);
   // The copy keeps the steps, not the decision: whoever duplicates allows it anew.
   const now = (opts.now ?? Date.now)();
-  return store(remoteWritesOf(def, undefined, viewer, now), viewer?.id ?? null, now);
+  return store(remoteWritesOf(def, undefined, viewer, now, opts.remoteWriter), viewer?.id ?? null, now);
 }
 
 /**
