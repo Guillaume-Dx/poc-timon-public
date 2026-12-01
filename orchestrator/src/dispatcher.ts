@@ -38,8 +38,8 @@ import { daemonMessage, type DaemonMessage } from './daemon-message.js';
 import { orchestratorForProject } from './main-agent.js';
 import { messageTime } from './message-dates.js';
 import { CONVENTION_ROLES, inheritedLlm, previewRoleAgent, resolveRoleAgentPreview, roleForTaskType, type RoleAgentPreview } from './agent-seed.js';
-import { evaluateDeps, repairWaitStall, type DepGate } from './merge-gate.js';
-import { depApprovalOf } from './chain-approval.js';
+import { repairWaitStall } from './merge-gate.js';
+import { taskDepsGate } from './task-deps-gate.js';
 import {
   describeInterruption,
   interruptionMessage,
@@ -62,8 +62,6 @@ import {
   localTargetOf, usesIntegrationBranch, type IntegrationMode,
 } from './git-integration.js';
 import { integrationBaseRef, readProjectIntegration } from './project-integration.js';
-import { chainLanding, integrationOfTask } from './chain-landing.js';
-import { releasedBeforeLanding } from './job-github-steps.js';
 import { plannedJobOf } from './job-landing-policy.js';
 import { holdForPublication } from './publication-approval.js';
 import { accountOverrideAuthority, bypassMissionGrant, pipelineLlmRefusal, spawnWideningRefusal } from './users/privileged-overrides.js';
@@ -290,34 +288,6 @@ function fallbackOrchestratorMission(orchestratorName: string | null): string | 
   const missions = dbApi.listMissions(20, [orchestratorName]);
   const running = missions.find((m) => m.status === 'running');
   return (running ?? missions[0])?.id ?? null;
-}
-
-/** Evaluates a task's deps (all DONE, + `pass` verdict required on a
- *  `merge` task's `review` deps, agreement across the WHOLE verification
- *  chain, and a `code` dep of a `full` pipeline only counts once its chain's
- *  merge is DONE, and one integrated into another base only once that base
- *  landed). Logic lives in merge-gate.ts. */
-function depsGate(task: TaskRow): DepGate {
-  return evaluateDeps(
-    task,
-    (id) => dbApi.getTask(id),
-    (rootId) => dbApi.listTasksByVerificationRoot(rootId),
-    (rootId) => dbApi.listVerificationChain(rootId),
-    (dep) => {
-      const row = dbApi.getTask(dep.id);
-      if (!row) return 'local';
-      const landing = chainLanding(row);
-      // A job whose pipeline ends before the merge (GitHub steps without
-      // `wait_remote_merge`) frees its dependents once its last step is met.
-      if (landing === 'integrated') {
-        const integration = integrationOfTask(row);
-        if (integration && releasedBeforeLanding(integration)) return 'landed';
-      }
-      return landing;
-    },
-    (dep) => dbApi.gateDefinitionOf(dep),
-    (dep) => depApprovalOf(dep),
-  );
 }
 
 /** Last wait reason logged per task: the dispatcher ticks every few seconds,
@@ -1755,7 +1725,7 @@ async function dispatch(): Promise<void> {
         continue;
       }
     }
-    const gate = depsGate(task);
+    const gate = taskDepsGate(task);
     if (!gate.ok) {
       // Justified refusal (a merge whose review didn't say `pass`): we
       // move the task to BLOCKED with the reason rather than leaving it
