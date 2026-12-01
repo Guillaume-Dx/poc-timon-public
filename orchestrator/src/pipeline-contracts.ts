@@ -11,7 +11,7 @@
  * Pure: no SQLite, no I/O; only the review comment parsers, themselves pure.
  */
 import { parsePlainSuggestedFixes, parseReviewJsonDetails, parseReviewVerdict } from './review-verdict.js';
-import type { ImplementedStepKind, PipelineStep } from './pipeline-definition.js';
+import { isChainStepKind, type ChainStepKind, type PipelineStep } from './pipeline-definition.js';
 
 /** The task fields a built-in contract is read from. */
 export type ContractSource = {
@@ -71,7 +71,7 @@ export function readDocOutput(task: ContractSource): ContractReading<DocOutput> 
 
 type OutputOf = { code: CodeOutput; review: ReviewOutput; merge: MergeOutput; doc: DocOutput };
 
-const READERS: { [K in ImplementedStepKind]: (task: ContractSource) => ContractReading<OutputOf[K]> } = {
+const READERS: { [K in ChainStepKind]: (task: ContractSource) => ContractReading<OutputOf[K]> } = {
   code: readCodeOutput,
   review: readReviewOutput,
   merge: readMergeOutput,
@@ -79,7 +79,7 @@ const READERS: { [K in ImplementedStepKind]: (task: ContractSource) => ContractR
 };
 
 /** The output of a built-in step of kind `kind`, read from its task. */
-export function readStepOutput<K extends ImplementedStepKind>(kind: K, task: ContractSource): ContractReading<OutputOf[K]> {
+export function readStepOutput<K extends ChainStepKind>(kind: K, task: ContractSource): ContractReading<OutputOf[K]> {
   return READERS[kind](task);
 }
 
@@ -94,6 +94,8 @@ export function readBuiltinStepOutput(
   step: Pick<PipelineStep, 'kind' | 'output'>,
   task: ContractSource,
 ): ContractReading<Record<string, unknown>> {
+  // A step with no task of its own (a GitHub step) hands nothing over.
+  if (!isChainStepKind(step.kind)) return { ok: true, output: {} };
   const reading = readStepOutput(step.kind, task);
   if (!reading.ok) return reading;
   const declared = new Set(Object.keys(step.output));

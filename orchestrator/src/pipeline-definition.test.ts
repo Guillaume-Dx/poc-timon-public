@@ -48,7 +48,7 @@ test('an unknown key is refused, at the top and in a step', () => {
 });
 
 test('an unknown step kind is refused, a declared but unimplemented one too', () => {
-  for (const kind of ['deploy', 'approval', 'open_pr']) {
+  for (const kind of ['deploy', 'approval', 'notify', 'tests']) {
     const def = fullCopy();
     def.steps[1]!.kind = kind;
     assert.match(refusal(def), /steps\.1\.kind/, kind);
@@ -252,4 +252,105 @@ test('changes a person requests go back to a code or review step only', () => {
   const plain = userCopy();
   plain.steps[3]!.on = { fail: 'merge' };
   assert.ok(pipelineDefinitionSchema.safeParse(plain).success);
+});
+
+// ── GitHub steps ───────────────────────────────────────────────────────────
+
+const OPEN_PR = { id: 'pr', kind: 'open_pr', role: 'merge', scope: 'job', createdBy: 'pilot' };
+const WAIT_CHECKS = { id: 'checks', kind: 'wait_checks', scope: 'job', proof: [{ id: 'checks_green' }] };
+const WAIT_REVIEW = { id: 'remote-review', kind: 'wait_remote_review', scope: 'job' };
+const WAIT_MERGE = { id: 'merged', kind: 'wait_remote_merge', scope: 'job', proof: [{ id: 'pr_merged' }] };
+
+function withGithub(...steps: Record<string, unknown>[]): Record<string, unknown> & { steps: Record<string, unknown>[] } {
+  const def = userCopy();
+  def.steps.push(...structuredClone(steps));
+  return def;
+}
+
+test('the GitHub steps are accepted once per job, after the part steps, in their order', () => {
+  const parsed = pipelineDefinitionSchema.safeParse(withGithub(OPEN_PR, WAIT_CHECKS, WAIT_REVIEW, WAIT_MERGE));
+  assert.ok(parsed.success, parsed.error?.message);
+  const [pr, checks, review, merged] = parsed.data.steps.slice(-4);
+  assert.equal(pr!.role, 'merge');
+  for (const step of [checks!, review!, merged!]) {
+    assert.equal(step.role, undefined, `${step.id}: the daemon runs it, no role`);
+    assert.equal(step.createdBy, 'daemon');
+    assert.equal(step.scope, 'job');
+  }
+  // Each one is optional; open_pr alone is a pipeline that only opens.
+  assert.ok(pipelineDefinitionSchema.safeParse(withGithub(OPEN_PR)).success);
+  assert.ok(pipelineDefinitionSchema.safeParse(withGithub(OPEN_PR, WAIT_MERGE)).success);
+});
+
+test('a GitHub step out of order, twice, or before a part step is refused', () => {
+  assert.match(refusal(withGithub(OPEN_PR, WAIT_MERGE, WAIT_CHECKS)), /steps\.6\.kind: the GitHub steps run in the order open_pr, wait_checks, wait_remote_review, wait_remote_merge/);
+  assert.match(refusal(withGithub(OPEN_PR, WAIT_CHECKS, { ...WAIT_CHECKS, id: 'checks-2' })), /steps\.6\.kind: a pipeline has one wait_checks step/);
+  const before = userCopy();
+  before.steps.splice(3, 0, structuredClone(OPEN_PR));
+  assert.match(refusal(before), /steps\.4\.kind: the GitHub steps come after every other step/);
+});
+
+test('a wait step needs the open_pr step', () => {
+  for (const wait of [WAIT_CHECKS, WAIT_REVIEW, WAIT_MERGE]) {
+    assert.match(refusal(withGithub(wait)), new RegExp(`steps\\.4\\.kind: a ${wait.kind} step needs an open_pr step before it`));
+  }
+});
+
+test('a GitHub step is a job step, created as declared, never terminal', () => {
+  assert.match(refusal(withGithub({ ...OPEN_PR, scope: 'part', createdBy: 'daemon' })), /steps\.4\.scope: a open_pr step runs once per job/);
+  assert.match(refusal(withGithub({ ...OPEN_PR, createdBy: 'daemon' })), /steps\.4\.createdBy: the open_pr step is the pull request task the pilot creates/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, createdBy: 'pilot' })), /steps\.5\.createdBy: the daemon runs a wait_checks step/);
+  assert.match(refusal(withGithub({ ...OPEN_PR, terminal: true })), /steps\.4\.terminal: a job step is never terminal/);
+  assert.match(refusal(withGithub({ ...OPEN_PR, on: { pass: 'code' } })), /steps\.4\.on\.pass: a job step has no transitions/);
+});
+
+test('a step the daemon runs has no role, no instructions, no model; open_pr runs on the merge role', () => {
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, role: 'code' })), /steps\.5\.role: the daemon runs a wait_checks step: it has no role/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_REVIEW, instructions: 'look' })), /steps\.5\.instructions: a wait_remote_review step takes no instructions/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_MERGE, model: 'm' })), /steps\.5\.model: a wait_remote_merge step takes no model/);
+  assert.match(refusal(withGithub({ ...OPEN_PR, backend: 'claude' })), /steps\.4\.backend: a open_pr step takes no model/);
+  assert.match(refusal(withGithub({ ...OPEN_PR, role: 'code' })), /steps\.4\.role: the open_pr step runs on the merge role/);
+  const { role: _role, ...noRole } = OPEN_PR;
+  assert.match(refusal(withGithub(noRole)), /steps\.4\.role/);
+  // Every other step still names its role.
+  const chain = userCopy();
+  delete chain.steps[0]!.role;
+  assert.match(refusal(chain), /steps\.0\.role: the step needs the project role whose agent runs it/);
+});
+
+test('the forge proofs sit on their own step, once, with no field', () => {
+  const parsed = pipelineDefinitionSchema.parse(withGithub(OPEN_PR, WAIT_CHECKS, WAIT_MERGE));
+  assert.deepEqual(parsed.steps.at(-2)!.proof, [{ id: 'checks_green' }]);
+  assert.deepEqual(parsed.steps.at(-1)!.proof, [{ id: 'pr_merged' }]);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, proof: [{ id: 'pr_merged' }] })), /steps\.5\.proof\.0\.id: proof pr_merged belongs to a wait_remote_merge step/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, proof: [{ id: 'checks_green' }, { id: 'checks_green' }] })), /steps\.5\.proof\.1\.id: a step names proof checks_green once/);
+  const onMerge = userCopy();
+  onMerge.steps[2]!.proof = [...(onMerge.steps[2]!.proof as unknown[]), { id: 'checks_green' }];
+  assert.match(refusal(onMerge), /steps\.2\.proof\.1\.id: proof checks_green belongs to a wait_checks step/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, proof: [{ id: 'checks_green', field: 'x' }] })), /field/);
+  // No approval on a job step, a GitHub one included.
+  assert.match(refusal(withGithub({ ...OPEN_PR, proof: [{ id: 'approved_by_human' }] })), /only a part step can wait for an approval/);
+});
+
+test('onFail is a wait_checks or wait_remote_review setting, absent by default', () => {
+  const parsed = pipelineDefinitionSchema.parse(withGithub(OPEN_PR, { ...WAIT_CHECKS, onFail: 'repair' }, { ...WAIT_REVIEW, onFail: 'ask' }, WAIT_MERGE));
+  assert.equal(parsed.steps.at(-3)!.onFail, 'repair');
+  assert.equal(parsed.steps.at(-2)!.onFail, 'ask');
+  assert.equal(parsed.steps.at(-1)!.onFail, undefined);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_MERGE, onFail: 'repair' })), /steps\.5\.onFail: only a wait_checks or wait_remote_review step has onFail/);
+  const onCode = userCopy();
+  onCode.steps[0]!.onFail = 'ask';
+  assert.match(refusal(onCode), /steps\.0\.onFail/);
+  assert.match(refusal(withGithub(OPEN_PR, { ...WAIT_CHECKS, onFail: 'retry' })), /steps\.5\.onFail/);
+});
+
+test('a built-in has no GitHub step, and only a pipeline that opens records remote writes', () => {
+  const builtin = fullCopy();
+  builtin.steps.push(structuredClone(OPEN_PR));
+  assert.match(refusal(builtin), /steps: a built-in pipeline has no GitHub step/);
+  const record = { userId: 'u1', name: 'Ada', at: 1 };
+  assert.ok(pipelineDefinitionSchema.safeParse({ ...withGithub(OPEN_PR), remoteWrites: record }).success);
+  assert.match(refusal({ ...userCopy(), remoteWrites: record }), /remoteWrites: only a pipeline that opens a pull request records who allowed it/);
+  assert.match(refusal({ ...withGithub(OPEN_PR), remoteWrites: { ...record, extra: true } }), /remoteWrites/);
+  for (const def of BUILTIN_PIPELINES) assert.equal(def.steps.some((s) => s.onFail !== undefined || s.role === undefined), false, def.id);
 });

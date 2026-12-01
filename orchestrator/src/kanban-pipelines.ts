@@ -304,6 +304,8 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
   if (isBuiltinPipelineId(def.id)) issues.push({ path: ['id'], message: `"${def.id}" is a built-in pipeline id` });
   if (def.builtin) issues.push({ path: ['builtin'], message: 'a user pipeline is never built-in' });
   def.steps.forEach((step, i) => {
+    // A step the daemon runs has no role, which the schema already checked.
+    if (step.role === undefined) return;
     if (!KNOWN_ROLES.includes(step.role)) {
       issues.push({ path: ['steps', i, 'role'], message: `unknown role (expected: ${KNOWN_ROLES.join(' | ')})` });
     } else if ((step.kind === 'doc') !== (step.role === 'doc')) {
