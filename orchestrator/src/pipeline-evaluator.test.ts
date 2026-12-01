@@ -120,3 +120,63 @@ test('a transition to a step missing from a frozen copy ends the chain', () => {
   } as PipelineDefinition;
   assert.deepEqual(nextStep(broken, { taskType: 'code', outcome: 'pass', iteration: 1 }), { kind: 'ended', reason: 'no_transition' });
 });
+
+/** `full` as an account would copy it, with a person approving `stepId`. */
+function approving(stepId: string, change?: (def: PipelineDefinition) => void): PipelineDefinition {
+  const def = structuredClone({ ...full, id: 'approved', builtin: false }) as PipelineDefinition;
+  const step = def.steps.find((s) => s.id === stepId)!;
+  step.proof = [...step.proof, { id: 'approved_by_human' }];
+  change?.(def);
+  return def;
+}
+
+test('approval: a step that passed its proofs waits for a person until approved', () => {
+  const def = approving('review');
+  for (const approval of [undefined, null, 'pending'] as const) {
+    const next = nextStep(def, { taskType: 'review', outcome: 'pass', iteration: 1, approval });
+    assert.equal(next.kind, 'waiting', String(approval));
+    assert.equal(next.kind === 'waiting' && next.reason, 'awaiting_approval');
+    assert.equal(next.kind === 'waiting' && next.step.id, 'review');
+  }
+  const approved = nextStep(def, { taskType: 'review', outcome: 'pass', iteration: 1, approval: 'approved' });
+  assert.ok(spawnsNext(approved, 'merge'));
+  assert.equal(approved.iteration, 1);
+});
+
+test('approval: a failing field proof takes its fail transition without asking anyone', () => {
+  const def = approving('review');
+  const fail = nextStep(def, { taskType: 'review', outcome: 'fail', iteration: 1 });
+  assert.ok(spawnsNext(fail, 'code'));
+  assert.equal(fail.iteration, 2);
+  assert.equal(nextStep(def, { taskType: 'review', outcome: 'unreadable', iteration: 1 }).kind, 'waiting');
+});
+
+test('approval: changes requested take the fail transition, bounded by maxIterations', () => {
+  const def = approving('review');
+  const sent = nextStep(def, { taskType: 'review', outcome: 'pass', iteration: 1, approval: 'changes_requested' });
+  assert.ok(spawnsNext(sent, 'code'));
+  assert.equal(sent.iteration, 2);
+  const capped = nextStep(def, { taskType: 'review', outcome: 'pass', iteration: 3, approval: 'changes_requested' });
+  assert.equal(capped.kind === 'waiting' && capped.reason, 'max_iterations');
+});
+
+test('approval: changes requested on a step without a fail transition wait for a person', () => {
+  const def = approving('code');
+  const waiting = nextStep(def, { taskType: 'code', outcome: 'pass', iteration: 1, approval: 'changes_requested' });
+  assert.equal(waiting.kind === 'waiting' && waiting.reason, 'changes_requested');
+  assert.equal(waiting.kind === 'waiting' && waiting.step.id, 'code');
+  assert.ok(spawnsNext(nextStep(def, { taskType: 'code', outcome: 'pass', iteration: 1, approval: 'approved' }), 'review'));
+});
+
+test('approval: a terminal step ends its chain only once approved', () => {
+  const def = approving('merge');
+  assert.equal(nextStep(def, { taskType: 'merge', outcome: 'pass', iteration: 1 }).kind, 'waiting');
+  assert.ok(spawnsNext(nextStep(def, { taskType: 'merge', outcome: 'pass', iteration: 1, approval: 'approved' }), 'doc'));
+  const docLess = approving('merge', (d) => { d.steps = d.steps.filter((s) => s.kind !== 'doc'); delete d.steps[2]!.on.pass; });
+  assert.deepEqual(nextStep(docLess, { taskType: 'merge', outcome: 'pass', iteration: 1, approval: 'approved' }), { kind: 'ended', reason: 'terminal' });
+});
+
+test('approval: a built-in step never waits, whatever is passed', () => {
+  assert.ok(spawnsNext(nextStep(full, { taskType: 'review', outcome: 'pass', iteration: 1, approval: 'pending' }), 'merge'));
+  assert.ok(spawnsNext(nextStep(full, { taskType: 'code', outcome: 'pass', iteration: 1 }), 'review'));
+});

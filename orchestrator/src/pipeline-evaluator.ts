@@ -5,8 +5,10 @@
  * Three answers, no more:
  *  - `spawned`: the definition names the next step and the daemon creates it;
  *  - `waiting`: the chain goes on, but not through the daemon now: the
- *    step's output cannot be read (an unreadable review verdict), or its
- *    failure loop reached `maxIterations`; a person or the pilot decides;
+ *    step's output cannot be read (an unreadable review verdict), its
+ *    failure loop reached `maxIterations`, it waits for a person's approval
+ *    (`approved_by_human`), or that person asked for changes the step has no
+ *    `fail` transition for; a person or the pilot decides;
  *  - `ended`: the definition has nothing after this step (its terminal step,
  *    a step with no transition for this outcome, or a step it does not
  *    declare at all, such as a review in a code-only chain).
@@ -23,12 +25,16 @@
  * Pure (no SQLite, no I/O): the dispatch gate (`merge-gate.ts`) and the wake
  * digest read it, and both must stay testable without the database.
  */
-import type { ImplementedStepKind, PipelineDefinition, PipelineStep } from './pipeline-definition.js';
+import { requiresApproval, type ImplementedStepKind, type PipelineDefinition, type PipelineStep } from './pipeline-definition.js';
 import { readReviewOutput, type ContractSource } from './pipeline-contracts.js';
 
 /** How a finished step left: its contract read as `pass`, as `fail`, or not
  *  readable at all. Only a review can fail or be unreadable today. */
 export type StepOutcome = 'pass' | 'fail' | 'unreadable';
+
+/** Where a person's approval of a finished step stands (`chain_approvals`):
+ *  absent until the chain asks for one. */
+export type ApprovalState = 'pending' | 'approved' | 'changes_requested';
 
 export type ChainNext =
   | {
@@ -40,7 +46,10 @@ export type ChainNext =
     }
   | {
       kind: 'waiting';
-      reason: 'unreadable_output' | 'max_iterations';
+      /** `awaiting_approval`: the step passed its other proofs and waits for
+       *  a person. `changes_requested`: that person asked for changes and the
+       *  step has no `fail` transition to send them to. */
+      reason: 'unreadable_output' | 'max_iterations' | 'awaiting_approval' | 'changes_requested';
       /** The finished step, whose `maxIterations` bounded the loop. */
       step: PipelineStep;
     }
@@ -61,15 +70,31 @@ export function terminalStepOf(def: PipelineDefinition): PipelineStep | undefine
 /**
  * What comes after a finished step of kind `taskType`, at iteration
  * `iteration`, that left with `outcome`.
+ *
+ * A step carrying `approved_by_human` is judged in order: its contract was
+ * checked when it closed, its field proofs gave `outcome`, and only a step
+ * that passed them waits for the person (`approval`, absent until the chain
+ * asks). A step that failed them takes its `fail` transition without asking
+ * anyone. Approved, it takes its `pass` transition; sent back, its `fail`
+ * transition, bounded by `maxIterations` like any loop.
  */
 export function nextStep(
   def: PipelineDefinition,
-  finished: { taskType: string; outcome: StepOutcome; iteration: number },
+  finished: { taskType: string; outcome: StepOutcome; iteration: number; approval?: ApprovalState | null },
 ): ChainNext {
   const step = partStepOf(def, finished.taskType);
   if (!step) return { kind: 'ended', reason: 'not_in_definition' };
   if (finished.outcome === 'unreadable') return { kind: 'waiting', reason: 'unreadable_output', step };
-  const target = step.on[finished.outcome];
+  let event: 'pass' | 'fail' = finished.outcome;
+  if (event === 'pass' && requiresApproval(step)) {
+    if (finished.approval === 'changes_requested') {
+      if (step.on.fail === undefined) return { kind: 'waiting', reason: 'changes_requested', step };
+      event = 'fail';
+    } else if (finished.approval !== 'approved') {
+      return { kind: 'waiting', reason: 'awaiting_approval', step };
+    }
+  }
+  const target = step.on[event];
   if (target === undefined) return { kind: 'ended', reason: step.terminal ? 'terminal' : 'no_transition' };
   const from = def.steps.indexOf(step);
   const to = def.steps.findIndex((s) => s.id === target);
