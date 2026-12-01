@@ -243,6 +243,12 @@
 
 ***
 
+### approvals
+
+> **approvals**: [`PluginApprovals`](PluginApprovals.md)
+
+***
+
 ### backendAccounts
 
 > **backendAccounts**: `object`
@@ -963,6 +969,30 @@ readonly [`PluginBrowserRecordingOp`](PluginBrowserRecordingOp.md)[]
 
 ##### Call Signature
 
+> **on**\<`K`\>(`kind`, `handler`): () => `void`
+
+###### Type Parameters
+
+###### K
+
+`K` *extends* [`PluginKanbanPipelineEventKind`](PluginKanbanPipelineEventKind.md) \| [`PluginApprovalEventKind`](PluginApprovalEventKind.md)
+
+###### Parameters
+
+###### kind
+
+`K`
+
+###### handler
+
+(`ev`) => `void` \| `Promise`\<`void`\>
+
+###### Returns
+
+() => `void`
+
+##### Call Signature
+
 > **on**(`kind`, `handler`): () => `void`
 
 ###### Parameters
@@ -1216,6 +1246,10 @@ readonly `string`[]
 ### kanban
 
 > **kanban**: `object`
+
+#### pipelines
+
+> **pipelines**: [`PluginKanbanPipelines`](PluginKanbanPipelines.md)
 
 #### refs
 

@@ -583,6 +583,19 @@ Without it, the job ends once its last step is met (the pull request open, its
 checks green or its review approved): a task that depends on it starts then.
 The job's TO DO ideas and its doc tasks still wait for the merge.
 
+#### Plugin steps
+
+A plugin can add steps of its own (a report, a merge request on another
+forge…). Its steps are listed under **From plugins** in the **+** after the
+part stack, with the settings the plugin declares in the inspector. Timon runs
+them once every part of the job is complete, one after the other; the tasks
+that depend on the job wait until they all passed, and a step that fails tells
+the job's pilot and you. When the plugin is disabled or removed, a job that
+reaches its step waits, and runs it once the plugin is back: it never runs a
+built-in step instead. A step that writes on a remote system asks you to allow
+it, as **Pull request** does. Writing such a plugin: [Kanban
+pipelines](../plugins/kanban-pipelines.md).
+
 The `backend` and `model` of a step pre-fill the models of its task. From
 weakest to strongest: the agent's own setting (the default, with the
 project's role) < the pipeline step's models (pre-filled by the pipeline) <

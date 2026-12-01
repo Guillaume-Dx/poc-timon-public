@@ -43,6 +43,7 @@ import type {
   PluginForgeProposeResult, PluginForgePull, PluginForgePullDetails, PluginForgeRepository,
 } from './forge.js';
 import type { Router } from './http.js';
+import type { PluginApprovals, PluginKanbanPipelineEventKind, PluginKanbanPipelineEventMap, PluginApprovalEventKind, PluginKanbanPipelines } from './kanban-pipelines.js';
 import type { PluginPublicImage, PluginPublicImageOptions } from './public-images.js';
 import type { ScopedChat, ScopedLayout } from './layout.js';
 import type {
@@ -264,7 +265,27 @@ export type PluginContext = {
      * (`PluginTodoErrorCode`).
      */
     todos: PluginTodos;
+    /**
+     * Kanban pipelines (API 21), `kanban-pipelines:read` / `kanban-pipelines:write`
+     * / `kanban-pipelines:extend` — never implied by the legacy `pipelines:*`.
+     * A plugin reads the built-ins and the pipelines it owns (owner
+     * `plugin:<id>`) and writes only those; in a request, writing also needs the
+     * account's `kanban-pipelines:manage`. A step's LLM is a person's choice:
+     * a definition that sets one is refused (`denied`). Errors carry a `code`
+     * and `issues` (path and step id, never a value) like the REST routes.
+     * `registerStepKind` / `registerProof` contribute a daemon-run job step and
+     * a proof, named `<plugin-id>:<id>`; both go when the plugin unloads, and a
+     * chain that needs them then waits (`plugin_missing`).
+     */
+    pipelines: PluginKanbanPipelines;
   };
+  /**
+   * The approvals waiting on the caller's chains (API 21), `approvals:read`.
+   * Deciding stays a person's gesture in the app: there is no `resolve`. The
+   * events are `approval_pending` / `approval_resolved` (`events:subscribe`
+   * + `approvals:read`).
+   */
+  approvals: PluginApprovals;
   /**
    * Retire the hand-made triggers this plugin supersedes, `triggers:disable`.
    * Lists what the caller may see (no secret, no action body) and switches a
@@ -764,6 +785,14 @@ export type PluginContext = {
      * `origin` of the write; delivered inside the annotation owner's identity.
      */
     on<K extends PluginBrowserAnnotationEventKind>(kind: K, handler: (ev: PluginBrowserAnnotationEventMap[K]) => void | Promise<void>): () => void;
+    /**
+     * API 21: `kanban_pipeline_created|updated|deleted` also need
+     * `kanban-pipelines:read` (or `:write`) and concern the pipelines THIS
+     * plugin owns, whoever writes them (`origin`). `approval_pending` /
+     * `approval_resolved` also need `approvals:read` and reach the plugin as a
+     * read of the chain's root task would.
+     */
+    on<K extends PluginKanbanPipelineEventKind | PluginApprovalEventKind>(kind: K, handler: (ev: PluginKanbanPipelineEventMap[K]) => void | Promise<void>): () => void;
     on(kind: PluginEventKind, handler: (ev: unknown) => void): () => void;
   };
   /** Durable, ordered, optionally signed outgoing calls. */

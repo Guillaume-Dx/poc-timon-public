@@ -804,6 +804,24 @@ test('http:public-images needs API 20 and is shown apart at install', () => {
   assert.ok((SENSITIVE_PLUGIN_PERMISSIONS as readonly string[]).includes('http:public-images'));
 });
 
+test('the Kanban pipeline and approval permissions need API 21, and pipelines:* implies none of them', () => {
+  // A host 20 has no `ctx.kanban.pipelines` nor `ctx.approvals`.
+  for (const permission of ['kanban-pipelines:read', 'kanban-pipelines:write', 'kanban-pipelines:extend', 'approvals:read']) {
+    assert.match(refusal(pkg({ apiVersion: 20, permissions: [permission] })),
+      new RegExp(`permission \`${permission}\` needs \`apiVersion: 21\``));
+    const res = readManifest(pkg({ apiVersion: 21, permissions: [permission] }));
+    assert.ok(res.ok, res.ok ? '' : res.message);
+  }
+  // Writing decides what runs unattended; extending runs plugin code in the daemon.
+  const sensitive: readonly string[] = SENSITIVE_PLUGIN_PERMISSIONS;
+  assert.ok(sensitive.includes('kanban-pipelines:write'));
+  assert.ok(sensitive.includes('kanban-pipelines:extend'));
+  // The legacy permissions stay what they were: a plugin declaring them gets nothing new.
+  const legacy = readManifest(pkg({ apiVersion: 21, permissions: ['pipelines:read', 'pipelines:write', 'pipelines:run'] }));
+  assert.ok(legacy.ok);
+  if (legacy.ok) assert.ok(!legacy.manifest.permissions.some((p) => p.startsWith('kanban-pipelines:') || p === 'approvals:read'));
+});
+
 test('the job and Publish on GitHub dialogs join wave 19', () => {
   // Their hooks are missing from a host 18: a manifest naming either slot must
   // declare 19, or its browser half would die there on a missing import.

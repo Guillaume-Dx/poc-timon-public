@@ -4,6 +4,7 @@ import { builtinDefinitionFor, definitionFor, isBuiltinPipelineId, isSelfMergePi
 import type { PipelineDefinition } from './pipeline-definition.js';
 import { partStepOf } from './pipeline-evaluator.js';
 import { chainDefinitionOf, freezePipelineCopy, readPipelineCopy, type ChainDefinition, type FrozenPipelineCopy } from './pipeline-chain.js';
+import { withPluginRecord } from './kanban-step-registry.js';
 import { landingRankSql, TODO_LANDING_RANK, type TodoIntegrationRow, type TodoLandingState } from './todo-landing.js';
 import { permissionsFromSource } from './users/permission-source.js';
 import { emitAccountChange } from './users/account-changes.js';
@@ -2141,6 +2142,29 @@ db.exec(`CREATE INDEX IF NOT EXISTS idx_chain_approvals_root ON chain_approvals(
 // is about the job, not about one run of its task: a re-dispatch keeps it.
 const chainApprovalCols = (db.prepare(`PRAGMA table_info(chain_approvals)`).all() as { name: string }[]).map((c) => c.name);
 if (!chainApprovalCols.includes('kind')) db.exec(`ALTER TABLE chain_approvals ADD COLUMN kind TEXT NOT NULL DEFAULT 'step'`);
+// The plugin steps of a job (`plugin-job-steps.ts`): one row per step the
+// daemon ran or tried, keyed by the job (its code roots' group, or its single
+// root) and the step id. `status`: running, passed, failed, or waiting (its
+// plugin is gone: `reason` = plugin_missing). `output` is what the plugin's
+// run handed over, checked against its declared fields. `notified`: the
+// pilot and the owner were told of a failure or a wait, once. The rows of a
+// job are dropped when one of its parts runs again: the steps run anew.
+db.exec(`
+CREATE TABLE IF NOT EXISTS plugin_job_steps (
+  job_id TEXT NOT NULL,
+  step_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  status TEXT NOT NULL,
+  reason TEXT,
+  output TEXT,
+  plugin_id TEXT,
+  plugin_version TEXT,
+  notified INTEGER NOT NULL DEFAULT 0,
+  started_at INTEGER,
+  finished_at INTEGER,
+  updated_at INTEGER NOT NULL,
+  PRIMARY KEY (job_id, step_id)
+)`);
 // What the Kanban planner decided for one job's pull request, keyed by the
 // job's branch (`job-landing-policy.ts`): written when a person answers a
 // plan whose pipeline opens a pull request (`open_pr`). `forced` = the
@@ -2727,6 +2751,23 @@ export type ChainApprovalRow = {
   comment: string | null;
   /** 'step' (a closed chain step) or 'publish' (a job's pull request); see the `kind` migration. */
   kind?: 'step' | 'publish';
+};
+
+/** A plugin step of a job, as the daemon ran it (`plugin_job_steps`). */
+export type PluginJobStepRow = {
+  job_id: string;
+  step_id: string;
+  kind: string;
+  status: 'running' | 'passed' | 'failed' | 'waiting';
+  reason: string | null;
+  /** JSON of what the plugin's run handed over. */
+  output: string | null;
+  plugin_id: string | null;
+  plugin_version: string | null;
+  notified: number;
+  started_at: number | null;
+  finished_at: number | null;
+  updated_at: number;
 };
 
 /** What the planner decided for one job's pull request (`job_pull_request_plans`). */
@@ -6015,7 +6056,9 @@ export const dbApi = {
       const now = Date.now();
       const started = markTaskStartedStmt.run(now, id).changes === 1;
       if (started && prev?.type === 'code' && !prev.verification_root_id) {
-        const copy = freezePipelineCopy(rootDefinition ?? definitionFor(prev.pipeline));
+        // The copy records which plugin, at which version, provides each
+        // plugin kind or proof it names (`kanban-step-registry.ts`).
+        const copy = freezePipelineCopy(withPluginRecord(rootDefinition ?? definitionFor(prev.pipeline)));
         insertChainPipelineStmt.run(id, copy.pipeline_id, copy.version, copy.definition, now);
       }
       return started;
@@ -6104,6 +6147,36 @@ export const dbApi = {
       resetChainStmt.run(row.task_id);
       return true;
     }).immediate();
+  },
+  /** The plugin steps a job ran or tried, in no order (the definition orders them). */
+  listPluginJobSteps(jobId: string): PluginJobStepRow[] {
+    return db.prepare(`SELECT * FROM plugin_job_steps WHERE job_id = ?`).all(jobId) as PluginJobStepRow[];
+  },
+  /** Records where one plugin step of a job stands, replacing what it was. */
+  putPluginJobStep(row: Omit<PluginJobStepRow, 'updated_at'>): void {
+    db.prepare(
+      `INSERT INTO plugin_job_steps (job_id, step_id, kind, status, reason, output, plugin_id, plugin_version, notified, started_at, finished_at, updated_at)
+       VALUES (@job_id, @step_id, @kind, @status, @reason, @output, @plugin_id, @plugin_version, @notified, @started_at, @finished_at, @updated_at)
+       ON CONFLICT(job_id, step_id) DO UPDATE SET kind = excluded.kind, status = excluded.status, reason = excluded.reason,
+         output = excluded.output, plugin_id = excluded.plugin_id, plugin_version = excluded.plugin_version,
+         notified = excluded.notified, started_at = excluded.started_at, finished_at = excluded.finished_at,
+         updated_at = excluded.updated_at`,
+    ).run({ ...row, updated_at: Date.now() });
+  },
+  /** Forgets a job's plugin steps: one of its parts runs again. */
+  deletePluginJobSteps(jobId: string): void {
+    db.prepare(`DELETE FROM plugin_job_steps WHERE job_id = ?`).run(jobId);
+  },
+  /**
+   * The code roots whose frozen copy names a plugin extension (its plugin
+   * record), DONE or not: the jobs the plugin step runner looks at.
+   */
+  listPluginChainRoots(): TaskRow[] {
+    return db.prepare(
+      `SELECT t.* FROM chain_pipelines cp JOIN tasks t ON t.id = cp.root_task_id
+        WHERE cp.pipeline_id NOT IN ('full', 'code-self', 'code-group') AND cp.definition LIKE '%"plugins":{%'
+        ORDER BY t.created_at ASC`,
+    ).all() as TaskRow[];
   },
   /** The chain roots whose frozen copy is a user pipeline, not a built-in. */
   listUserChainRoots(): Set<string> {

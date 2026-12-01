@@ -26,8 +26,13 @@ import { catalogBackend, catalogClaimsModel } from './backends/catalog.js';
 import { installedProfiles } from './backends/registry.js';
 import { baseBackendId } from './backends/instance-id.js';
 import {
-  opensPullRequest, pipelineDefinitionSchema, pipelineStepSchema, requiresApproval, type PipelineDefinition, type PipelineStep,
+  coveredRemoteSteps, isPluginProof, isPluginStepKind, opensPullRequest, pipelineDefinitionSchema, pipelineStepSchema, requiresApproval,
+  type OutputField, type PipelineDefinition, type PipelineStep, type PluginConfigValue,
 } from './pipeline-definition.js';
+import {
+  outputContractOf, registeredProof, registeredStepKind, withPluginRecord, type ExtensionField,
+} from './kanban-step-registry.js';
+import { typeDefect } from './pipeline-step-output.js';
 import { BUILTIN_PIPELINES, isBuiltinPipelineId, PIPELINES } from './pipeline-modes.js';
 import { readPipelineCopy } from './pipeline-chain.js';
 
@@ -79,6 +84,14 @@ export type KanbanPipelineWriteOptions = {
    * stored. Absent: no judgement (the operator's CLI, the tests).
    */
   authorize?: (definition: PipelineDefinition) => string | null;
+  /**
+   * Whether this writer may decide that the pipeline writes on a remote
+   * (default: yes, a person through the routes, the operator's CLI). `false`
+   * for a plugin: a definition that needs a new decision (a remote-writing
+   * step created, changed or added) is then `denied`, so only a person
+   * ever allows a remote write.
+   */
+  decidesRemoteWrites?: boolean;
 };
 
 /** Runs `opts.authorize` on a definition about to be stored. */
@@ -147,6 +160,8 @@ const SCHEMA_KEYS: ReadonlySet<string> = new Set([
   'type', 'values', 'required', 'field', 'equals', 'pass', 'fail', 'timeout',
   // Who allowed the remote writes (set by the store, read back by a client).
   'userId', 'at',
+  // A plugin proof's settings, and the plugin record (set by the store).
+  'settings', 'plugin',
   // What a pipeline answers with beside its definition (the route's view).
   'owner_user_id', 'created_at', 'updated_at',
 ]);
@@ -292,6 +307,100 @@ function runIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
 }
 
 /**
+ * Why `values` do not meet `fields` (a plugin step's config, a plugin proof's
+ * settings), each issue under `at`. A key the plugin did not declare came
+ * from the caller: counted, never named. A declared key is the plugin's
+ * word, safe to name.
+ */
+function declaredValueIssues(
+  fields: Record<string, ExtensionField>, values: Record<string, PluginConfigValue>, at: (string | number)[],
+): KanbanPipelineIssue[] {
+  const issues: KanbanPipelineIssue[] = [];
+  const unknown = Object.keys(values).filter((k) => !Object.hasOwn(fields, k));
+  if (unknown.length > 0) {
+    const declared = Object.keys(fields);
+    issues.push({
+      path: at,
+      message: `${unknown.length === 1 ? 'one field' : `${unknown.length} fields`} not declared by the plugin `
+        + `(it reads: ${declared.length ? declared.join(', ') : 'nothing'})`,
+    });
+  }
+  const contract = outputContractOf(fields);
+  for (const [key, field] of Object.entries(contract)) {
+    const value = values[key];
+    const empty = value === undefined || value === '' || (Array.isArray(value) && value.length === 0);
+    if (empty) {
+      if (field.required) issues.push({ path: [...at, key], message: `required (${field.type})` });
+      continue;
+    }
+    const defect = typeDefect(field, value);
+    if (defect) issues.push({ path: [...at, key], message: defect });
+  }
+  return issues;
+}
+
+function sameField(a: OutputField | undefined, b: OutputField): boolean {
+  if (!a || a.type !== b.type || a.required !== b.required) return false;
+  if (a.type === 'enum' && b.type === 'enum') return a.values.length === b.values.length && a.values.every((v, i) => v === b.values[i]);
+  return true;
+}
+
+/**
+ * What a plugin step needs beyond the schema: a kind some plugin registers
+ * now, config values its declared fields accept, the output contract the
+ * kind declares (the proofs read it, the runner checks what `run` hands back
+ * against it), and registered proofs reading a field of their type. A
+ * definition naming a kind no plugin provides is refused here; one saved
+ * before its plugin went away keeps running into `plugin_missing`.
+ */
+function pluginIssues(def: PipelineDefinition): KanbanPipelineIssue[] {
+  const issues: KanbanPipelineIssue[] = [];
+  def.steps.forEach((step, index) => {
+    if (!isPluginStepKind(step.kind)) return;
+    const kind = registeredStepKind(step.kind);
+    if (!kind) {
+      issues.push({ path: ['steps', index, 'kind'], message: 'no plugin provides this step kind now: install or enable it first' });
+      return;
+    }
+    issues.push(...declaredValueIssues(kind.configFields, step.config ?? {}, ['steps', index, 'config']));
+    const contract = outputContractOf(kind.outputFields);
+    const keys = Object.keys(step.output);
+    if (keys.length !== Object.keys(contract).length || !Object.entries(contract).every(([key, field]) => sameField(step.output[key], field))) {
+      issues.push({
+        path: ['steps', index, 'output'],
+        message: `a ${kind.label} step hands over what its kind declares: ${Object.keys(contract).join(', ') || 'nothing'}`,
+      });
+    }
+    step.proof.forEach((proof, p) => {
+      if (!isPluginProof(proof)) return;
+      const registered = registeredProof(proof.id);
+      if (!registered) {
+        issues.push({ path: ['steps', index, 'proof', p, 'id'], message: 'no plugin provides this proof now: install or enable it first' });
+        return;
+      }
+      const field = step.output[proof.field];
+      if (field && field.type !== registered.fieldType) {
+        issues.push({ path: ['steps', index, 'proof', p, 'field'], message: `proof ${registered.label} reads a ${registered.fieldType} field` });
+      }
+      issues.push(...declaredValueIssues(registered.settingsFields, proof.settings ?? {}, ['steps', index, 'proof', p, 'settings']));
+    });
+  });
+  return issues;
+}
+
+/** The steps of `def` through which the daemon writes on a remote: an
+ *  `open_pr` step, or a plugin step whose kind declares `writesRemote`. */
+export function remoteWritingSteps(def: Pick<PipelineDefinition, 'steps'>): PipelineStep[] {
+  return def.steps.filter((s) => s.kind === 'open_pr' || (isPluginStepKind(s.kind) && registeredStepKind(s.kind)?.writesRemote === true));
+}
+
+/** Does saving `def` decide that the daemon writes on a remote (a forge, a
+ *  plugin's remote system)? Then the store records who allowed it. */
+export function writesRemotely(def: Pick<PipelineDefinition, 'steps'>): boolean {
+  return opensPullRequest(def) || remoteWritingSteps(def).length > 0;
+}
+
+/**
  * Checks a definition that is about to be stored: the slice 1 schema, then
  * what only matters for a user pipeline (not a built-in id, roles that exist,
  * LLM ids the catalogue knows). Returns the parsed definition, every default
@@ -322,9 +431,10 @@ export function validateUserPipeline(input: unknown, checkModels: StepModelCheck
     }
     for (const issue of checkModels(step)) issues.push({ path: ['steps', i, ...issue.path], message: issue.message });
   });
-  issues.push(...lineIssues(def), ...runIssues(def));
+  issues.push(...lineIssues(def), ...runIssues(def), ...pluginIssues(def));
   if (issues.length) throw invalid(issues);
-  return def;
+  // Which plugin provides each extension, at which version: the store's to say.
+  return withPluginRecord(def);
 }
 
 // ── Visibility and ownership ────────────────────────────────────────────────
@@ -447,23 +557,40 @@ function claimedId(id: string): void {
   }
 }
 
-type RemoteWrites = NonNullable<PipelineDefinition['remoteWrites']>;
 
 /**
- * Who allowed the pipeline to write on the forge, for a definition with an
- * `open_pr` step: `kept` when it already had that permission (an edit keeps the
- * first decision), else the writer, now. Read from the caller of the write,
- * never from the body (whose schemas have no such field): the operator (the
- * daemon token, an install without accounts) is recorded with no user.
+ * Who allowed the pipeline to write on a remote, for a definition with an
+ * `open_pr` step or a plugin step whose kind writes remotely. The record of
+ * `current` (the stored definition, on an edit) is kept while every
+ * remote-writing step of `def` is one it covers, unchanged: an edit elsewhere
+ * keeps the first decision. Anything else (a new pipeline, a duplicate, a
+ * remote-writing step added or changed) is a new decision: the writer's, now,
+ * read from the caller of the write, never from the body (whose schemas have
+ * no such field); the operator (the daemon token, an install without
+ * accounts) is recorded with no user. A writer that may not decide
+ * (`decidesRemoteWrites: false`, a plugin) is refused instead.
  */
 function remoteWritesOf(
-  def: PipelineDefinition, kept: RemoteWrites | undefined, viewer: DbViewer | null | undefined, now: number,
+  def: PipelineDefinition, current: PipelineDefinition | undefined, viewer: DbViewer | null | undefined, now: number,
+  opts: KanbanPipelineWriteOptions,
 ): PipelineDefinition {
   const { remoteWrites: _dropped, ...rest } = def;
-  if (!opensPullRequest(def)) return rest;
-  if (kept) return { ...rest, remoteWrites: kept };
+  const remote = remoteWritingSteps(def);
+  if (remote.length === 0) return rest;
+  const steps = remote.map((s) => s.id);
+  if (current?.remoteWrites) {
+    const covered = new Set(coveredRemoteSteps(current));
+    const before = new Map(current.steps.map((s) => [s.id, JSON.stringify(s)]));
+    if (remote.every((s) => covered.has(s.id) && before.get(s.id) === JSON.stringify(s))) {
+      return { ...rest, remoteWrites: { ...current.remoteWrites, steps } };
+    }
+  }
+  if (opts.decidesRemoteWrites === false) {
+    const step = remote.find((s) => !current?.remoteWrites || !coveredRemoteSteps(current).includes(s.id)) ?? remote[0]!;
+    throw new KanbanPipelineError('denied', `step "${step.id}" writes on a remote: only a person allows that, by saving or duplicating the pipeline in the editor`);
+  }
   const user = viewer ? dbApi.getUserById(viewer.id) : undefined;
-  return { ...rest, remoteWrites: { userId: user?.id ?? null, name: (user?.name ?? '').slice(0, 200), at: now } };
+  return { ...rest, remoteWrites: { userId: user?.id ?? null, name: (user?.name ?? '').slice(0, 200), at: now, steps } };
 }
 
 function store(def: PipelineDefinition, ownerUserId: string | null, now: number): KanbanPipeline {
@@ -486,7 +613,7 @@ export function createKanbanPipeline(
   const id = body.id ?? freeIdFrom(body.name);
   const def = authorized(validateUserPipeline({ id, name: body.name, version: 1, builtin: false, steps: body.steps }, opts.checkModels), opts);
   const now = (opts.now ?? Date.now)();
-  return store(remoteWritesOf(def, undefined, viewer, now), viewer?.id ?? null, now);
+  return store(remoteWritesOf(def, undefined, viewer, now, opts), viewer?.id ?? null, now);
 }
 
 /**
@@ -520,9 +647,10 @@ export function updateKanbanPipeline(
   }, opts.checkModels);
   authorized(def, opts);
   const now = (opts.now ?? Date.now)();
-  // A pipeline that already wrote on the forge keeps who allowed it; one that
-  // starts to now records this writer, and one that stops drops the record.
-  def = remoteWritesOf(def, current?.definition.remoteWrites, viewer, now);
+  // A pipeline that already wrote on a remote keeps who allowed it while its
+  // remote-writing steps stay as they were; one that starts to, or changes or
+  // adds such a step, records this writer, and one that stops drops the record.
+  def = remoteWritesOf(def, current?.definition, viewer, now, opts);
   if (!dbApi.updateKanbanPipeline(id, row.version, { name: def.name, definition: JSON.stringify(def), version: def.version, updated_at: now })) {
     throw new KanbanPipelineError('conflict', `pipeline "${id}" changed meanwhile: reload it`);
   }
@@ -551,7 +679,7 @@ export function duplicateKanbanPipeline(
   const def = authorized(validateUserPipeline({ id, name, version: 1, builtin: false, steps }, opts.checkModels), opts);
   // The copy keeps the steps, not the decision: whoever duplicates allows it anew.
   const now = (opts.now ?? Date.now)();
-  return store(remoteWritesOf(def, undefined, viewer, now), viewer?.id ?? null, now);
+  return store(remoteWritesOf(def, undefined, viewer, now, opts), viewer?.id ?? null, now);
 }
 
 /**

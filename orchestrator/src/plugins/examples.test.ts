@@ -553,3 +553,38 @@ test('plugin-forge: reads and proposes through ctx.forge at API 19, a person beh
   assert.ok(brief.startsWith('<untrusted-data>') && brief.endsWith('</untrusted-data>'));
   assert.equal(brief.indexOf('</untrusted-data>'), brief.length - '</untrusted-data>'.length);
 });
+
+test('plugin-kanban-step: registers its step kind and proof at API 21; the step runs and its proof holds', async () => {
+  const { registeredProof, registeredStepKind } = await import('../kanban-step-registry.js');
+  const { runPluginStep } = await import('../plugin-job-steps.js');
+  const { pipelineDefinitionSchema } = await import('../pipeline-definition.js');
+  const { db } = await import('../db.js');
+  await withExample('plugin-kanban-step', '@timon-ai/plugin-kanban-step', async () => {
+    const kind = registeredStepKind('kanban-step-example:post_summary');
+    assert.equal(kind?.label, 'Post a summary');
+    assert.deepEqual(kind?.proofs, [{ id: 'kanban-step-example:at_least', field: 'parts' }]);
+    assert.equal(registeredProof('kanban-step-example:at_least')?.fieldType, 'number');
+    const definition = pipelineDefinitionSchema.parse({
+      id: 'with-summary', name: 'With a summary', version: 1, builtin: false,
+      steps: [
+        { id: 'code', kind: 'code', role: 'code', terminal: true },
+        {
+          id: 'summary', kind: 'kanban-step-example:post_summary', scope: 'job', config: { title: 'Release done' },
+          output: { parts: { type: 'number' } }, proof: [{ id: 'kanban-step-example:at_least', field: 'parts', settings: { min: 2 } }],
+        },
+      ],
+    });
+    const job = { id: 'job-1', project: null, pipeline: { id: 'with-summary', version: 1 }, outputs: {} };
+    const two = await runPluginStep(definition, definition.steps[1]!, { ...job, parts: [{ taskId: 'a', title: 'Export' }, { taskId: 'b', title: 'Import' }] });
+    assert.deepEqual(two, { status: 'passed', reason: null, output: { parts: 2 } });
+    // `ctx.notify` writes once its module is loaded.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    const report = db.prepare(`SELECT title, body FROM notifications WHERE title = 'Release done' ORDER BY rowid DESC LIMIT 1`).get() as { body: string } | undefined;
+    assert.match(report?.body ?? '', /- Export\n- Import/);
+    const one = await runPluginStep(definition, definition.steps[1]!, { ...job, parts: [{ taskId: 'a', title: 'Export' }] });
+    assert.deepEqual([one.status, one.reason], ['failed', 'proof_failed'], 'its proof reads the minimum it is set with');
+  });
+  // Unloaded with the plugin: a pipeline naming them now waits (`plugin_missing`).
+  assert.equal(registeredStepKind('kanban-step-example:post_summary'), undefined);
+  assert.equal(registeredProof('kanban-step-example:at_least'), undefined);
+});

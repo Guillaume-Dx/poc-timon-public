@@ -6,7 +6,8 @@ import { actingUser } from '@/lib/auth';
 import { SlotSingle, useSlotEntries } from '@/lib/plugin-host/render';
 import { PIPELINE_EDITOR_SLOT } from '@/lib/plugin-host/slots';
 import {
-  createKanbanPipeline, deleteKanbanPipeline, duplicateKanbanPipeline, listKanbanPipelines, readProjectRoleAgents, updateKanbanPipeline,
+  createKanbanPipeline, deleteKanbanPipeline, duplicateKanbanPipeline, listKanbanPipelines, readPipelineExtensions, readProjectRoleAgents,
+  updateKanbanPipeline,
 } from './pipeline-api';
 import {
   beginWrite, endWrite, isWriting, keptDrafts, subscribeDrafts, updateDrafts, type Drafts,
@@ -15,7 +16,7 @@ import { definitionBody, hasChanges, NEW_PIPELINE_ID, newPipelineDraft, type Pip
 import { PipelineEditorProvider, type PipelineEditorValue } from './pipeline-editor-context';
 import { orderPipelines } from './pipeline-editor-model';
 import { useLeaveGuard } from './pipeline-leave-guard';
-import type { KanbanPipelineView, PipelineStepView } from './pipeline-types';
+import type { KanbanPipelineView, PipelineExtensions, PipelineStepView } from './pipeline-types';
 import { ProductPipelineEditor } from './product-pipeline-editor';
 
 /** `?pipeline=<id>&project=<slug>`: what a link to the editor opens on. */
@@ -39,6 +40,7 @@ const NO_DRAFTS: Drafts = new Map();
 // `constructor` with `Object.prototype`'s.
 const NO_NOTES: ReadonlyMap<string, WriteNote> = new Map();
 const NO_AGENTS: Readonly<Record<string, string>> = Object.freeze(Object.create(null) as Record<string, string>);
+const NO_EXTENSIONS: PipelineExtensions = Object.freeze({ kinds: [], proofs: [] }) as PipelineExtensions;
 
 /** `all` with `stored` in place of its earlier version, in the editor's order. */
 function listWith(all: KanbanPipelineView[], stored: KanbanPipelineView): KanbanPipelineView[] {
@@ -102,6 +104,7 @@ export function PipelineEditorHost(): ReactElement {
   const [selectedId, setSelectedId] = useState<string | null>(query.pipeline);
   const [selectedStepId, setSelectedStepId] = useState<string | null>(null);
   const [agents, setAgents] = useState<Readonly<Record<string, string>>>(NO_AGENTS);
+  const [extensions, setExtensions] = useState<PipelineExtensions>(NO_EXTENSIONS);
   const [notes, setNotes] = useState<ReadonlyMap<string, WriteNote>>(NO_NOTES);
   // The account's drafts and whether one of its writes runs, as the store
   // keeps them: an editor mounted again finds both.
@@ -141,6 +144,14 @@ export function PipelineEditorHost(): ReactElement {
     if (!saving) lockWasReload.current = false;
     wasSaving.current = saving;
   }, [saving, reload]);
+
+  // The step kinds and proofs plugins provide: read with the list, so a
+  // plugin enabled since shows up on the next reload.
+  useEffect(() => {
+    let cancelled = false;
+    void readPipelineExtensions().then((read) => { if (!cancelled) setExtensions(read); });
+    return () => { cancelled = true; };
+  }, [pipelines]);
 
   useEffect(() => {
     if (!query.project) return;
@@ -333,6 +344,7 @@ export function PipelineEditorHost(): ReactElement {
     selectStep: setSelectedStepId,
     project: query.project,
     agents,
+    extensions,
     canEdit,
     readOnly,
     reload,
@@ -349,7 +361,7 @@ export function PipelineEditorHost(): ReactElement {
     conflict: note.conflict,
     writeError: note.error,
     issues: note.issues,
-  }), [shown, loading, error, selected, select, stepId, query.project, agents, canEdit, readOnly, reload, dirtyIds, edit, save,
+  }), [shown, loading, error, selected, select, stepId, query.project, agents, extensions, canEdit, readOnly, reload, dirtyIds, edit, save,
     discard, resolveConflict, create, duplicate, remove, saving, note]);
 
   return (

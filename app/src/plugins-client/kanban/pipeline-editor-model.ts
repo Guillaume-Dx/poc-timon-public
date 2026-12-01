@@ -5,7 +5,7 @@
  * built-ins is tested without a DOM.
  */
 import type { KanbanPipelineView, PipelineStepKind, PipelineStepProof, PipelineStepView } from './pipeline-types';
-import { isDaemonRunKind, STEP_KIND_BEHAVIOURS } from './pipeline-types';
+import { isDaemonRunKind, isPluginStepKind, STEP_KIND_BEHAVIOURS } from './pipeline-types';
 
 /**
  * The canvas, top to bottom. The chain of one part is drawn once, as a stack
@@ -155,6 +155,8 @@ export function passTarget(pipeline: Pick<KanbanPipelineView, 'steps'>, step: Pi
 /** The built-in behaviours of a step, as ids of `STEP_KIND_BEHAVIOURS`, plus
  *  the wait of a step run once per job. Read-only, from the daemon's code. */
 export function stepBehaviours(step: PipelineStepView): string[] {
+  // A plugin's kind has the plugin step's behaviour, kept in the daemon too.
+  if (isPluginStepKind(step.kind)) return ['plugin_runs_once_parts_complete', 'plugin_holds_dependents'];
   const own = [...(STEP_KIND_BEHAVIOURS[step.kind] ?? [])];
   // A wait step follows the pull request, not the parts.
   return step.scope === 'job' && !isDaemonRunKind(step.kind) ? ['waits_for_every_part', ...own] : own;
@@ -168,6 +170,7 @@ export function proofText(proof: PipelineStepProof): { key: string; vars: Record
     case 'approved_by_human': return { key: 'kanbanPipelines.proof.approved_by_human', vars: {} };
     case 'checks_green': return { key: 'kanbanPipelines.proof.checks_green', vars: {} };
     case 'pr_merged': return { key: 'kanbanPipelines.proof.pr_merged', vars: {} };
+    default: return { key: 'kanbanPipelines.proof.plugin', vars: { proof: proof.id, field: proof.field } };
   }
 }
 

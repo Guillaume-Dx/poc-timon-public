@@ -276,4 +276,45 @@ test('the GitHub steps: offered in order, placed at their rank, removed with ope
   assert.equal(model.needsRemoteWriteConfirmation(null, { steps: line }), false, 'nothing written on the forge');
   assert.equal(model.needsRemoteWriteConfirmation(null, { steps: both }), true, 'a new pipeline that opens pull requests');
   assert.equal(model.needsRemoteWriteConfirmation({ steps: both, remoteWrites: { userId: 'u', name: 'U', at: 1 } }, { steps: both }), false, 'already allowed');
+  const allowed = { steps: both, remoteWrites: { userId: 'u', name: 'U', at: 1, steps: [pr.id] } };
+  assert.equal(model.needsRemoteWriteConfirmation(allowed, { steps: both.map((s) => ({ ...s })) }), false, 'an unchanged copy of the steps');
+  assert.equal(model.needsRemoteWriteConfirmation(allowed, { steps: model.updateStep(both, pr.id, () => approved) }), true, 'a remote-writing step changed');
+  assert.equal(model.needsRemoteWriteConfirmation({ ...allowed, remoteWrites: { ...allowed.remoteWrites, steps: [] } }, { steps: both }), true, 'a step the decision does not cover');
+});
+
+test('a plugin step is built as the daemon accepts it, and one job-ending family hides the other', async () => {
+  const { insertableJobKinds, insertPluginStep, insertGithubStep, pluginStep, setStepConfig, writesOnForge, needsRemoteWriteConfirmation } =
+    await import('./pipeline-edit-model');
+  const schema = await daemonSchema();
+  const view = {
+    kind: 'acme-notes:post_summary' as const, plugin_id: 'acme-notes', plugin_version: '1.0.0', label: 'Post a summary',
+    description: null, scope: 'job' as const,
+    config_fields: { title: { type: 'text' as const, required: true } },
+    output_fields: { posted: { type: 'boolean' as const, required: true }, level: { type: 'enum' as const, values: ['low', 'high'], required: false } },
+    proofs: [{ id: 'acme-notes:is_true', field: 'posted' }], writes_remote: true,
+  };
+  const extensions = { kinds: [view], proofs: [] };
+  const base = newPipelineDraft('Mine').steps;
+  const step = pluginStep(view, base);
+  assert.deepEqual(
+    { id: step.id, scope: step.scope, createdBy: step.createdBy, role: step.role, output: step.output, proof: step.proof },
+    {
+      id: 'post-summary', scope: 'job', createdBy: 'daemon', role: undefined,
+      output: { posted: { type: 'boolean', required: true }, level: { type: 'enum', values: ['low', 'high'], required: false } },
+      proof: [{ id: 'acme-notes:is_true', field: 'posted' }],
+    },
+  );
+  const { steps } = insertPluginStep(base, view);
+  const configured = steps.map((s) => (s.id === step.id ? setStepConfig(s, 'title', 'Weekly') : s));
+  accepted(schema, configured);
+  assert.deepEqual(setStepConfig(configured.at(-1)!, 'title', '').config, {}, 'an empty value is stored as absent');
+
+  assert.deepEqual(insertableJobKinds(base, extensions).plugins.map((k) => k.kind), ['acme-notes:post_summary']);
+  assert.deepEqual(insertableJobKinds(base, extensions).github, ['open_pr']);
+  assert.deepEqual(insertableJobKinds(steps, extensions).github, [], 'a plugin step hides the GitHub steps');
+  assert.deepEqual(insertableJobKinds(insertGithubStep(base, 'open_pr').steps, extensions).plugins, [], 'and the other way round');
+
+  assert.equal(writesOnForge({ steps }, extensions), true, 'a kind that writes remotely asks to allow it');
+  assert.equal(writesOnForge({ steps }, { kinds: [{ ...view, writes_remote: false }], proofs: [] }), false);
+  assert.equal(needsRemoteWriteConfirmation({ steps: base }, { steps }, extensions), true);
 });

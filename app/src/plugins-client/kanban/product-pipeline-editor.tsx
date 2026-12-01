@@ -2,7 +2,7 @@
 
 import { useCallback, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import {
-  BookOpen, Code2, Copy, GitMerge, GitPullRequest, ListChecks, Lock, Plus, SearchCheck, Trash2, UserCheck, type LucideIcon,
+  BookOpen, Code2, Copy, GitMerge, GitPullRequest, ListChecks, Lock, Plus, Puzzle, SearchCheck, Trash2, UserCheck, type LucideIcon,
 } from 'lucide-react';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { Button } from '@/components/ui/button';
@@ -12,23 +12,23 @@ import { hasKey, t } from '@/lib/i18n';
 import { formatDate } from '@/lib/intl';
 import { usePipelineEditor, type PipelineEditorValue } from './pipeline-editor-context';
 import {
-  canRemoveStep, needsRemoteWriteConfirmation, NEW_PIPELINE_ID, pipelineIssues, removeStep, stepIssues, writesOnForge,
+  canRemoveStep, needsRemoteWriteConfirmation, NEW_PIPELINE_ID, pipelineIssues, pluginKindOf, removeStep, stepIssues, writesOnForge,
 } from './pipeline-edit-model';
 import {
-  AddGithubStepButton, AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, OnFailField, ProofRow, PublicationApprovalField,
-  TransitionFields,
+  AddJobStepButton, AddProof, AgentFields, ContractFields, InsertStepButton, IssueLines, OnFailField, PluginConfigFields, ProofRow,
+  PublicationApprovalField, TransitionFields,
 } from './pipeline-step-editing';
 import {
   canvasArrows, canvasLayout, chainSummary, approvalOtherwise, failGoesBack, hasOwnInstructions, leavesWhen, orderPipelines, passTarget, proofOtherwise,
   proofText, stepBehaviours, transitionRuns, type CanvasArrow, type CanvasArrowKind,
 } from './pipeline-editor-model';
 import {
-  isDaemonRunKind, isGithubStepKind, type ChainStepKind, type KanbanPipelineView, type PipelineOutputField, type PipelineStepKind,
-  type PipelineStepView,
+  isDaemonRunKind, isGithubStepKind, isPluginProofId, isPluginStepKind, type BuiltinStepKind, type ChainStepKind, type KanbanPipelineView,
+  type PipelineOutputField, type PipelineStepKind, type PipelineStepView, type PluginFieldView,
 } from './pipeline-types';
 
 /** Each kind's picture and colour (theme tokens: the same in light and dark). */
-const KIND_LOOK: Record<PipelineStepKind, { icon: LucideIcon; tint: string }> = {
+const KIND_LOOK: Record<BuiltinStepKind, { icon: LucideIcon; tint: string }> = {
   code: { icon: Code2, tint: '--primary' },
   review: { icon: SearchCheck, tint: '--primary' },
   merge: { icon: GitMerge, tint: '--success' },
@@ -38,8 +38,11 @@ const KIND_LOOK: Record<PipelineStepKind, { icon: LucideIcon; tint: string }> = 
   wait_remote_review: { icon: UserCheck, tint: '--info' },
   wait_remote_merge: { icon: GitMerge, tint: '--success' },
 };
+/** Every plugin's kind: the plugin's own label names it, never its picture. */
+const PLUGIN_LOOK = { icon: Puzzle, tint: '--info' };
 
-const kindLabel = (kind: PipelineStepKind): string => t(`kanbanPipelines.kind.${kind}`);
+const kindLabel = (kind: PipelineStepKind): string =>
+  isPluginStepKind(kind) ? t('kanbanPipelines.kind.plugin') : t(`kanbanPipelines.kind.${kind}`);
 
 /**
  * The name shown for a pipeline. A built-in's name is the daemon's English
@@ -63,8 +66,14 @@ function runnerText(step: PipelineStepView, agents: Readonly<Record<string, stri
   return agent ? t('kanbanPipelines.runnerAgent', { role: step.role, agent }) : t('kanbanPipelines.runnerRole', { role: step.role });
 }
 
+/** Who runs a plugin step: the plugin by its label, or that none provides it now. */
+function pluginRunnerText(step: PipelineStepView, editor: PipelineEditorValue): string {
+  const kind = pluginKindOf(step, editor.extensions);
+  return kind ? t('kanbanPipelines.plugin.runner', { label: kind.label }) : t('kanbanPipelines.plugin.missingShort');
+}
+
 function KindTile({ kind, size = 'sm' }: { kind: PipelineStepKind; size?: 'sm' | 'md' }): ReactElement {
-  const { icon: Icon, tint } = KIND_LOOK[kind];
+  const { icon: Icon, tint } = isPluginStepKind(kind) ? PLUGIN_LOOK : KIND_LOOK[kind];
   return (
     <span
       aria-hidden
@@ -178,7 +187,9 @@ function StepCard({ step, editor, pipeline }: { step: PipelineStepView; editor: 
         <KindTile kind={step.kind} />
         <span className="flex min-w-0 flex-1 flex-col">
           <span className="truncate text-[13px] font-semibold">{stepTitle(step)}</span>
-          <span className="truncate text-[11.5px] text-muted-foreground">{runnerText(step, editor.agents)}</span>
+          <span className="truncate text-[11.5px] text-muted-foreground">
+            {isPluginStepKind(step.kind) ? pluginRunnerText(step, editor) : runnerText(step, editor.agents)}
+          </span>
           {issues > 0 && (
             <span className="truncate text-[11.5px] font-medium text-destructive">{t('kanbanPipelines.edit.issueCount', { count: issues })}</span>
           )}
@@ -371,10 +382,10 @@ function Canvas({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: Pi
           <StepCard step={step} editor={editor} pipeline={pipeline} />
         </div>
       ))}
-      {/* After the stack: the GitHub steps the job still lacks, in order. */}
+      {/* After the stack: the GitHub steps the job still lacks, in order, or a plugin's step. */}
       {!editor.readOnly && (
         <div className="flex h-[34px] items-end">
-          <AddGithubStepButton editor={editor} pipeline={pipeline} kindLabel={kindLabel} />
+          <AddJobStepButton editor={editor} pipeline={pipeline} kindLabel={kindLabel} />
         </div>
       )}
       <Arcs arrows={arcs} boxes={boxes} />
@@ -509,6 +520,84 @@ function GithubStepSections({ pipeline, editor, step }: {
   );
 }
 
+/** "text", "enum: a, b", as a plugin's field reads in the inspector. */
+function pluginFieldText(field: PluginFieldView): string {
+  return field.type === 'enum' ? `enum: ${(field.values ?? []).join(', ')}` : field.type;
+}
+
+/**
+ * What a plugin step shows in place of an agent and a contract: the plugin
+ * that runs it (or that none provides it now: the job then waits, never on a
+ * built-in), its settings drawn from the fields the plugin declares, what it
+ * hands over (the kind's, fixed), and its proofs with what happens otherwise.
+ */
+function PluginStepSections({ pipeline, editor, step }: {
+  pipeline: KanbanPipelineView; editor: PipelineEditorValue; step: PipelineStepView;
+}): ReactElement {
+  const kind = pluginKindOf(step, editor.extensions);
+  const editing = !editor.readOnly;
+  const recorded = pipeline.plugins?.[step.kind];
+  const settings = Object.entries(step.config ?? {});
+  const output = Object.entries(step.output);
+  const proofLabel = (id: string) => editor.extensions.proofs.find((p) => p.proof === id)?.label ?? id;
+  return (
+    <>
+      <Section title={t('kanbanPipelines.inspector.runs')}>
+        {kind ? (
+          <>
+            <Row aside={t('kanbanPipelines.plugin.version', { version: kind.plugin_version })}>
+              <span data-plugin-kind={step.kind}>{t('kanbanPipelines.plugin.runBy', { label: kind.label, plugin: kind.plugin_id })}</span>
+            </Row>
+            {kind.description && <p className="m-0 text-[11.5px] text-muted-foreground">{kind.description}</p>}
+          </>
+        ) : (
+          <p data-plugin-missing={step.kind} className="m-0 rounded-lg bg-warning/10 px-3 py-2 text-[12px]">
+            {t('kanbanPipelines.plugin.missing', { plugin: recorded?.plugin ?? step.kind.slice(0, step.kind.indexOf(':')) })}
+          </p>
+        )}
+      </Section>
+      {kind?.writes_remote && (
+        <Section title={t('kanbanPipelines.remoteWrites.title')}>
+          <p data-remote-writes={pipeline.remoteWrites ? 'allowed' : 'pending'} className="m-0 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+            {pipeline.remoteWrites ? remoteWritesText(pipeline.remoteWrites) : t('kanbanPipelines.remoteWrites.pendingPlugin')}
+          </p>
+        </Section>
+      )}
+      <Section title={t('kanbanPipelines.plugin.settings')}>
+        {editing && kind ? <PluginConfigFields editor={editor} pipeline={pipeline} step={step} kind={kind} /> : settings.length ? settings.map(([name, value]) => (
+          <Row key={name} aside={Array.isArray(value) ? value.join(', ') : String(value)}>
+            <span data-plugin-setting={name}>{kind?.config_fields[name]?.label ?? name}</span>
+          </Row>
+        )) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.plugin.noSettings')}</p>}
+      </Section>
+      <Section title={t('kanbanPipelines.inspector.handsOver')}>
+        {output.length ? output.map(([name, field]) => (
+          <div key={name} data-output-field={name} className="flex items-center gap-2 rounded-lg bg-muted/50 px-3 py-1.5 text-[12px]">
+            <span className="font-medium">{kind?.output_fields[name]?.label ?? name}</span>
+            <span className="min-w-0 flex-1 truncate text-muted-foreground">
+              {kind?.output_fields[name] ? pluginFieldText(kind.output_fields[name]) : fieldTypeText(field)}
+            </span>
+          </div>
+        )) : <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.inspector.handsOverEmpty')}</p>}
+        <p className="m-0 text-[11.5px] text-muted-foreground/80">{t('kanbanPipelines.plugin.handsOverNote')}</p>
+      </Section>
+      <Section title={t('kanbanPipelines.leavesWhen')}>
+        {step.proof.filter((p) => isPluginProofId(p.id)).map((proof, i) => (
+          <div key={`${i}:${proof.id}`} data-proof={proof.id} className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+            <span className="font-medium">
+              {t('kanbanPipelines.plugin.proof', { proof: proofLabel(proof.id), field: 'field' in proof ? proof.field : '' })}
+            </span>
+          </div>
+        ))}
+        <div data-proof="plugin_outcome" className="flex flex-col gap-0.5 rounded-lg bg-muted/50 px-3 py-2 text-[12px]">
+          <span className="font-medium">{t('kanbanPipelines.plugin.passes')}</span>
+          <span className="text-[11.5px] text-muted-foreground">{t('kanbanPipelines.plugin.otherwise')}</span>
+        </div>
+      </Section>
+    </>
+  );
+}
+
 function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor: PipelineEditorValue }): ReactElement | null {
   const step = pipeline.steps.find((s) => s.id === editor.selectedStepId) ?? pipeline.steps[0];
   if (!step) return null;
@@ -582,7 +671,8 @@ function Inspector({ pipeline, editor }: { pipeline: KanbanPipelineView; editor:
           </Section>
         )}
 
-        {isGithubStepKind(step.kind) ? <GithubStepSections pipeline={pipeline} editor={editor} step={step} /> : (<>
+        {isGithubStepKind(step.kind) ? <GithubStepSections pipeline={pipeline} editor={editor} step={step} />
+          : isPluginStepKind(step.kind) ? <PluginStepSections pipeline={pipeline} editor={editor} step={step} /> : (<>
         <Section title={t('kanbanPipelines.inspector.agent')}>
           {editing ? <AgentFields editor={editor} pipeline={pipeline} step={step} /> : (
             <>
@@ -759,20 +849,24 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
     });
     if (yes) await editor.remove(pipeline.id);
   };
-  // A pipeline that pushes and opens pull requests is a decision the person
-  // takes: asked the first time (a new one, a duplicate, one that gains
-  // open_pr), after which the daemon records who took it.
+  // A pipeline that writes on a remote is a decision the person takes: asked
+  // whenever a remote-writing step is not one the stored decision covers as
+  // it is (a new one, a duplicate, one that gains or changes such a step),
+  // after which the daemon records who took it.
+  // A plugin step that writes remotely says so in its own words: it is not GitHub.
+  const forge = pipeline.steps.some((s) => s.kind === 'open_pr');
   const confirmRemoteWrites = (): Promise<boolean> => confirmAction({
-    title: t('kanbanPipelines.remoteWrites.confirmTitle'),
-    description: t('kanbanPipelines.remoteWrites.confirmDescription'),
+    title: t(forge ? 'kanbanPipelines.remoteWrites.confirmTitle' : 'kanbanPipelines.remoteWrites.confirmTitlePlugin'),
+    description: t(forge ? 'kanbanPipelines.remoteWrites.confirmDescription' : 'kanbanPipelines.remoteWrites.confirmDescriptionPlugin'),
     confirmLabel: t('kanbanPipelines.remoteWrites.confirm'),
   });
   const save = async () => {
-    if (needsRemoteWriteConfirmation(pipeline, pipeline) && !(await confirmRemoteWrites())) return;
+    const stored = editor.pipelines.find((p) => p.id === pipeline.id) ?? null;
+    if (needsRemoteWriteConfirmation(stored, pipeline, editor.extensions) && !(await confirmRemoteWrites())) return;
     await editor.save();
   };
   const duplicate = async () => {
-    if (writesOnForge(pipeline) && !(await confirmRemoteWrites())) return;
+    if (writesOnForge(pipeline, editor.extensions) && !(await confirmRemoteWrites())) return;
     await editor.duplicate(pipeline.id);
   };
   // A reload that could not read the list keeps the draft and says why.
@@ -836,7 +930,7 @@ function PipelineHeader({ pipeline, editor }: { pipeline: KanbanPipelineView; ed
       </header>
       {!editor.canEdit && <Banner tone="muted">{t('kanbanPipelines.edit.noRight')}</Banner>}
       {editor.canEdit && pipeline.builtin && <Banner tone="muted">{t('kanbanPipelines.edit.builtinNote')}</Banner>}
-      {pipeline.remoteWrites && writesOnForge(pipeline) && (
+      {pipeline.remoteWrites && writesOnForge(pipeline, editor.extensions) && (
         <Banner tone="muted"><span data-pipeline-remote-writes>{t('kanbanPipelines.remoteWrites.banner', { who: remoteWritesText(pipeline.remoteWrites) })}</span></Banner>
       )}
       {editor.conflict ? (

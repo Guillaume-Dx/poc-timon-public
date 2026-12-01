@@ -31,7 +31,10 @@ import {
   createKanbanPipeline, deleteKanbanPipeline, duplicateKanbanPipeline, getKanbanPipeline, KanbanPipelineError,
   listKanbanPipelines, updateKanbanPipeline, type KanbanPipeline, type KanbanPipelineIssue,
 } from '../../kanban-pipelines.js';
+import { emitKanbanPipelineEvent } from '../../kanban-pipeline-events.js';
+import { listRegisteredProofs, listRegisteredStepKinds } from '../../kanban-step-registry.js';
 import { auditRequest } from '../../users/audit-actor.js';
+import { writeOriginFromRequest } from '../../write-origin.js';
 import { isPrivilegedCaller, overrideAuthority, pipelineLlmRefusal, rejectOverride } from '../../users/privileged-overrides.js';
 import type { KanbanPipelineWriteOptions } from '../../kanban-pipelines.js';
 import { forbidden, rejectIfDenied, requireAuth, viewerFromRequest } from '../../users/identity.js';
@@ -89,7 +92,7 @@ function stepIdAt(steps: unknown, index: unknown): string | undefined {
   return typeof id === 'string' && /^[a-z][a-z0-9_-]{0,39}$/.test(id) ? id : undefined;
 }
 
-function located(issues: KanbanPipelineIssue[], steps: unknown): RouteIssue[] {
+export function locatedIssues(issues: KanbanPipelineIssue[], steps: unknown): RouteIssue[] {
   return issues.map((issue) => {
     // When the id itself is what is refused (a duplicate, a reserved one),
     // the path's index locates the step: the id is not repeated.
@@ -121,7 +124,7 @@ function answerError(req: Request, res: Response, err: unknown, steps: unknown):
         rejectOverride(req, res, 'kanban_pipeline.override_denied', null, err.message);
         return;
       case 'invalid': {
-        const issues = located(err.issues, steps);
+        const issues = locatedIssues(err.issues, steps);
         const detail = issues.length ? describeIssues(issues) : err.message;
         // `issues` beside the translated body: `params` carries scalars only.
         res.status(400).json({ ...apiError('kanban_pipeline_invalid', `invalid pipeline: ${detail}`, { detail }), issues });
@@ -156,7 +159,34 @@ function idParam(req: Request): string {
   return String(req.params.id ?? '');
 }
 
+/**
+ * The step kinds and proofs plugins provide now (`kanban-step-registry.ts`),
+ * for the editor: their declarations only, never their functions. A field's
+ * vocabulary is the closed one of the definitions, so the editor draws it
+ * itself, never from plugin HTML.
+ */
+function extensionsView() {
+  return {
+    kinds: listRegisteredStepKinds().map((k) => ({
+      kind: k.kind, plugin_id: k.pluginId, plugin_version: k.pluginVersion, label: k.label,
+      description: k.description ?? null, scope: k.scope, config_fields: k.configFields,
+      output_fields: k.outputFields, proofs: k.proofs, writes_remote: k.writesRemote,
+    })),
+    proofs: listRegisteredProofs().map((p) => ({
+      proof: p.proof, plugin_id: p.pluginId, plugin_version: p.pluginVersion, label: p.label,
+      description: p.description ?? null, field_type: p.fieldType, settings_fields: p.settingsFields,
+    })),
+  };
+}
+
 export function registerKanbanPipelineRoutes(app: Router): void {
+  // Auth: identity and `kanban:read`, as reading a pipeline. A path of its
+  // own, never under `/api/kanban/pipelines/`, where it would shadow an id.
+  app.get('/api/kanban/pipeline-extensions', (req, res) => {
+    if (!readable(req, res)) return;
+    res.json(extensionsView());
+  });
+
   app.get('/api/kanban/pipelines', (req, res) => {
     if (!readable(req, res)) return;
     res.json({ pipelines: listKanbanPipelines(viewerFromRequest(req)).map(view) });
@@ -176,6 +206,7 @@ export function registerKanbanPipelineRoutes(app: Router): void {
       // (`kanbanPipelineCreateSchema`): an unknown field is refused, by name.
       const created = createKanbanPipeline(req.body, viewerFromRequest(req), writeOptions(req));
       auditRequest(req, 'kanban_pipeline.create', created.definition.id);
+      emitKanbanPipelineEvent({ kind: 'kanban_pipeline_created', pipeline: created, origin: writeOriginFromRequest(req) });
       res.status(201).json({ pipeline: view(created) });
     } catch (err) {
       answerError(req, res, err, sentSteps(req.body));
@@ -187,6 +218,7 @@ export function registerKanbanPipelineRoutes(app: Router): void {
     try {
       const updated = updateKanbanPipeline(idParam(req), req.body, viewerFromRequest(req), writeOptions(req));
       auditRequest(req, 'kanban_pipeline.update', `${updated.definition.id} v${updated.definition.version}`);
+      emitKanbanPipelineEvent({ kind: 'kanban_pipeline_updated', pipeline: updated, origin: writeOriginFromRequest(req) });
       res.json({ pipeline: view(updated) });
     } catch (err) {
       answerError(req, res, err, sentSteps(req.body));
@@ -198,6 +230,7 @@ export function registerKanbanPipelineRoutes(app: Router): void {
     try {
       const copy = duplicateKanbanPipeline(idParam(req), req.body ?? {}, viewerFromRequest(req), writeOptions(req));
       auditRequest(req, 'kanban_pipeline.duplicate', `${idParam(req)} -> ${copy.definition.id}`);
+      emitKanbanPipelineEvent({ kind: 'kanban_pipeline_created', pipeline: copy, origin: writeOriginFromRequest(req) });
       res.status(201).json({ pipeline: view(copy) });
     } catch (err) {
       answerError(req, res, err, getKanbanPipeline(idParam(req), viewerFromRequest(req))?.definition.steps);
@@ -207,8 +240,10 @@ export function registerKanbanPipelineRoutes(app: Router): void {
   app.delete('/api/kanban/pipelines/:id', (req, res) => {
     if (!writable(req, res)) return;
     try {
+      const before = getKanbanPipeline(idParam(req), viewerFromRequest(req));
       deleteKanbanPipeline(idParam(req), viewerFromRequest(req));
       auditRequest(req, 'kanban_pipeline.delete', idParam(req));
+      if (before) emitKanbanPipelineEvent({ kind: 'kanban_pipeline_deleted', pipeline: before, origin: writeOriginFromRequest(req) });
       res.json({ ok: true, id: idParam(req) });
     } catch (err) {
       answerError(req, res, err, undefined);

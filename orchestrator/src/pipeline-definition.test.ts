@@ -354,7 +354,86 @@ test('a built-in has no GitHub step, and only a pipeline that opens records remo
   assert.match(refusal(builtin), /steps: a built-in pipeline has no GitHub step/);
   const record = { userId: 'u1', name: 'Ada', at: 1 };
   assert.ok(pipelineDefinitionSchema.safeParse({ ...withGithub(OPEN_PR), remoteWrites: record }).success);
-  assert.match(refusal({ ...userCopy(), remoteWrites: record }), /remoteWrites: only a pipeline that opens a pull request records who allowed it/);
+  assert.match(refusal({ ...userCopy(), remoteWrites: record }), /remoteWrites: only a pipeline that writes on a remote records who allowed it/);
   assert.match(refusal({ ...withGithub(OPEN_PR), remoteWrites: { ...record, extra: true } }), /remoteWrites/);
   for (const def of BUILTIN_PIPELINES) assert.equal(def.steps.some((s) => s.onFail !== undefined || s.role === undefined), false, def.id);
+});
+
+// ── Plugin steps and proofs (slice 6) ──────────────────────────────────────
+
+const PLUGIN_STEP = {
+  id: 'summary', kind: 'acme-notes:post_summary', scope: 'job',
+  output: { posted: { type: 'boolean' } },
+  proof: [{ id: 'acme-notes:is_true', field: 'posted' }],
+  config: { title: 'Done', tags: ['a', 'b'], loud: false, limit: 3 },
+};
+
+test('a plugin step is a namespaced daemon-run job step after the part steps', () => {
+  const parsed = pipelineDefinitionSchema.safeParse(withGithub(PLUGIN_STEP));
+  assert.ok(parsed.success, parsed.error?.message);
+  const step = parsed.data.steps.at(-1)!;
+  assert.equal(step.kind, 'acme-notes:post_summary');
+  assert.equal(step.createdBy, 'daemon');
+  assert.deepEqual(step.config, PLUGIN_STEP.config);
+  // A kind that is not namespaced, or a malformed namespace, stays refused.
+  for (const kind of ['post_summary', 'Acme:post', 'ab:post', 'acme-notes:', 'acme-notes:Post']) {
+    assert.match(refusal(withGithub({ ...PLUGIN_STEP, kind })), /steps\.4\.kind/, kind);
+  }
+});
+
+test('a plugin step has no agent, no transition, and is never terminal', () => {
+  const cases: [Record<string, unknown>, RegExp][] = [
+    [{ role: 'code' }, /steps\.4\.role: the daemon runs a plugin step/],
+    [{ instructions: 'do it' }, /steps\.4\.instructions: a plugin step takes no instructions/],
+    [{ model: 'm' }, /steps\.4\.model: a plugin step takes no model/],
+    [{ scope: 'part' }, /steps\.4\.scope: a plugin step runs once per job/],
+    [{ createdBy: 'pilot' }, /steps\.4\.createdBy: the daemon runs a plugin step/],
+    [{ terminal: true }, /steps\.4\.terminal: a job step is never terminal/],
+    [{ on: { pass: 'code' } }, /steps\.4\.on\.pass: a job step has no transitions/],
+    [{ onFail: 'repair' }, /steps\.4\.onFail/],
+  ];
+  for (const [patch, expected] of cases) assert.match(refusal(withGithub({ ...PLUGIN_STEP, ...patch })), expected);
+});
+
+test('plugin proofs sit on plugin steps, and plugin steps carry only plugin proofs', () => {
+  assert.match(refusal(withGithub({ ...PLUGIN_STEP, proof: [{ id: 'acme-notes:is_true', field: 'missing' }] })),
+    /steps\.4\.proof\.0\.field: proof on a field missing from the output/);
+  assert.match(refusal(withGithub({ ...PLUGIN_STEP, proof: [{ id: 'approved_by_human' }] })),
+    /steps\.4\.proof\.0\.id: a plugin step carries only plugin proofs/);
+  const def = userCopy();
+  (def.steps[0]!.proof as unknown[]).push({ id: 'acme-notes:is_true', field: 'x' });
+  assert.match(refusal(def), /steps\.0\.proof\.0\.id: a plugin proof sits on a plugin step/);
+  // A built-in proof keeps its precise refusal behind the namespaced alternative.
+  const review = userCopy();
+  (review.steps[1]!.proof as Record<string, unknown>[])[0] = { id: 'review_verdict', field: 'verdict' };
+  assert.match(refusal(review), /steps\.1\.proof\.0\.equals/);
+});
+
+test('only a plugin step has config, and config holds scalars and short lists', () => {
+  const def = userCopy();
+  def.steps[0]!.config = { a: 1 };
+  assert.match(refusal(def), /steps\.0\.config: only a plugin step has config/);
+  assert.match(refusal(withGithub({ ...PLUGIN_STEP, config: { nested: { a: 1 } } })), /steps\.4\.config/);
+  assert.match(refusal(withGithub({ ...PLUGIN_STEP, config: { text: 'x'.repeat(2001) } })), /steps\.4\.config/);
+});
+
+test('plugin steps come after the part steps, never beside GitHub steps or in a built-in', () => {
+  const before = userCopy();
+  before.steps.splice(1, 0, structuredClone(PLUGIN_STEP));
+  assert.match(refusal(before), /the plugin steps come after every part step/);
+  assert.match(refusal(withGithub(OPEN_PR, PLUGIN_STEP)), /a pipeline with GitHub steps has no plugin step/);
+  const builtin = fullCopy();
+  builtin.steps.push(structuredClone(PLUGIN_STEP));
+  assert.match(refusal(builtin), /steps: a built-in pipeline has no plugin step/);
+});
+
+test('the plugin record names only the extensions the steps use, each for its own plugin', () => {
+  const record = { 'acme-notes:post_summary': { plugin: 'acme-notes', version: '1.0.0' }, 'acme-notes:is_true': { plugin: 'acme-notes', version: '1.0.0' } };
+  assert.ok(pipelineDefinitionSchema.safeParse({ ...withGithub(PLUGIN_STEP), plugins: record }).success);
+  assert.match(refusal({ ...withGithub(PLUGIN_STEP), plugins: { ...record, 'acme-notes:other': { plugin: 'acme-notes', version: '1' } } }),
+    /plugins: acme-notes:other is not used by any step/);
+  assert.match(refusal({ ...withGithub(PLUGIN_STEP), plugins: { ...record, 'acme-notes:is_true': { plugin: 'other-one', version: '1' } } }),
+    /plugins: acme-notes:is_true is recorded for another plugin/);
+  // A plugin step may record who allowed its remote writes (the store decides when).
+  assert.ok(pipelineDefinitionSchema.safeParse({ ...withGithub(PLUGIN_STEP), remoteWrites: { userId: null, name: '', at: 1 } }).success);
 });

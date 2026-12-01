@@ -50,6 +50,27 @@ export const DAEMON_RUN_STEP_KINDS = ['wait_checks', 'wait_remote_review', 'wait
 export const IMPLEMENTED_STEP_KINDS = [...CHAIN_STEP_KINDS, ...GITHUB_STEP_KINDS] as const satisfies readonly StepKind[];
 export type ImplementedStepKind = (typeof IMPLEMENTED_STEP_KINDS)[number];
 
+/**
+ * A step kind a plugin contributes (`kanban-step-registry.ts`), named
+ * `<plugin-id>:<kind>` so two plugins never claim the same word and no plugin
+ * shadows a built-in. Only daemon-run job steps today: no agent, no role, no
+ * part of the line. The schema stays pure: whether the kind is registered is
+ * judged by the store when a definition is saved, and by the runner when it
+ * runs (`plugin-job-steps.ts`).
+ */
+export type PluginStepKind = `${string}:${string}`;
+/** A plugin id (`manifest.ts`), a colon, then a step id. Also the shape of a plugin proof id. */
+export const PLUGIN_EXTENSION_ID_RE = /^[a-z0-9-]{3,40}:[a-z][a-z0-9_-]{0,39}$/;
+
+export function isPluginStepKind(kind: string): kind is PluginStepKind {
+  return PLUGIN_EXTENSION_ID_RE.test(kind);
+}
+
+/** The plugin that contributes a namespaced kind or proof. */
+export function pluginIdOf(id: PluginStepKind): string {
+  return id.slice(0, id.indexOf(':'));
+}
+
 export function isChainStepKind(kind: string): kind is ChainStepKind {
   return (CHAIN_STEP_KINDS as readonly string[]).includes(kind);
 }
@@ -116,7 +137,14 @@ const PROOF_FIELD_TYPE = {
   merged_sha: 'git_sha',
 } as const satisfies Record<Exclude<(typeof IMPLEMENTED_PROOFS)[number], FieldlessProof>, FieldType>;
 
+/** A plugin proof (`<plugin-id>:<proof>`); it reads one output field of a plugin step. */
+export type PluginProofId = `${string}:${string}`;
+
 export const MAX_STEPS = 20;
+/** Config values of a plugin step, settings of a plugin proof. */
+export const MAX_CONFIG_FIELDS = 20;
+export const MAX_CONFIG_TEXT = 2000;
+export const MAX_CONFIG_LIST = 50;
 export const MAX_OUTPUT_FIELDS = 20;
 export const MAX_PROOFS = 8;
 export const MAX_INSTRUCTIONS_LENGTH = 8000;
@@ -139,7 +167,7 @@ const fieldSchema = z.discriminatedUnion('type', [
   }),
 ]);
 
-const proofSchema = z.discriminatedUnion('id', [
+const builtinProofSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('review_verdict'), field: slug, equals: enumValue }),
   z.strictObject({ id: z.literal('merged_sha'), field: slug }),
   // A person approves the step once its other proofs pass (`chain-approval.ts`).
@@ -148,6 +176,54 @@ const proofSchema = z.discriminatedUnion('id', [
   z.strictObject({ id: z.literal('checks_green') }),
   z.strictObject({ id: z.literal('pr_merged') }),
 ]);
+
+const isNamespaced = (value: unknown): boolean => typeof value === 'string' && PLUGIN_EXTENSION_ID_RE.test(value);
+
+/**
+ * `a` or `b`, chosen by `useB` before either parses, so a refusal names the
+ * field that is wrong in the shape that was meant (a review_verdict proof
+ * missing `equals`), instead of zod's union error that hides it behind
+ * "Invalid input". The issues keep their code, so an unknown key is still
+ * reported by name only when the schemas know it (`kanban-pipelines.ts`).
+ */
+function either<A extends z.ZodType, B extends z.ZodType>(useB: (value: unknown) => boolean, a: A, b: B) {
+  return z.unknown().transform((value, ctx): z.output<A> | z.output<B> => {
+    const parsed = (useB(value) ? b : a).safeParse(value);
+    if (parsed.success) return parsed.data as z.output<A> | z.output<B>;
+    // `input` is dropped: an issue never carries what the caller sent.
+    for (const issue of parsed.error.issues) ctx.addIssue({ ...issue, input: undefined } as Parameters<typeof ctx.addIssue>[0]);
+    return z.NEVER;
+  });
+}
+
+/** A config value of a plugin step, or a setting of a plugin proof: scalars
+ *  and lists of short texts only, never free JSON. */
+const configValue = z.union([
+  z.string().max(MAX_CONFIG_TEXT),
+  z.number().finite(),
+  z.boolean(),
+  z.array(z.string().max(500)).max(MAX_CONFIG_LIST),
+]);
+export type PluginConfigValue = z.output<typeof configValue>;
+
+const configRecord = z.record(slug, configValue)
+  .refine((o) => Object.keys(o).length <= MAX_CONFIG_FIELDS, `at most ${MAX_CONFIG_FIELDS} fields`);
+
+const pluginProofSchema = z.strictObject({
+  id: z.string().regex(PLUGIN_EXTENSION_ID_RE).transform((id) => id as PluginProofId),
+  /** The output field of the step the proof reads. */
+  field: slug,
+  /** What the plugin's `check` receives beside the value. */
+  settings: configRecord.optional(),
+});
+
+const proofSchema = either((value) => isNamespaced((value as { id?: unknown } | null)?.id), builtinProofSchema, pluginProofSchema);
+
+const stepKindSchema = either(
+  isNamespaced,
+  z.enum(IMPLEMENTED_STEP_KINDS),
+  z.string().regex(PLUGIN_EXTENSION_ID_RE).transform((kind) => kind as PluginStepKind),
+);
 
 /** A backend or model id as the catalogue spells it (`claude`, `gpt-5.5`,
  *  `vendor/model:tag`…): free text, but one token. Whether the catalogue knows
@@ -162,7 +238,8 @@ const transitionsSchema = z.strictObject({
 
 export const pipelineStepSchema = z.strictObject({
   id: slug,
-  kind: z.enum(IMPLEMENTED_STEP_KINDS),
+  /** A built-in kind, or a plugin's (`<plugin-id>:<kind>`, a daemon-run job step). */
+  kind: stepKindSchema,
   /** Project role whose agent runs the step (`timon project roles`). Absent
    *  only on a step the daemon runs itself (`DAEMON_RUN_STEP_KINDS`). */
   role: slug.optional(),
@@ -193,18 +270,40 @@ export const pipelineStepSchema = z.strictObject({
   /** `wait_checks` and `wait_remote_review` only; absent reads as `ask`.
    *  Optional rather than defaulted, so a built-in's parsed form is unchanged. */
   onFail: z.enum(ON_FAIL_MODES).optional(),
+  /** A plugin step's settings, read by its `run`; checked against the kind's
+   *  declared fields when the definition is saved. Plugin steps only. */
+  config: configRecord.optional(),
 });
+
+/**
+ * Which plugin provided each plugin kind and proof a definition uses, and at
+ * what version: set by the store when it saves the definition, and again
+ * when a chain freezes its copy (`pipeline-chain.ts`), never from a body. A
+ * chain whose plugin no longer provides one waits (`plugin-job-steps.ts`).
+ */
+export const pluginRecordSchema = z.record(
+  z.string().regex(PLUGIN_EXTENSION_ID_RE),
+  z.strictObject({ plugin: z.string().regex(/^[a-z0-9-]{3,40}$/), version: z.string().max(100) }),
+);
+export type PluginRecord = z.output<typeof pluginRecordSchema>;
 
 /**
  * Who allowed a pipeline to write on the forge (push a branch, open a pull
  * request), and when. Set by the store from the caller of the write, never
  * from what the caller sent (`kanban-pipelines.ts`): `userId` is null for the
  * operator (the daemon token, an install without accounts).
+ *
+ * `steps` names the remote-writing steps that decision covers, as they were
+ * when it was taken: the store records a new decision as soon as one of them
+ * changes or another joins, and the plugin step runner writes only for a step
+ * listed here. A record without it (one saved before plugin steps existed)
+ * covers the `open_pr` steps alone.
  */
 export const remoteWritesSchema = z.strictObject({
   userId: z.string().min(1).max(200).nullable(),
   name: z.string().max(200),
   at: z.number().int().min(0),
+  steps: z.array(slug).max(MAX_STEPS).optional(),
 });
 
 export const pipelineDefinitionSchema = z.strictObject({
@@ -215,6 +314,8 @@ export const pipelineDefinitionSchema = z.strictObject({
   steps: z.array(pipelineStepSchema).min(1).max(MAX_STEPS),
   /** Present when, and only when, a step writes on the forge (`open_pr`). */
   remoteWrites: remoteWritesSchema.optional(),
+  /** Present when a step names a plugin kind or proof. */
+  plugins: pluginRecordSchema.optional(),
 }).superRefine((def, ctx) => {
   // Position of each step id (first occurrence), to check the transitions' order.
   const indexOf = new Map<string, number>();
@@ -249,6 +350,20 @@ export const pipelineDefinitionSchema = z.strictObject({
       }
     }
     step.proof.forEach((proof, p) => {
+      if (isNamespaced(proof.id)) {
+        // The field it reads must exist; its type is the plugin's to declare,
+        // which the store checks against the registered proof.
+        if (!isPluginStepKind(step.kind)) {
+          ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a plugin proof sits on a plugin step' });
+        } else if (!('field' in proof) || !step.output[proof.field]) {
+          ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: 'proof on a field missing from the output' });
+        }
+        return;
+      }
+      if (isPluginStepKind(step.kind)) {
+        ctx.addIssue({ code: 'custom', path: at('proof', p, 'id'), message: 'a plugin step carries only plugin proofs' });
+        return;
+      }
       if (proof.id === 'checks_green' || proof.id === 'pr_merged') {
         // The exit of one forge step, named on that step only, once.
         if (step.kind !== FORGE_PROOF_KIND[proof.id]) {
@@ -281,19 +396,23 @@ export const pipelineDefinitionSchema = z.strictObject({
         }
         return;
       }
+      if (!('field' in proof)) return;
       const field = step.output[proof.field];
       if (!field) {
         ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: 'proof on a field missing from the output' });
         return;
       }
+      if (proof.id !== 'review_verdict' && proof.id !== 'merged_sha') return;
       if (field.type !== PROOF_FIELD_TYPE[proof.id]) {
         ctx.addIssue({ code: 'custom', path: at('proof', p, 'field'), message: `proof ${proof.id} needs a ${PROOF_FIELD_TYPE[proof.id]} field` });
       } else if (proof.id === 'review_verdict' && field.type === 'enum' && !field.values.includes(proof.equals)) {
         ctx.addIssue({ code: 'custom', path: at('proof', p, 'equals'), message: 'not a value of the enum output field this proof names' });
       }
     });
+    if (isPluginStepKind(step.kind)) pluginStepIssues(step, i, ctx);
+    else if (step.config !== undefined) ctx.addIssue({ code: 'custom', path: at('config'), message: 'only a plugin step has config' });
     githubStepIssues(step, i, ctx);
-    if (!isGithubStepKind(step.kind)) {
+    if (!isGithubStepKind(step.kind) && !isPluginStepKind(step.kind)) {
       if (step.scope === 'job' && step.createdBy !== 'pilot') {
         ctx.addIssue({ code: 'custom', path: at('scope'), message: 'a job step is reserved to a step created by the pilot' });
       }
@@ -309,15 +428,79 @@ export const pipelineDefinitionSchema = z.strictObject({
   if (terminals !== 1) ctx.addIssue({ code: 'custom', path: ['steps'], message: 'exactly one part step must be terminal' });
   if (def.steps[0]?.kind !== 'code') ctx.addIssue({ code: 'custom', path: ['steps', 0, 'kind'], message: 'a pipeline starts with a code step' });
   githubOrderIssues(def.steps, ctx);
+  pluginOrderIssues(def.steps, ctx);
   if (def.builtin && def.steps.some((s) => isGithubStepKind(s.kind))) {
     ctx.addIssue({ code: 'custom', path: ['steps'], message: 'a built-in pipeline has no GitHub step' });
   }
-  if (def.remoteWrites && !def.steps.some((s) => s.kind === 'open_pr')) {
-    ctx.addIssue({ code: 'custom', path: ['remoteWrites'], message: 'only a pipeline that opens a pull request records who allowed it' });
+  if (def.builtin && def.steps.some((s) => isPluginStepKind(s.kind))) {
+    ctx.addIssue({ code: 'custom', path: ['steps'], message: 'a built-in pipeline has no plugin step' });
+  }
+  // Who allowed the remote writes of an `open_pr` step, or of a plugin step
+  // whose kind writes remotely (the store knows which: `kanban-pipelines.ts`).
+  if (def.remoteWrites && !def.steps.some((s) => s.kind === 'open_pr' || isPluginStepKind(s.kind))) {
+    ctx.addIssue({ code: 'custom', path: ['remoteWrites'], message: 'only a pipeline that writes on a remote records who allowed it' });
+  }
+  if (def.plugins) {
+    const used = new Set(pluginExtensionsOf(def));
+    for (const id of Object.keys(def.plugins)) {
+      // The key is an accepted id (the record's own schema checked it).
+      if (!used.has(id)) ctx.addIssue({ code: 'custom', path: ['plugins'], message: `${id} is not used by any step` });
+      else if (def.plugins[id]!.plugin !== pluginIdOf(id as PluginStepKind)) {
+        ctx.addIssue({ code: 'custom', path: ['plugins'], message: `${id} is recorded for another plugin` });
+      }
+    }
   }
 });
 
 type StepOutput = z.output<typeof pipelineStepSchema>;
+
+/** The plugin kinds and proofs a definition uses, each once, in step order. */
+export function pluginExtensionsOf(def: { steps: readonly { kind: string; proof: readonly { id: string }[] }[] }): string[] {
+  const ids = new Set<string>();
+  for (const step of def.steps) {
+    if (isPluginStepKind(step.kind)) ids.add(step.kind);
+    for (const proof of step.proof) if (isNamespaced(proof.id)) ids.add(proof.id);
+  }
+  return [...ids];
+}
+
+/**
+ * What a plugin step must be on its own: a job step the daemon runs, with no
+ * agent (no role, instructions or model), no transition, never terminal.
+ */
+function pluginStepIssues(step: StepOutput, i: number, ctx: IssueSink): void {
+  const at = (...rest: (string | number)[]) => ['steps', i, ...rest];
+  if (step.scope !== 'job') ctx.addIssue({ code: 'custom', path: at('scope'), message: 'a plugin step runs once per job: its scope is job' });
+  if (step.createdBy !== 'daemon') ctx.addIssue({ code: 'custom', path: at('createdBy'), message: 'the daemon runs a plugin step: createdBy is daemon' });
+  if (step.terminal) ctx.addIssue({ code: 'custom', path: at('terminal'), message: 'a job step is never terminal: the terminal step is a part step' });
+  if (step.role !== undefined) ctx.addIssue({ code: 'custom', path: at('role'), message: 'the daemon runs a plugin step: it has no role' });
+  if (step.instructions !== '') ctx.addIssue({ code: 'custom', path: at('instructions'), message: 'a plugin step takes no instructions' });
+  for (const key of ['backend', 'model', 'fallbackBackend', 'fallbackModel'] as const) {
+    if (step[key] !== undefined) ctx.addIssue({ code: 'custom', path: at(key), message: 'a plugin step takes no model' });
+  }
+  if (step.onFail !== undefined) ctx.addIssue({ code: 'custom', path: at('onFail'), message: 'only a wait_checks or wait_remote_review step has onFail' });
+}
+
+/**
+ * The plugin steps come after every part step, and a pipeline ends its job
+ * either on the forge (the GitHub steps) or on plugin steps, not both: the
+ * GitHub steps follow the pull request landing, which knows nothing of a
+ * plugin step, so one ordering of the two could not be kept.
+ */
+function pluginOrderIssues(steps: readonly StepOutput[], ctx: IssueSink): void {
+  let seenPlugin = false;
+  const github = steps.some((s) => isGithubStepKind(s.kind));
+  steps.forEach((step, i) => {
+    if (isPluginStepKind(step.kind)) {
+      if (!seenPlugin && github) {
+        ctx.addIssue({ code: 'custom', path: ['steps', i, 'kind'], message: 'a pipeline with GitHub steps has no plugin step' });
+      }
+      seenPlugin = true;
+    } else if (seenPlugin && step.scope === 'part') {
+      ctx.addIssue({ code: 'custom', path: ['steps', i, 'kind'], message: 'the plugin steps come after every part step' });
+    }
+  });
+}
 type IssueSink = { addIssue: (issue: { code: 'custom'; path: (string | number)[]; message: string }) => void };
 
 /** What one step must be on its own regarding the GitHub steps: a chain step
@@ -325,6 +508,7 @@ type IssueSink = { addIssue: (issue: { code: 'custom'; path: (string | number)[]
  *  declared, with only the settings its runner reads. */
 function githubStepIssues(step: StepOutput, i: number, ctx: IssueSink): void {
   const at = (...rest: (string | number)[]) => ['steps', i, ...rest];
+  if (isPluginStepKind(step.kind)) return;
   if (!isGithubStepKind(step.kind)) {
     if (step.role === undefined) ctx.addIssue({ code: 'custom', path: at('role'), message: 'the step needs the project role whose agent runs it' });
     if (step.onFail !== undefined) ctx.addIssue({ code: 'custom', path: at('onFail'), message: 'only a wait_checks or wait_remote_review step has onFail' });
@@ -388,6 +572,11 @@ export type PipelineDefinition = z.output<typeof pipelineDefinitionSchema>;
 export type PipelineStep = z.output<typeof pipelineStepSchema>;
 export type OutputField = z.output<typeof fieldSchema>;
 export type StepProof = z.output<typeof proofSchema>;
+export type PluginStepProof = z.output<typeof pluginProofSchema>;
+
+export function isPluginProof(proof: StepProof): proof is PluginStepProof {
+  return isNamespaced(proof.id);
+}
 
 /** The GitHub steps of a definition, by kind (each absent when it has none). */
 export function githubSteps(def: Pick<PipelineDefinition, 'steps'>): Partial<Record<GithubStepKind, PipelineStep>> {
@@ -399,6 +588,12 @@ export function githubSteps(def: Pick<PipelineDefinition, 'steps'>): Partial<Rec
 /** Does the pipeline land its job through a pull request (`open_pr`)? */
 export function opensPullRequest(def: { steps: readonly { kind: string }[] }): boolean {
   return def.steps.some((s) => s.kind === 'open_pr');
+}
+
+/** The remote-writing step ids a person allowed (`remoteWritesSchema.steps`). */
+export function coveredRemoteSteps(def: Pick<PipelineDefinition, 'steps' | 'remoteWrites'>): string[] {
+  if (!def.remoteWrites) return [];
+  return def.remoteWrites.steps ?? def.steps.filter((s) => s.kind === 'open_pr').map((s) => s.id);
 }
 
 /** Does the step wait for a person's approval once its other proofs pass? */

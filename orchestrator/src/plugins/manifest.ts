@@ -154,12 +154,25 @@ import { reservedRouteSegment } from './reserved-routes.js';
  * `team` must declare 21, so a host 20 refuses it instead of installing a
  * plugin that does nothing. The same wave opens the `kanban.pipeline.editor`
  * slot, the editor of the Kanban pipelines (`usePipelineEditor`): a manifest
- * naming it must declare 21.
+ * naming it must declare 21. And `ctx.kanban.pipelines` (the Kanban pipelines
+ * a plugin owns, the step kinds and proofs it contributes) and `ctx.approvals`
+ * (the pending approvals of the caller's chains), under `kanban-pipelines:read`
+ * / `:write` / `:extend` and `approvals:read`, with the events
+ * `kanban_pipeline_*` and `approval_*`: a manifest declaring one of these
+ * permissions must declare 21.
  */
 export const PLUGIN_API_VERSION = 21;
 
 /** First contract that knows `ctx.fetchPublicImage` and the `http:public-images` permission. */
 export const PUBLIC_IMAGES_API_VERSION = 20;
+
+/** First contract that knows `ctx.kanban.pipelines`, `ctx.approvals` and their permissions. */
+export const KANBAN_PIPELINES_API_VERSION = 21;
+
+/** The permissions of {@link KANBAN_PIPELINES_API_VERSION}. */
+const KANBAN_PIPELINE_PERMISSIONS: readonly string[] = [
+  'kanban-pipelines:read', 'kanban-pipelines:write', 'kanban-pipelines:extend', 'approvals:read',
+];
 
 /** First contract that knows the `team` kind and the `timon.team` block. */
 export const TEAM_API_VERSION = 21;
@@ -357,6 +370,12 @@ export const PLUGIN_PERMISSIONS = [
   'forge:propose',
   // API 20 — images from any public host (`ctx.fetchPublicImage`). Sensitive.
   'http:public-images',
+  // API 21 — Kanban pipelines and approvals (`ctx.kanban.pipelines`,
+  // `ctx.approvals`). Never implied by the legacy `pipelines:*`.
+  'kanban-pipelines:read',
+  'kanban-pipelines:write',
+  'kanban-pipelines:extend',
+  'approvals:read',
 ] as const;
 export type PluginPermission = (typeof PLUGIN_PERMISSIONS)[number];
 
@@ -432,6 +451,8 @@ export const SENSITIVE_PLUGIN_PERMISSIONS = Object.freeze([
   'forge:read', // a project's issues and pull requests, read with the project's GitHub account, private repositories included
   'forge:propose', // puts a public comment, to be published under the project's GitHub account, before a person
   'http:public-images', // GETs any public host with no allowlist: the URL it asks for is seen by that host
+  'kanban-pipelines:write', // writes pipelines, which decide what runs unattended after every task
+  'kanban-pipelines:extend', // its step kinds run in the daemon on every job whose pipeline names them
 ] as const satisfies readonly PluginPermission[]);
 
 /**
@@ -487,6 +508,8 @@ export const ORDINARY_PLUGIN_PERMISSIONS = Object.freeze([
   'docs:read', // the public documentation, which anyone reads on docs.timon-ai.com
   'license:read', // the edition, `lite` or `expert`, and nothing of the licence itself
   'users:read', // lets the plugin check the caller's `users:read` right; it reads nothing itself
+  'kanban-pipelines:read', // the built-in pipelines and the plugin's own
+  'approvals:read', // the pending approvals of the caller's chains, ids and step names only
 ] as const satisfies readonly PluginPermission[]);
 
 export function isPluginPermission(value: string): value is PluginPermission {
@@ -1230,6 +1253,11 @@ export function readManifest(
   // `ctx.fetchPublicImage` is contract 20: a manifest written for an older one cannot know it.
   if (manifest.permissions.includes('http:public-images') && manifest.apiVersion < PUBLIC_IMAGES_API_VERSION) {
     return fail('manifest', `permission \`http:public-images\` needs \`apiVersion: ${PUBLIC_IMAGES_API_VERSION}\` or later`);
+  }
+  // `ctx.kanban.pipelines` and `ctx.approvals` are contract 21.
+  const kanbanPipelines = manifest.permissions.find((permission) => KANBAN_PIPELINE_PERMISSIONS.includes(permission));
+  if (kanbanPipelines && manifest.apiVersion < KANBAN_PIPELINES_API_VERSION) {
+    return fail('manifest', `permission \`${kanbanPipelines}\` needs \`apiVersion: ${KANBAN_PIPELINES_API_VERSION}\` or later`);
   }
   // A format other than `standard` is contract 8: a daemon that predates it
   // refuses the manifest on its apiVersion, with a message naming the cause.

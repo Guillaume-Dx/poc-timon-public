@@ -20,14 +20,16 @@ import { t } from '@/lib/i18n';
 import { cn } from '@/lib/utils';
 import type { PipelineEditorValue } from './pipeline-editor-context';
 import {
-  APPROVAL_PROOF, canAddApproval, ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableGithubKinds, insertableKinds, insertGithubStep, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS,
+  APPROVAL_PROOF, canAddApproval, ENUM_VALUE, FIELD_TYPES, failTargets, fieldOfType, insertableJobKinds, insertableKinds, insertGithubStep,
+  insertPluginStep, insertStep, MAX_INSTRUCTIONS_LENGTH, MAX_ITERATIONS, setStepConfig,
   MAX_OUTPUT_FIELDS, MAX_PROOFS, newProof, parseEnumValues, PROOF_FIELD_TYPE, proofFields, removeOutputField, removeProof,
   rolesFor, setOnFail, setOutputField, setPublicationApproval, setProof, setStepFallback, setStepModel, SLUG, stepIssues, uniqueFieldName, updateStep,
   type PipelineIssue, type ProofId,
 } from './pipeline-edit-model';
 import { hasApproval } from './pipeline-editor-model';
 import type {
-  GithubStepKind, KanbanPipelineView, PipelineFieldType, PipelineOutputField, PipelineStepKind, PipelineStepProof, PipelineStepView,
+  ChainStepKind, GithubStepKind, KanbanPipelineView, PipelineConfigValue, PipelineFieldType, PipelineOutputField, PipelineStepKind, PipelineStepProof,
+  PipelineStepView, PluginFieldView, PluginStepKindView,
 } from './pipeline-types';
 
 const SELECT = 'h-8 min-w-0 rounded-md border border-input bg-muted/40 px-2 text-[12.5px]';
@@ -66,7 +68,7 @@ export function InsertStepButton({
   const anchor = useRef<HTMLButtonElement>(null);
   const kinds = insertableKinds(pipeline.steps, afterId);
   if (editor.readOnly || !kinds.length) return null;
-  const insert = (kind: PipelineStepKind) => {
+  const insert = (kind: ChainStepKind) => {
     const next = insertStep(pipeline.steps, afterId, kind);
     editor.edit({ name: pipeline.name, steps: next.steps });
     editor.selectStep(next.id);
@@ -412,7 +414,8 @@ function ProofFieldSelect({
   enumValues: (field: string) => string[];
   onChange: (proof: PipelineStepProof) => void;
 }): ReactElement {
-  const fields = proofFields(step, draft.id);
+  // A plugin's proof is set in the plugin step's own section, never here.
+  const fields = draft.id === 'review_verdict' || draft.id === 'merged_sha' ? proofFields(step, draft.id) : [];
   return (
     <Labelled label={t('kanbanPipelines.edit.proofField')}>
       <select data-proof-field value={draft.field} className={SELECT}
@@ -553,9 +556,13 @@ export function TransitionFields({
 
 // ─── GitHub steps ────────────────────────────────────────────────────────
 
-/** The "+" after the part stack: the GitHub steps the job still lacks, in
- *  their order (`open_pr` first). Absent when none is missing. */
-export function AddGithubStepButton({
+/**
+ * The "+" after the part stack: the GitHub steps the job still lacks, in
+ * their order (`open_pr` first), and the step kinds plugins provide now, by
+ * their label. A pipeline ends its job on one family or the other, so one
+ * hides the other once a step of it is there. Absent when none is offered.
+ */
+export function AddJobStepButton({
   editor, pipeline, kindLabel,
 }: {
   editor: PipelineEditorValue;
@@ -564,14 +571,15 @@ export function AddGithubStepButton({
 }): ReactElement | null {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
-  const kinds = insertableGithubKinds(pipeline.steps);
-  if (editor.readOnly || !kinds.length) return null;
-  const insert = (kind: GithubStepKind) => {
-    const next = insertGithubStep(pipeline.steps, kind);
+  const { github, plugins } = insertableJobKinds(pipeline.steps, editor.extensions);
+  if (editor.readOnly || (!github.length && !plugins.length)) return null;
+  const done = (next: { steps: PipelineStepView[]; id: string }) => {
     editor.edit({ name: pipeline.name, steps: next.steps });
     editor.selectStep(next.id);
     setOpen(false);
   };
+  const insertGithub = (kind: GithubStepKind) => done(insertGithubStep(pipeline.steps, kind));
+  const insertPlugin = (view: PluginStepKindView) => done(insertPluginStep(pipeline.steps, view));
   return (
     <>
       <button
@@ -587,20 +595,126 @@ export function AddGithubStepButton({
       >
         <Plus className="size-3.5" aria-hidden />
       </button>
-      <AnchoredPopover open={open} onClose={() => setOpen(false)} anchorRef={anchor} align="start" width={260}
+      <AnchoredPopover open={open} onClose={() => setOpen(false)} anchorRef={anchor} align="start" width={280}
         label={t('kanbanPipelines.edit.addJobStep')}>
         <div className="flex flex-col gap-1 p-2">
           <p className="m-0 px-2 pb-1 text-[11.5px] text-muted-foreground">{t('kanbanPipelines.edit.addJobStepHint')}</p>
-          {kinds.map((kind) => (
-            <button key={kind} type="button" data-insert-kind={kind} onClick={() => insert(kind)}
+          {github.map((kind) => (
+            <button key={kind} type="button" data-insert-kind={kind} onClick={() => insertGithub(kind)}
               className="flex flex-col rounded-md px-2 py-1.5 text-left hover:bg-muted">
               <span className="text-[13px]">{kindLabel(kind)}</span>
               <span className="text-[11.5px] text-muted-foreground">{t(`kanbanPipelines.kindHelp.${kind}`)}</span>
             </button>
           ))}
+          {plugins.length > 0 && (
+            <p className="m-0 px-2 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground">
+              {t('kanbanPipelines.plugin.fromPlugins')}
+            </p>
+          )}
+          {plugins.map((view) => (
+            <button key={view.kind} type="button" data-insert-kind={view.kind} data-insert-plugin-kind={view.kind}
+              onClick={() => insertPlugin(view)} className="flex flex-col rounded-md px-2 py-1.5 text-left hover:bg-muted">
+              <span className="text-[13px]">{view.label}</span>
+              <span className="text-[11.5px] text-muted-foreground">
+                {view.description ?? t('kanbanPipelines.plugin.providedBy', { plugin: view.plugin_id })}
+              </span>
+            </button>
+          ))}
         </div>
       </AnchoredPopover>
     </>
+  );
+}
+
+/** A list setting in a text area: one item per line. */
+function linesOf(text: string): string[] {
+  return text.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+}
+
+/**
+ * One setting of a plugin step, drawn from the closed field vocabulary the
+ * plugin declared: never from the plugin's own markup.
+ */
+function PluginConfigInput({
+  name, field, value, onChange,
+}: {
+  name: string;
+  field: PluginFieldView;
+  value: PipelineConfigValue | undefined;
+  onChange: (value: PipelineConfigValue | undefined) => void;
+}): ReactElement {
+  const label = field.label ?? name;
+  const id = useId();
+  switch (field.type) {
+    case 'boolean':
+      return (
+        <label data-plugin-config={name} className="flex items-center justify-between gap-3 text-[12px]">
+          <span className="font-medium">{label}</span>
+          <input type="checkbox" checked={value === true} onChange={(e) => onChange(e.target.checked)} />
+        </label>
+      );
+    case 'enum':
+      return (
+        <Labelled label={label}>
+          <select data-plugin-config={name} value={typeof value === 'string' ? value : ''} className={SELECT}
+            onChange={(e) => onChange(e.target.value || undefined)}>
+            <option value="">{t(field.required ? 'kanbanPipelines.plugin.choose' : 'kanbanPipelines.plugin.none')}</option>
+            {(field.values ?? []).map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </Labelled>
+      );
+    case 'number':
+      return (
+        <Labelled label={label}>
+          <Input data-plugin-config={name} type="number" className="h-8 w-28 text-[12.5px]"
+            value={typeof value === 'number' ? String(value) : ''}
+            onChange={(e) => onChange(e.target.value === '' || !Number.isFinite(Number(e.target.value)) ? undefined : Number(e.target.value))} />
+        </Labelled>
+      );
+    case 'markdown':
+    case 'list':
+    case 'file_list':
+    case 'link_list': {
+      const list = field.type !== 'markdown';
+      const text = Array.isArray(value) ? value.join('\n') : typeof value === 'string' ? value : '';
+      return (
+        <div className="flex flex-col gap-1 text-[12px]">
+          <label htmlFor={id} className="font-medium">{label}</label>
+          <Textarea id={id} data-plugin-config={name} rows={3} className="text-[12.5px]" value={text}
+            placeholder={list ? t('kanbanPipelines.plugin.onePerLine') : undefined}
+            onChange={(e) => onChange(list ? linesOf(e.target.value) : e.target.value)} />
+        </div>
+      );
+    }
+    default:
+      return (
+        <div className="flex flex-col gap-1 text-[12px]">
+          <label htmlFor={id} className="font-medium">{label}</label>
+          <Input id={id} data-plugin-config={name} className="h-8 text-[12.5px]" value={typeof value === 'string' ? value : ''}
+            onChange={(e) => onChange(e.target.value)} />
+        </div>
+      );
+  }
+}
+
+/** The settings of a plugin step, as its kind declares them. */
+export function PluginConfigFields({
+  editor, pipeline, step, kind,
+}: { editor: PipelineEditorValue; pipeline: KanbanPipelineView; step: PipelineStepView; kind: PluginStepKindView }): ReactElement {
+  const patch = useStepPatch(editor, pipeline);
+  const fields = Object.entries(kind.config_fields);
+  if (!fields.length) return <p className="m-0 text-[12px] text-muted-foreground">{t('kanbanPipelines.plugin.noSettings')}</p>;
+  return (
+    <div className="flex flex-col gap-2">
+      {fields.map(([name, field]) => (
+        <div key={name} className="flex flex-col gap-1">
+          <PluginConfigInput name={name} field={field} value={step.config?.[name]}
+            onChange={(value) => patch(step.id, (s) => setStepConfig(s, name, value))} />
+          <IssueLines issues={stepIssues(editor.issues, pipeline.steps, step.id, [`config.${name}`])} />
+        </div>
+      ))}
+      <IssueLines issues={stepIssues(editor.issues, pipeline.steps, step.id, ['config']).filter((i) => i.path.length <= 3)} />
+    </div>
   );
 }
 

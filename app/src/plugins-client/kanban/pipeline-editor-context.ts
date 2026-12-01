@@ -15,7 +15,7 @@
 
 import { createContext, useContext } from 'react';
 import type { PipelineIssue } from './pipeline-edit-model';
-import type { KanbanPipelineView, PipelineStepView } from './pipeline-types';
+import type { KanbanPipelineView, PipelineExtensions, PipelineStepView } from './pipeline-types';
 
 export type PipelineEditorValue = {
   /** Built-ins first, in the daemon's order, then the account's own. */
@@ -35,6 +35,8 @@ export type PipelineEditorValue = {
   project: string | null;
   /** Role → the agent that runs it on `project`; empty without a project. */
   agents: Readonly<Record<string, string>>;
+  /** The step kinds and proofs plugins provide now; empty while unread. */
+  extensions: PipelineExtensions;
   /** The account may create, change and delete its pipelines
    *  (`kanban-pipelines:manage`); false while not known yet. */
   canEdit: boolean;

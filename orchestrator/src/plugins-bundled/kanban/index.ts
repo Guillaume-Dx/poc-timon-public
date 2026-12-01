@@ -20,6 +20,7 @@ import { startDispatcher } from '../../dispatcher.js';
 import { startTaskChain } from '../../task-chain.js';
 import { startWake } from '../../wake.js';
 import { startIntegrationPoller } from '../../integration-poller.js';
+import { startPluginJobSteps } from '../../plugin-job-steps.js';
 import { watchIssueOutcomes } from '../../issue-outcome.js';
 import { watchLocalLandings } from '../../local-landing.js';
 import { settingInt } from '../../settings.js';
@@ -94,6 +95,9 @@ export function apply(ctx: Context): void {
   // Learns when the pull request of a job is merged or closed; reaches the
   // network only while one is open.
   ctx.effect(() => startIntegrationPoller());
+  // Runs the plugin steps of a job once its parts are complete
+  // (`plugin-job-steps.ts`); holds its dependents until they pass.
+  ctx.effect(() => startPluginJobSteps());
   // A job of a project that merges locally lands when its `--landing local`
   // task is DONE, not through the forge.
   ctx.effect(() => watchLocalLandings());
