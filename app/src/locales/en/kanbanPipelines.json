@@ -156,7 +156,7 @@
       "terminalNote": "Reaching the end of this step releases the tasks that wait on the chain.",
       "approvalBack": "If changes are requested: back to {step} with their comment, at most {max} rounds, then the chain's first code task is blocked",
       "approvalForward": "If changes are requested: on to {step} with their comment",
-      "approvalWaits": "If changes are requested: the chain waits and its pilot is told, since the step has no way back to a code step"
+      "approvalWaits": "If changes are requested: the chain waits and its pilot is told, since the step has no way back to a code or review step"
     },
     "proofKind": {
       "review_verdict": "Verdict",

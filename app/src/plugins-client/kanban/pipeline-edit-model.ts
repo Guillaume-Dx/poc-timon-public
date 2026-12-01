@@ -165,11 +165,16 @@ export function updateStep(
   return steps.map((s) => (s.id === id ? patch(s) : s));
 }
 
-/** The earlier part steps a review may fail back to. */
+/** The earlier part steps a step may fail back to. A step a person approves
+ *  sends their requested changes to a code or review step only: a merge or a
+ *  doc again would not answer them (the daemon's schema refuses it). */
 export function failTargets(steps: readonly PipelineStepView[], id: string): PipelineStepView[] {
   const line = partLine(steps);
   const at = line.findIndex((s) => s.id === id);
-  return at < 0 ? [] : line.slice(0, at);
+  if (at < 0) return [];
+  const earlier = line.slice(0, at);
+  if (!line[at]!.proof.some((p) => p.id === APPROVAL_PROOF)) return earlier;
+  return earlier.filter((s) => s.kind === 'code' || s.kind === 'review');
 }
 
 // ── Models ─────────────────────────────────────────────────────────────────

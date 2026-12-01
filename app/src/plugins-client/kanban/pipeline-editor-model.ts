@@ -86,9 +86,9 @@ export function failGoesBack(pipeline: Pick<KanbanPipelineView, 'steps'>, step: 
  *  - `pass`: run (the next step is created, within the kinds' own rules);
  *  - `fail`: only a review fails, and its readable `changes_requested`
  *    verdict only ever creates a code step (the repair loop); a step a
- *    person approves fails too when they request changes, again only into a
- *    code step; a `fail` to any other step is skipped and the chain stops
- *    there;
+ *    person approves fails too when they request changes, into a code step
+ *    or a new review; a `fail` to any other step is skipped and the chain
+ *    stops there;
  *  - `timeout`: nothing in the daemon reads it yet.
  */
 export function transitionRuns(
@@ -100,7 +100,9 @@ export function transitionRuns(
   if (!target) return false;
   if (outcome === 'pass') return true;
   if (outcome === 'timeout') return false;
-  return (step.kind === 'review' || hasApproval(step)) && pipeline.steps.find((s) => s.id === target)?.kind === 'code';
+  const kind = pipeline.steps.find((s) => s.id === target)?.kind;
+  if (hasApproval(step)) return kind === 'code' || kind === 'review';
+  return step.kind === 'review' && kind === 'code';
 }
 
 /** Does a person approve the step once its other proofs pass? */
@@ -110,15 +112,16 @@ export function hasApproval(step: Pick<PipelineStepView, 'proof'>): boolean {
 
 /**
  * What the daemon does when the person approving the step requests changes:
- *  - `loop`: back to the code step its `fail` names, bounded by `maxIterations`;
- *  - `forward`: on to a code step placed after it;
- *  - `waits`: no `fail` into a code step: the chain waits, and its pilot is told.
+ *  - `loop`: back to the code or review step its `fail` names, bounded by
+ *    `maxIterations`;
+ *  - `forward`: on to a code or review step placed after it;
+ *  - `waits`: no `fail` into one of them: the chain waits, and its pilot is told.
  */
 export type ApprovalOtherwise = 'loop' | 'forward' | 'waits';
 
 export function approvalOtherwise(pipeline: Pick<KanbanPipelineView, 'steps'>, step: PipelineStepView): ApprovalOtherwise {
   const target = step.on.fail ? pipeline.steps.find((s) => s.id === step.on.fail) : undefined;
-  if (target?.kind !== 'code') return 'waits';
+  if (target?.kind !== 'code' && target?.kind !== 'review') return 'waits';
   return failGoesBack(pipeline, step) ? 'loop' : 'forward';
 }
 

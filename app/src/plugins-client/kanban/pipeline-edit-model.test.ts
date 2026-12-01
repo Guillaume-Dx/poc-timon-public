@@ -224,3 +224,25 @@ test('an approval reads no field: offered once per part step, the daemon accepts
   assert.equal(transitionRuns({ steps: [code, merge] }, merge, 'fail'), true);
   assert.equal(transitionRuns({ steps: [code, { ...merge, proof: [] }] }, { ...merge, proof: [] }, 'fail'), false);
 });
+
+test('a step a person approves offers only code and review steps to send changes back to', async () => {
+  const { APPROVAL_PROOF, setProof } = await import('./pipeline-edit-model');
+  const { approvalOtherwise, transitionRuns } = await import('./pipeline-editor-model');
+  const schema = await daemonSchema();
+  let steps = newPipelineDraft('Mine').steps;
+  for (const kind of ['review', 'merge', 'doc'] as const) steps = insertStep(steps, steps.at(-1)!.id, kind).steps;
+  const merge = steps.find((s) => s.kind === 'merge');
+  const doc = steps.find((s) => s.kind === 'doc');
+  assert.ok(merge && doc, 'the draft has a merge and a doc');
+  const approvedDoc = setProof(doc, doc.proof.length, { id: APPROVAL_PROOF });
+  const line = steps.map((s) => (s.id === doc.id ? approvedDoc : s));
+  assert.deepEqual(failTargets(line, doc.id).map((s) => s.kind), ['code', 'review'], 'no merge again');
+  assert.ok(failTargets(steps, doc.id).some((s) => s.kind === 'merge'), 'without an approval every earlier step stays offered');
+
+  // A merge sent back to its review: the daemon runs it, and accepts it.
+  const approvedMerge = { ...setProof(merge, merge.proof.length, { id: APPROVAL_PROOF }), on: { ...merge.on, fail: steps.find((s) => s.kind === 'review')!.id } };
+  const pipeline = { steps: steps.map((s) => (s.id === merge.id ? approvedMerge : s)) };
+  assert.equal(transitionRuns(pipeline, approvedMerge, 'fail'), true);
+  assert.equal(approvalOtherwise(pipeline, approvedMerge), 'loop');
+  accepted(schema, pipeline.steps);
+});
