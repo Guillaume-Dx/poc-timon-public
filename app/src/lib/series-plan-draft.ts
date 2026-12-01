@@ -52,8 +52,10 @@ const MODES: Record<SeriesPlanMode, true> = {
   'kanban-code-self': true,
   'kanban-code-group': true,
 };
-const ROLES: Record<SeriesPlanRole, true> = { orchestrator: true, mission: true, code: true, review: true, merge: true, doc: true };
-const GROUP_ROLES: Record<SeriesPlanGroupRole, true> = { code: true, review: true, merge: true, doc: true };
+const ROLES: Record<SeriesPlanRole, true> = {
+  orchestrator: true, mission: true, code: true, review: true, merge: true, doc: true, research: true, chore: true,
+};
+const GROUP_ROLES: Record<SeriesPlanGroupRole, true> = { code: true, review: true, merge: true, doc: true, research: true, chore: true };
 /** A Kanban pipeline id as the daemon writes one. */
 const PIPELINE_ID = /^[a-z][a-z0-9_-]{0,39}$/;
 function isPipelineId(value: unknown): value is string {

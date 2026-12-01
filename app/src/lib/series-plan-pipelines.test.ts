@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   answerPipelines, groupPipelineChoices, groupPipelinesAllowed, planChain, planGroupRoles, planMode, planPipelineOptions,
-  planRoles, resolvePlanPipeline, stepModels, whereOfMode, type PlanPipelineOption,
+  planRoleBindings, planRoles, resolvePlanPipeline, stepDefault, whereOfMode, type PlanPipelineOption,
 } from './series-plan-pipelines';
 import type { KanbanPipelineView, PipelineStepView } from '@/plugins-client/kanban/pipeline-types';
 
@@ -61,16 +61,60 @@ test('the roles follow the agent steps of the chosen pipeline; a built-in keeps 
 
 test('the rows are pre-filled from the models the steps set', () => {
   const ui = byId('ui-flow');
-  assert.deepEqual(stepModels(ui, 'review'), {
-    main: { backend: 'claude', model: 'opus' },
-    fallback: { backend: 'codex', model: 'gpt-5.5' },
-  });
+  assert.deepEqual(stepDefault(ui, 'review', 'main'), { type: 'pair', pair: { backend: 'claude', model: 'opus' } });
+  assert.deepEqual(stepDefault(ui, 'review', 'fallback'), { type: 'pair', pair: { backend: 'codex', model: 'gpt-5.5' } });
   // A model without its backend rides on the backend that runs the step.
-  assert.deepEqual(stepModels(ui, 'code', 'claude'), { main: { backend: 'claude', model: 'sonnet' } });
-  assert.deepEqual(stepModels(ui, 'code'), {});
-  assert.deepEqual(stepModels(ui, 'merge'), {});
-  const none: PlanPipelineOption = { ...ui, steps: [step({ id: 'code', kind: 'code', fallbackBackend: 'none' })] };
-  assert.deepEqual(stepModels(none, 'code'), {});
+  assert.deepEqual(stepDefault(ui, 'code', 'main', 'claude'), { type: 'pair', pair: { backend: 'claude', model: 'sonnet' } });
+  assert.deepEqual(stepDefault(ui, 'code', 'main'), { type: 'model', model: 'sonnet' });
+  assert.equal(stepDefault(ui, 'code', 'fallback'), undefined);
+  assert.equal(stepDefault(ui, 'merge', 'main'), undefined);
+  assert.equal(stepDefault(null, 'code', 'main'), undefined);
+});
+
+test('a fallback the pipeline turns off, or names by its backend alone, is said as such', () => {
+  const off: PlanPipelineOption = { id: 'off', name: 'Off', builtin: false, steps: [
+    step({ id: 'code', kind: 'code', fallbackBackend: 'none' }),
+    step({ id: 'review', kind: 'review', backend: 'codex', fallbackBackend: 'claude' }),
+  ] };
+  assert.deepEqual(stepDefault(off, 'code', 'fallback'), { type: 'none' });
+  assert.deepEqual(stepDefault(off, 'review', 'fallback'), { type: 'backend', backend: 'claude' });
+  assert.deepEqual(stepDefault(off, 'review', 'main'), { type: 'backend', backend: 'codex' });
+});
+
+test('the rows follow the project role each step runs on, as the dispatcher reads it', () => {
+  const onMerge: PlanPipelineOption = { id: 'on-merge', name: 'On merge', builtin: false, steps: [
+    step({ id: 'code', kind: 'code' }),
+    step({ id: 'review', kind: 'review', role: 'merge', model: 'opus' }),
+    step({ id: 'merge', kind: 'merge', model: 'haiku' }),
+  ] };
+  // The review step runs on `merge`: no reviewer row, one merger row for both.
+  assert.deepEqual(planRoles('kanban', onMerge), ['orchestrator', 'code', 'merge']);
+  assert.deepEqual(planRoleBindings(onMerge).map((b) => [b.role, b.steps.map((s) => s.kind)]), [['code', ['code']], ['merge', ['review', 'merge']]]);
+  // Two steps sharing a role with different models: each is said.
+  assert.deepEqual(stepDefault(onMerge, 'merge', 'main', 'claude'), {
+    type: 'mixed',
+    steps: [
+      { kind: 'review', value: { type: 'pair', pair: { backend: 'claude', model: 'opus' } } },
+      { kind: 'merge', value: { type: 'pair', pair: { backend: 'claude', model: 'haiku' } } },
+    ],
+  });
+  // Steps that agree read as one value.
+  const agree: PlanPipelineOption = { ...onMerge, steps: onMerge.steps.map((s) => (s.kind === 'code' ? s : { ...s, model: 'opus' })) };
+  assert.deepEqual(stepDefault(agree, 'merge', 'main', 'claude'), { type: 'pair', pair: { backend: 'claude', model: 'opus' } });
+
+  const research: PlanPipelineOption = { id: 'r', name: 'R', builtin: false, steps: [
+    step({ id: 'code', kind: 'code', role: 'research', model: 'gpt-5.5', backend: 'codex' }),
+    // Not a task type: the step runs on its kind, as `stepRoleOf` says.
+    step({ id: 'review', kind: 'review', role: 'security' }),
+    // Created by the pilot: on its kind, and its models are not read.
+    step({ id: 'doc', kind: 'doc', role: 'merge', scope: 'job', createdBy: 'pilot', model: 'ignored' }),
+  ] };
+  assert.deepEqual(planRoles('kanban', research), ['orchestrator', 'review', 'doc', 'research']);
+  assert.deepEqual(planGroupRoles('kanban', byId('full'), research), ['review', 'doc', 'research']);
+  assert.deepEqual(stepDefault(research, 'research', 'main'), { type: 'pair', pair: { backend: 'codex', model: 'gpt-5.5' } });
+  assert.equal(stepDefault(research, 'doc', 'main'), undefined);
+  // A built-in the daemon did not list keeps one row per kind.
+  assert.deepEqual(planRoleBindings(byId('full')).map((b) => b.role), ['code', 'review', 'merge', 'doc']);
 });
 
 test('a group may follow another pipeline only where each part is a chain of its own', () => {

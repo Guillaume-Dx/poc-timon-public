@@ -35,7 +35,13 @@ export const ROLES_BY_MODE: Readonly<Record<SeriesPlanMode, readonly SeriesPlanR
   'kanban-code-group': ['orchestrator', 'code', 'merge', 'doc'],
 };
 
-const GROUP_ROLES: readonly SeriesPlanGroupRole[] = ['code', 'review', 'merge', 'doc'];
+/** The daemon's `SERIES_PLAN_GROUP_ROLES`: every task type, the project roles
+ *  a step may run on. */
+const GROUP_ROLES: readonly SeriesPlanGroupRole[] = ['code', 'review', 'merge', 'doc', 'research', 'chore'];
+
+function isTaskRole(value: string | undefined): value is SeriesPlanGroupRole {
+  return (GROUP_ROLES as readonly string[]).includes(value ?? '');
+}
 
 function isGroupRole(role: SeriesPlanRole): role is SeriesPlanGroupRole {
   return (GROUP_ROLES as readonly string[]).includes(role);
@@ -121,11 +127,47 @@ export function planChain(option: PlanPipelineOption): { part: PlanChainStep[]; 
   };
 }
 
-/** The group roles a pipeline's steps run, in the card's order. */
+/** One step kind that runs on a role, and the step behind it (none when the
+ *  daemon chains no step of that kind: its task reads no step models). */
+export type PlanRoleStep = { kind: PipelineStepKind; step: PipelineStepView | null };
+
+/** One project role a pipeline runs on, with the steps that run on it. */
+export type PlanRoleBinding = { role: SeriesPlanGroupRole; steps: PlanRoleStep[] };
+
+/**
+ * The project roles a pipeline's steps run on, as the dispatcher resolves them
+ * (`stepRoleOf`, `taskRoleOf`): the role a step the daemon chains declares
+ * when it is a task type, else its kind. The daemon chains the first part
+ * step of each kind; any other step (once per job, created by the pilot) runs
+ * on the role of its kind. Mirrors `pipelineRoleBindings` in
+ * `orchestrator/src/series-plan.ts`, in the card's order.
+ */
+export function planRoleBindings(option: PlanPipelineOption): PlanRoleBinding[] {
+  const byRole = new Map<SeriesPlanGroupRole, PlanRoleStep[]>();
+  const add = (role: SeriesPlanGroupRole, entry: PlanRoleStep) => {
+    const list = byRole.get(role) ?? [];
+    if (list.some((s) => s.kind === entry.kind)) return;
+    list.push(entry);
+    byRole.set(role, list);
+  };
+  if (option.steps.length === 0) {
+    // A built-in the daemon's list did not give: its chain, each on its kind.
+    const chain = planChain(option);
+    for (const { kind } of [...chain.part, ...chain.job]) add(kind, { kind, step: null });
+  }
+  for (const step of option.steps) {
+    const chained = option.steps.find((s) => s.kind === step.kind && s.scope === 'part' && s.createdBy === 'daemon') === step;
+    add(chained && isTaskRole(step.role) ? step.role : step.kind, { kind: step.kind, step: chained ? step : null });
+  }
+  return GROUP_ROLES.flatMap((role) => {
+    const steps = byRole.get(role);
+    return steps ? [{ role, steps }] : [];
+  });
+}
+
+/** The group roles a pipeline's steps run on, in the card's order. */
 function stepRoles(option: PlanPipelineOption): SeriesPlanGroupRole[] {
-  const chain = planChain(option);
-  const kinds = new Set([...chain.part, ...chain.job].map((s) => s.kind));
-  return GROUP_ROLES.filter((role) => kinds.has(role));
+  return planRoleBindings(option).map((binding) => binding.role);
 }
 
 /**
@@ -161,21 +203,55 @@ export function groupPipelineChoices(options: readonly PlanPipelineOption[]): Pl
   return options.filter((o) => o.id !== 'code-group');
 }
 
-/** The models a pipeline's step sets for a role, as the card's cells hold
- *  them. A model without its backend rides on the backend that runs the step
- *  (`fallbackBackend`), so it is drawn with it; `none` sets no fallback. */
-export function stepModels(
-  option: PlanPipelineOption | null, role: SeriesPlanRole, fallbackBackend?: string,
-): { main?: ModelPick; fallback?: ModelPick } {
-  const step = option?.steps.find((s) => s.kind === role);
-  if (!step) return {};
-  const out: { main?: ModelPick; fallback?: ModelPick } = {};
-  const backend = step.backend ?? fallbackBackend;
-  if (step.model && backend) out.main = { backend, model: step.model };
-  if (step.fallbackBackend && step.fallbackBackend !== 'none' && step.fallbackModel) {
-    out.fallback = { backend: step.fallbackBackend, model: step.fallbackModel };
+/**
+ * What the pipeline already sets for a cell of a role, as the card draws it:
+ * a pair; a backend alone (its default model); a model alone (the backend that
+ * runs the step); `none`, a fallback the pipeline turns off; or `mixed`, when
+ * the steps sharing the role set different things, each said. Absent: the
+ * pipeline sets nothing there, and the role's own setting applies.
+ */
+export type StepDefault =
+  | { type: 'pair'; pair: ModelPick }
+  | { type: 'backend'; backend: string }
+  | { type: 'model'; model: string }
+  | { type: 'none' }
+  | { type: 'mixed'; steps: Array<{ kind: PipelineStepKind; value: StepDefault | null }> };
+
+type PlainStepDefault = Exclude<StepDefault, { type: 'mixed' }>;
+
+function cellOf(step: PipelineStepView | null, column: 'main' | 'fallback', roleBackend: string | undefined): PlainStepDefault | null {
+  if (!step) return null;
+  if (column === 'main') {
+    const backend = step.backend ?? roleBackend;
+    if (step.model && backend) return { type: 'pair', pair: { backend, model: step.model } };
+    if (step.model) return { type: 'model', model: step.model };
+    return step.backend ? { type: 'backend', backend: step.backend } : null;
   }
-  return out;
+  if (step.fallbackBackend === 'none') return { type: 'none' };
+  if (step.fallbackBackend && step.fallbackModel) return { type: 'pair', pair: { backend: step.fallbackBackend, model: step.fallbackModel } };
+  return step.fallbackBackend ? { type: 'backend', backend: step.fallbackBackend } : null;
+}
+
+/**
+ * The pipeline's setting for one cell of `role`: the steps that run on the
+ * role, read as the dispatcher reads them (a step's models sit below the
+ * series setting, a step's `none` turns its fallback off). `roleBackend`: the
+ * backend a model without one rides on, the role's own today.
+ */
+export function stepDefault(
+  option: PlanPipelineOption | null,
+  role: SeriesPlanRole,
+  column: 'main' | 'fallback',
+  roleBackend?: string,
+): StepDefault | undefined {
+  if (!option) return undefined;
+  const binding = planRoleBindings(option).find((b) => b.role === role);
+  if (!binding) return undefined;
+  const cells = binding.steps.map((s) => ({ kind: s.kind, value: cellOf(s.step, column, roleBackend) }));
+  if (cells.every((c) => c.value === null)) return undefined;
+  const first = JSON.stringify(cells[0]!.value);
+  if (cells.every((c) => JSON.stringify(c.value) === first)) return cells[0]!.value!;
+  return { type: 'mixed', steps: cells };
 }
 
 /** A pipeline named by a draft (or a plan) that the list no longer has:

@@ -843,8 +843,8 @@ const LISTED = [
   ] },
 ];
 
-async function withPipelines<T>(run: () => Promise<T>): Promise<T> {
-  pipelinesRoute = () => Response.json({ pipelines: LISTED });
+async function withPipelines<T>(run: () => Promise<T>, listed: readonly unknown[] = LISTED): Promise<T> {
+  pipelinesRoute = () => Response.json({ pipelines: listed });
   try { return await run(); } finally { pipelinesRoute = () => new Response(null, { status: 404 }); }
 }
 
@@ -982,4 +982,111 @@ test('"View cycle" opens the editor on the pipeline, in the project of the job',
     assert.equal(link.getAttribute('target'), '_blank');
     assert.ok(whatHappens().includes('The pilot wraps up when every part has ended, and merges the job into main.'));
   } finally { await r.unmount(); }
+});
+
+/* ── The plan's own proposal, and what a pipeline says of a cell ── */
+
+test('the card opens on the pipelines the plan proposed, its groups included; a draft wins over them', async () => {
+  await withPipelines(async () => {
+    const form: SeriesPlanFormPayload = { ...grouped, pipeline: 'ui-flow', group_pipelines: { simple: 'code-self' } };
+    const r = await mount(form);
+    try {
+      await r.until(() => pipelineRow('ui-flow') !== null, 'the account\'s pipelines to be listed');
+      assert.equal(pipelineButton('ui-flow').getAttribute('aria-pressed'), 'true');
+      assert.match(r.headers()[0]!.textContent!, /follows Code and self-merge/);
+      await r.launch();
+      assert.equal(r.answers[0]!.pipeline, 'ui-flow');
+      assert.equal(r.answers[0]!.mode, 'kanban-full');
+      assert.deepEqual(r.answers[0]!.groups, { simple: { pipeline: 'code-self' } });
+    } finally { await r.unmount(); }
+
+    // The person's own choice, kept for the session, is what reopens.
+    const storage = tabStorage();
+    const { seriesPlanDraftKey } = await import('./series-plan-draft');
+    storage.setItem(seriesPlanDraftKey('m10', form), JSON.stringify({
+      mode: 'kanban-code-group', picks: {}, groupPicks: {}, groupCustom: {}, note: '',
+    }));
+    const again = await mount(form, { missionId: 'm10', storage });
+    try {
+      assert.equal(pipelineButton('code-group').getAttribute('aria-pressed'), 'true');
+    } finally { await again.unmount(); }
+  });
+});
+
+test('a proposed pipeline the list does not have falls back to full, and says so', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }], pipeline: 'gone-flow' });
+    try {
+      await r.until(() => document.querySelector('[data-testid="plan-pipeline-missing"]') !== null, 'the missing pipeline to be said');
+      assert.equal(pipelineButton('full').getAttribute('aria-pressed'), 'true');
+      await r.launch();
+      assert.deepEqual(r.answers[0], { mode: 'kanban-full', roles: {}, note: undefined });
+    } finally { await r.unmount(); }
+  });
+});
+
+/** A pipeline whose code step turns its fallback off, and whose review step
+ *  names a fallback backend without a model. */
+const QUIET = {
+  id: 'quiet', name: 'Quiet', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' }, fallbackBackend: 'none' }),
+    step({ id: 'review', kind: 'review', role: 'review', on: { fail: 'code' }, terminal: true, fallbackBackend: 'codex' }),
+  ],
+};
+
+test('a fallback the pipeline turns off, or names by its backend alone, reads as such in the general and the group rows', async () => {
+  await withPipelines(async () => {
+    const r = await mount({
+      ...grouped,
+      defaults: { code: { model: 'claude / sonnet', fallback: 'codex / gpt-5.5' }, review: { model: 'claude / opus', fallback: 'claude / sonnet' } },
+    });
+    try {
+      await r.until(() => pipelineRow('quiet') !== null, 'the account\'s pipelines to be listed');
+      await r.click(pipelineButton('quiet'));
+      const general = document.querySelector('[data-testid="plan-models"]')!;
+      const fallbacks = r.pickersIn(general).filter((p) => p.title === 'Fallback if the primary model runs out of quota');
+      // Orchestrator, coder, reviewer: the project's defaults are not what applies.
+      assert.equal(fallbacks[1]!.textContent, 'no fallback (set by the pipeline)');
+      assert.equal(fallbacks[2]!.textContent, 'Codex, its default model (from the pipeline)');
+      assert.doesNotMatch(fallbacks[1]!.textContent!, /GPT-5\.5/);
+
+      // A group that follows the general settings reads the same values.
+      const header = r.headers()[0]!;
+      await r.click(header);
+      const text = r.panel(header)!.textContent!;
+      assert.match(text, /no fallback \(set by the pipeline\)/);
+      assert.match(text, /Codex, its default model \(from the pipeline\)/);
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.roles, {});
+    } finally { await r.unmount(); }
+  }, [...LISTED, QUIET]);
+});
+
+/** Its review step runs on the `merge` project role, as does its merge step,
+ *  each on its own model. */
+const ON_MERGE = {
+  id: 'on-merge', name: 'On merge', version: 1, builtin: false, owner_user_id: 'u1', created_at: 1, updated_at: 2, steps: [
+    step({ id: 'code', kind: 'code', role: 'code', on: { pass: 'review' } }),
+    step({ id: 'review', kind: 'review', role: 'merge', on: { pass: 'merge', fail: 'code' }, backend: 'claude', model: 'opus' }),
+    step({ id: 'merge', kind: 'merge', role: 'merge', terminal: true, backend: 'claude', model: 'sonnet' }),
+  ],
+};
+
+test('the rows follow the project role each step runs on; steps sharing it are each said', async () => {
+  await withPipelines(async () => {
+    const r = await mount({ kind: 'series_plan', chantier: 'Job', volets: [{ title: 'A' }] });
+    try {
+      await r.until(() => pipelineRow('on-merge') !== null, 'the account\'s pipelines to be listed');
+      await r.click(pipelineButton('on-merge'));
+      const general = document.querySelector('[data-testid="plan-models"]')!;
+      assert.match(general.textContent!, /Merger/);
+      assert.doesNotMatch(general.textContent!, /Reviewer/);
+      const mains = r.pickersIn(general).filter((p) => p.title === 'Primary model');
+      assert.equal(mains.length, 2); // coder, merger
+      assert.equal(mains[1]!.textContent, 'per step (from the pipeline): Review: Opus, Merge: Sonnet');
+      await r.choose(mains[1]!, 'Opus');
+      await r.launch();
+      assert.deepEqual(r.answers[0]!.roles, { merge: { backend: 'claude', model: 'opus' } });
+    } finally { await r.unmount(); }
+  }, [...LISTED, ON_MERGE]);
 });

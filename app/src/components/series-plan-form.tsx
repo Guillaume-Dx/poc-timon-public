@@ -30,7 +30,7 @@ import type { LucideIcon } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { ModelPickerPopover, type ModelPick } from '@/components/model-picker';
 import { BrandMark } from '@/components/brand-mark';
-import { PlanPresetBar, PresetSaveButton, type PresetColumn } from '@/components/series-plan-presets';
+import { PlanPresetBar, PresetSaveButton, type PresetColumn, type PresetPipelines } from '@/components/series-plan-presets';
 import { cn } from '@/lib/utils';
 import {
   backendLabel, backendLimits, modelLabel, useBackendCatalog, vendorLabel,
@@ -44,8 +44,8 @@ import {
 } from '@/lib/series-plan-draft';
 import {
   answerPipelines, DEFAULT_PLAN_PIPELINE, groupPipelineChoices, isBuiltinPlanPipeline, groupPipelinesAllowed, planChain, planGroupRoles,
-  planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepModels, whereOfMode,
-  type PlanPipelineOption, type PlanWhere,
+  planMode, planPipelineOptions, planRoles, resolvePlanPipeline, stepDefault, whereOfMode,
+  type PlanPipelineOption, type PlanWhere, type StepDefault,
 } from '@/lib/series-plan-pipelines';
 import { listKanbanPipelines } from '@/plugins-client/kanban/pipeline-api';
 import type { KanbanPipelineView } from '@/plugins-client/kanban/pipeline-types';
@@ -63,7 +63,9 @@ export type SeriesPlanMode =
   | 'kanban-code-self'
   | 'kanban-code-group';
 
-export type SeriesPlanRole = 'orchestrator' | 'mission' | 'code' | 'review' | 'merge' | 'doc';
+/** `research` and `chore`: only for a step of a pipeline of the person's own
+ *  that runs on that project role. */
+export type SeriesPlanRole = 'orchestrator' | 'mission' | 'code' | 'review' | 'merge' | 'doc' | 'research' | 'chore';
 
 /** `group`: a short name the agent offers when the parts differ in
  *  difficulty. The form then offers model settings PER GROUP, the general
@@ -72,8 +74,8 @@ export type SeriesPlanVolet = { title: string; description?: string; group?: str
 
 /** The roles a GROUP can set: those that are task types. `orchestrator` and
  *  `mission` pilot the whole series, they stay global. */
-export type SeriesPlanGroupRole = 'code' | 'review' | 'merge' | 'doc';
-const GROUP_ROLES: readonly SeriesPlanGroupRole[] = ['code', 'review', 'merge', 'doc'];
+export type SeriesPlanGroupRole = 'code' | 'review' | 'merge' | 'doc' | 'research' | 'chore';
+const GROUP_ROLES: readonly SeriesPlanGroupRole[] = ['code', 'review', 'merge', 'doc', 'research', 'chore'];
 function isGroupRole(role: SeriesPlanRole): role is SeriesPlanGroupRole {
   return (GROUP_ROLES as readonly string[]).includes(role);
 }
@@ -121,6 +123,11 @@ export type SeriesPlanFormPayload = {
   branch?: string;
   defaults?: SeriesPlanDefaults;
   landing?: SeriesPlanLanding;
+  /** The pipeline the agent proposed, kept by the daemon only when the
+   *  account may use it: the card opens on it (a draft wins). */
+  pipeline?: string;
+  /** The pipeline proposed per group, same rule. */
+  group_pipelines?: Record<string, string>;
 };
 
 export type SeriesPlanRoleConfig = {
@@ -248,6 +255,8 @@ const ROLE_LABEL: Record<SeriesPlanRole, string> = {
   review: 'taskForm.seriesPlan.roles.review',
   merge: 'taskForm.seriesPlan.roles.merge',
   doc: 'taskForm.seriesPlan.roles.doc',
+  research: 'taskForm.seriesPlan.roles.research',
+  chore: 'taskForm.seriesPlan.roles.chore',
 };
 
 /** The roles whose MAIN MODEL can be changed here. The orchestrator is left
@@ -260,6 +269,8 @@ const MAIN_EDITABLE: Record<SeriesPlanRole, boolean> = {
   review: true,
   merge: true,
   doc: true,
+  research: true,
+  chore: true,
 };
 
 /** Flat, borderless (the maintainer's request): the hierarchy goes through the surface
@@ -407,6 +418,47 @@ function ModelSelect({
       )}
     />
   );
+}
+
+/** One step's setting in words, inside a "per step" entry. */
+function stepValueText(catalog: BackendCatalog, value: StepDefault): string {
+  switch (value.type) {
+    case 'pair': return pairText(catalog, value.pair);
+    case 'model': return value.model;
+    case 'backend': return t('taskForm.seriesPlan.stepBackend', { backend: backendLabel(catalog, value.backend) });
+    case 'none': return t('taskForm.seriesPlan.noFallback');
+    case 'mixed': return '';
+  }
+}
+
+/**
+ * The inherit entry of a cell the pipeline sets: its words, and the pair to
+ * draw when there is one. A fallback the pipeline turns off, a backend alone
+ * or steps that differ draw no pair: the project's default would then read as
+ * what applies, and it does not.
+ */
+export function stepInherit(catalog: BackendCatalog, value: StepDefault): { label: string; pair?: Pair } {
+  switch (value.type) {
+    case 'pair': return { label: t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(value.pair)! }), pair: value.pair };
+    case 'model': return { label: t('taskForm.seriesPlan.fromPipeline', { value: value.model }) };
+    case 'backend':
+      return { label: t('taskForm.seriesPlan.fromPipelineBackend', { backend: backendLabel(catalog, value.backend) }) };
+    case 'none': return { label: t('taskForm.seriesPlan.fromPipelineNoFallback') };
+    case 'mixed':
+      return {
+        label: t('taskForm.seriesPlan.fromPipelineMixed', {
+          steps: value.steps.map((s) => `${t(`kanbanPipelines.kind.${s.kind}`)}: ${
+            s.value ? stepValueText(catalog, s.value) : t('taskForm.seriesPlan.stepUnset')}`).join(', '),
+        }),
+      };
+  }
+}
+
+/** The pair a cell shows when nothing is picked: the pipeline's when it sets
+ *  one, nothing when it sets something else, the resolved default otherwise. */
+function inheritedPair(step: StepDefault | undefined, resolved: string | undefined): Pair | undefined {
+  if (step) return step.type === 'pair' ? step.pair : undefined;
+  return parsePair(resolved);
 }
 
 /** A "role: model ▾ | fallback ▾" row. Shared by the general settings and a
@@ -611,7 +663,9 @@ function GroupSection({
   onApplyPreset,
   pipelineControl,
   pipelineName: followed,
-  stepPair,
+  stepCell,
+  presetPipelines,
+  savePipeline,
   disabled,
 }: {
   name: string;
@@ -629,13 +683,17 @@ function GroupSection({
   onOverride: () => void;
   onSync: () => void;
   /** A preset applied to one of the group's columns: the group switches to its own models. */
-  onApplyPreset: (column: PresetColumn, pairs: Partial<Record<SeriesPlanRole, Pair>>) => void;
+  onApplyPreset: (column: PresetColumn, pairs: Partial<Record<SeriesPlanRole, Pair>>, pipeline?: string) => void;
   /** The group's own pipeline picker, when the series allows one. */
   pipelineControl?: ReactNode;
   /** The pipeline the group follows when it is not the series one. */
   pipelineName?: string;
-  /** The model the step of the group's pipeline sets for a role, if any. */
-  stepPair: (role: SeriesPlanGroupRole, column: PresetColumn) => Pair | undefined;
+  /** What the steps of the group's pipeline set for a role's cell, if anything. */
+  stepCell: (role: SeriesPlanGroupRole, column: PresetColumn) => StepDefault | undefined;
+  /** How a preset in the group selects a pipeline; absent when it cannot. */
+  presetPipelines?: PresetPipelines;
+  /** The pipeline the group's roles are chosen for, stored with a preset. */
+  savePipeline?: { id: string; name: string };
   disabled: boolean;
 }) {
   const panelId = useId();
@@ -716,6 +774,7 @@ function GroupSection({
                   catalog={catalog}
                   roles={{ main: roles, fallback: roles }}
                   onApply={onApplyPreset}
+                  pipelines={presetPipelines}
                   disabled={disabled}
                 />
                 <RowsHeader
@@ -726,8 +785,11 @@ function GroupSection({
                       roles={roles}
                       picks={shownPicks(roles, picks, (role, col) =>
                         generalPicks[`${role}:${col}`]
-                        ?? (isGroupRole(role) ? stepPair(role, col) : undefined)
-                        ?? parsePair(col === 'main' ? defaults?.[role]?.model : defaults?.[role]?.fallback))}
+                        ?? inheritedPair(
+                          isGroupRole(role) ? stepCell(role, col) : undefined,
+                          col === 'main' ? defaults?.[role]?.model : defaults?.[role]?.fallback,
+                        ))}
+                      pipeline={savePipeline}
                       disabled={disabled}
                     />
                   )}
@@ -741,8 +803,8 @@ function GroupSection({
                   const def = defaults?.[role];
                   const generalMain = pairLabel(generalPicks[`${role}:main`]);
                   const generalFb = pairLabel(generalPicks[`${role}:fallback`]);
-                  const stepMain = stepPair(role, 'main');
-                  const stepFb = stepPair(role, 'fallback');
+                  const stepMain = stepCell(role, 'main');
+                  const stepFb = stepCell(role, 'fallback');
                   return (
                     <RoleRow
                       key={role}
@@ -756,7 +818,7 @@ function GroupSection({
                         generalMain
                           ? t('taskForm.seriesPlan.groups.inheritGeneral', { value: generalMain })
                           : stepMain
-                            ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepMain)! })
+                            ? stepInherit(catalog, stepMain).label
                             : def?.model
                               ? t('taskForm.seriesPlan.current', { value: def.model })
                               : t('taskForm.seriesPlan.inheritRole')
@@ -765,13 +827,13 @@ function GroupSection({
                         generalFb
                           ? t('taskForm.seriesPlan.groups.inheritGeneral', { value: generalFb })
                           : stepFb
-                            ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepFb)! })
+                            ? stepInherit(catalog, stepFb).label
                             : def?.fallback
                               ? t('taskForm.seriesPlan.current', { value: def.fallback })
                               : t('taskForm.seriesPlan.noFallback')
                       }
-                      inheritMainPair={generalPicks[`${role}:main`] ?? stepMain ?? parsePair(def?.model)}
-                      inheritFallbackPair={generalPicks[`${role}:fallback`] ?? stepFb ?? parsePair(def?.fallback)}
+                      inheritMainPair={generalPicks[`${role}:main`] ?? inheritedPair(stepMain, def?.model)}
+                      inheritFallbackPair={generalPicks[`${role}:fallback`] ?? inheritedPair(stepFb, def?.fallback)}
                       readOnly={!custom}
                       disabled={disabled}
                     />
@@ -1388,6 +1450,31 @@ function PlanSummary({
   );
 }
 
+/**
+ * The place and pipelines the card opens on. A draft (the person's own
+ * choices, kept for the session) wins; else the pipelines the plan proposed,
+ * which put the card on the Kanban; else `full`. Never more than the plan
+ * says: no place or model is guessed from a pipeline.
+ */
+export function initialPipelines(
+  form: Pick<SeriesPlanFormPayload, 'pipeline' | 'group_pipelines'>,
+  draft: { mode: SeriesPlanMode; pipeline?: string; groupPipelines?: Record<string, string> } | null,
+): { where: PlanWhere; pipeline: string; groups: Record<string, string> } {
+  if (draft) {
+    const { where, pipeline } = whereOfMode(draft.mode);
+    return { where, pipeline: draft.pipeline ?? pipeline, groups: draft.groupPipelines ?? {} };
+  }
+  const fallback = whereOfMode(DEFAULT_SERIES_PLAN_MODE);
+  const proposed = typeof form.pipeline === 'string' && form.pipeline !== '' ? form.pipeline : undefined;
+  const groups = form.group_pipelines && typeof form.group_pipelines === 'object'
+    ? Object.fromEntries(Object.entries(form.group_pipelines).filter(([, id]) => typeof id === 'string' && id !== 'code-group' && id !== (proposed ?? fallback.pipeline)))
+    : {};
+  // A group pipeline needs parts that are chains of their own: not under `code-group`.
+  const groupsKept = proposed === 'code-group' ? {} : groups;
+  if (proposed === undefined && Object.keys(groupsKept).length === 0) return { ...fallback, groups: {} };
+  return { where: 'kanban', pipeline: proposed ?? fallback.pipeline, groups: groupsKept };
+}
+
 export function SeriesPlanForm({
   form,
   pending,
@@ -1410,14 +1497,16 @@ export function SeriesPlanForm({
   // had already chosen. An answered card never reads it: it would show choices
   // that were not the ones sent.
   const [draft] = useState(() => (pending ? loadSeriesPlanDraft(sessionDraftStorage(), missionId, form) : null));
-  const [where, setWhere] = useState<PlanWhere>(() => whereOfMode(draft?.mode ?? DEFAULT_SERIES_PLAN_MODE).where);
+  /** Where the card opens: the draft, else the pipelines the plan proposed
+   *  (the daemon kept only those the account may use; one the list does not
+   *  have falls back to `full`, said), else `full`. */
+  const [initial] = useState(() => initialPipelines(form, draft));
+  const [where, setWhere] = useState<PlanWhere>(initial.where);
   /** The series pipeline, kept when the place changes: going back to the
    *  Kanban finds it again. */
-  const [pipelineId, setPipelineId] = useState<string>(
-    () => draft?.pipeline ?? whereOfMode(draft?.mode ?? DEFAULT_SERIES_PLAN_MODE).pipeline,
-  );
+  const [pipelineId, setPipelineId] = useState<string>(initial.pipeline);
   /** The pipeline a group follows instead of the series one. */
-  const [groupPipelineIds, setGroupPipelineIds] = useState<Record<string, string>>(() => draft?.groupPipelines ?? {});
+  const [groupPipelineIds, setGroupPipelineIds] = useState<Record<string, string>>(initial.groups);
   /** The account's pipelines, read once: the built-ins show before (and
    *  without) them. */
   const [listed, setListed] = useState<{ loaded: boolean; pipelines: KanbanPipelineView[] }>({ loaded: false, pipelines: [] });
@@ -1521,9 +1610,33 @@ export function SeriesPlanForm({
   const disabled = !pending || busy;
   /** The backend a step model without one rides on: the role's own today. */
   const roleBackend = (role: SeriesPlanRole) => parsePair(form.defaults?.[role]?.model)?.backend;
-  const stepPairOf = (option: PlanPipelineOption | null) => (role: SeriesPlanRole, column: PresetColumn) =>
-    (kanban ? stepModels(option, role, roleBackend(role))[column] : undefined);
-  const seriesStepPair = stepPairOf(series);
+  const stepCellOf = (option: PlanPipelineOption | null) => (role: SeriesPlanRole, column: PresetColumn) =>
+    (kanban ? stepDefault(option, role, column, roleBackend(role)) : undefined);
+  const seriesStep = stepCellOf(series);
+  /** A preset saved with a pipeline selects it again; one deleted since falls
+   *  back (`full` for the series, the series pipeline for a group), said under
+   *  the bar. Only on the Kanban: elsewhere a preset sets models only. */
+  const presetPipelines = (fallback: PlanPipelineOption, rolesOf: (option: PlanPipelineOption) => readonly SeriesPlanRole[]): PresetPipelines | undefined => (
+    kanban
+      ? {
+        known: listed.loaded ? options.map((o) => o.id) : null,
+        fallback: fallback.id,
+        rolesFor: (id) => {
+          const rows = rolesOf(options.find((o) => o.id === id) ?? fallback);
+          return { main: rows.filter((role) => MAIN_EDITABLE[role]), fallback: rows };
+        },
+        nameOf: (id) => {
+          const option = options.find((o) => o.id === id);
+          return option ? pipelineName(option) : id;
+        },
+      }
+      : undefined
+  );
+  const seriesPresetPipelines = presetPipelines(
+    options.find((o) => o.id === DEFAULT_PLAN_PIPELINE)!,
+    (option) => planRoles(where, option),
+  );
+  const savedPipeline = (option: PlanPipelineOption) => (kanban ? { id: option.id, name: pipelineName(option) } : undefined);
   const missing = [
     ...(seriesResolved.missing ? [t('taskForm.seriesPlan.pipeline.missing', { id: seriesResolved.missing })] : []),
     ...planGroupNames(form.volets).flatMap((name) => {
@@ -1602,7 +1715,11 @@ export function SeriesPlanForm({
       <PlanPresetBar
         catalog={catalog}
         roles={presetRoles}
-        onApply={(column, pairs) => setPicks((prev) => withPairs(prev, column, pairs))}
+        onApply={(column, pairs, pipeline) => {
+          if (pipeline !== undefined) setPipelineId(pipeline);
+          setPicks((prev) => withPairs(prev, column, pairs));
+        }}
+        pipelines={seriesPresetPipelines}
         disabled={disabled}
       />
       <RowsHeader
@@ -1612,7 +1729,8 @@ export function SeriesPlanForm({
             column={column}
             roles={presetRoles[column]}
             picks={shownPicks(roles, picks, (role, col) =>
-              seriesStepPair(role, col) ?? parsePair(col === 'main' ? form.defaults?.[role]?.model : form.defaults?.[role]?.fallback))}
+              inheritedPair(seriesStep(role, col), col === 'main' ? form.defaults?.[role]?.model : form.defaults?.[role]?.fallback))}
+            pipeline={savedPipeline(series)}
             disabled={disabled}
           />
         )}
@@ -1622,8 +1740,8 @@ export function SeriesPlanForm({
         // of the chosen pipeline sets, else the one resolved by the
         // orchestrator; the generic label when nothing can be resolved.
         const def = form.defaults?.[role];
-        const stepMain = seriesStepPair(role, 'main');
-        const stepFb = seriesStepPair(role, 'fallback');
+        const stepMain = seriesStep(role, 'main');
+        const stepFb = seriesStep(role, 'fallback');
         return (
           <RoleRow
             key={role}
@@ -1634,13 +1752,13 @@ export function SeriesPlanForm({
             onMain={(v) => set(`${role}:main`, v)}
             onFallback={(v) => set(`${role}:fallback`, v)}
             inheritMain={stepMain
-              ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepMain)! })
+              ? stepInherit(catalog, stepMain).label
               : def?.model ? t('taskForm.seriesPlan.current', { value: def.model }) : t('taskForm.seriesPlan.inheritRole')}
             inheritFallback={stepFb
-              ? t('taskForm.seriesPlan.fromPipeline', { value: pairLabel(stepFb)! })
+              ? stepInherit(catalog, stepFb).label
               : def?.fallback ? t('taskForm.seriesPlan.current', { value: def.fallback }) : t('taskForm.seriesPlan.noFallback')}
-            inheritMainPair={stepMain ?? parsePair(def?.model)}
-            inheritFallbackPair={stepFb ?? parsePair(def?.fallback)}
+            inheritMainPair={inheritedPair(stepMain, def?.model)}
+            inheritFallbackPair={inheritedPair(stepFb, def?.fallback)}
             runningModel={def?.model}
             disabled={disabled}
           />
@@ -1761,7 +1879,7 @@ export function SeriesPlanForm({
           <div className="flex flex-col gap-2" data-testid="plan-groups">
             {groupNames.map((name) => {
               const own = groupPipelineOf(name).option;
-              const groupStep = stepPairOf(own ?? series);
+              const groupStep = stepCellOf(own ?? series);
               return (
                 <GroupSection
                   key={name}
@@ -1778,10 +1896,14 @@ export function SeriesPlanForm({
                   onPick={(key, value) => setGroup(name, key, value)}
                   onOverride={() => setGroupCustom((prev) => ({ ...prev, [name]: true }))}
                   onSync={() => syncGroup(name)}
-                  onApplyPreset={(column, pairs) => {
+                  onApplyPreset={(column, pairs, pipeline) => {
+                    // A group never follows `code-group`; the series one is "same as the series".
+                    if (pipeline !== undefined && groupsAllowed && pipeline !== 'code-group') setGroupPipeline(name, pipeline);
                     setGroupPicks((prev) => ({ ...prev, [name]: withPairs(prev[name] ?? {}, column, pairs) }));
                     setGroupCustom((prev) => ({ ...prev, [name]: true }));
                   }}
+                  presetPipelines={groupsAllowed ? presetPipelines(series, (option) => planGroupRoles(where, series, option)) : undefined}
+                  savePipeline={groupsAllowed ? savedPipeline(own ?? series) : undefined}
                   pipelineName={own ? pipelineName(own) : undefined}
                   pipelineControl={groupsAllowed && (
                     <GroupPipelineSelect
@@ -1794,7 +1916,7 @@ export function SeriesPlanForm({
                       disabled={disabled}
                     />
                   )}
-                  stepPair={(role, column) => groupStep(role, column)}
+                  stepCell={(role, column) => groupStep(role, column)}
                   disabled={disabled}
                 />
               );
