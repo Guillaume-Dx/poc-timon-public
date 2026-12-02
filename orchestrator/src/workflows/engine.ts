@@ -606,11 +606,13 @@ function finishAgentNode(runId: string, nodeId: string, status: 'ok' | 'error' |
 
 export function completeWorkflowTurn(missionId: string, payload: unknown): void {
   const mission = dbApi.getMission(missionId); if (!mission?.workflow_run_id) return;
-  const nodeId = mission.workflow_node_id ?? missionNodeId(missionId, mission.workflow_run_id);
-  if (!nodeId) {
-    if (dbApi.getWorkflowRun(mission.workflow_run_id)) aggregateRunUsage(mission.workflow_run_id);
+  if (!dbApi.getWorkflowRun(mission.workflow_run_id)) return;
+  if (mission.workflow_node_id === null) {
+    aggregateRunUsage(mission.workflow_run_id);
     return;
   }
+  const nodeId = missionNodeId(missionId, mission.workflow_run_id);
+  if (!nodeId) return;
   const { definition } = load(mission.workflow_run_id);
   const node = definition.nodes.find((item) => item.id === nodeId);
   if (!node || node.config.completion === 'explicit') return;
@@ -637,7 +639,8 @@ function resultFailureMessage(payload: unknown): string {
 
 export function failWorkflowMission(missionId: string, error: string): void {
   const mission = dbApi.getMission(missionId); if (!mission?.workflow_run_id) return;
-  const nodeId = mission.workflow_node_id ?? missionNodeId(missionId, mission.workflow_run_id);
+  // A settled attempt can exit after the next one has taken over the node.
+  const nodeId = missionNodeId(missionId, mission.workflow_run_id);
   if (nodeId) finishAgentNode(mission.workflow_run_id, nodeId, 'error', error);
 }
 

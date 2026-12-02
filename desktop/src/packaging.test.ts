@@ -960,8 +960,8 @@ test('the silent update flag of the shell is the one installer.nsh reads', async
   const ours = NSIS_SILENT_ARGS.filter((arg) => arg.startsWith('--timon-'));
   assert.deepEqual(ours, ['--timon-app-update']);
   assert.ok(nsh.includes(`\${StdUtils.TestParameter} $1 "${ours[0]!.slice(2)}"`));
-  // `/S`, `--updated`, `--force-run`: electron-builder's own, the uninstaller keeps the service task under `--updated`.
-  assert.deepEqual(NSIS_SILENT_ARGS.slice(0, 3), ['/S', '--updated', '--force-run']);
+  // The uninstaller keeps the service task under `--updated`.
+  assert.deepEqual(NSIS_SILENT_ARGS.filter((arg) => !arg.startsWith('--timon-')), ['/S', '--updated']);
   assert.match(nsh, /\$\{If\} \$\{isUpdated\}\s+Goto timon_task_done/);
 });
 

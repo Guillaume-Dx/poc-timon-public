@@ -255,6 +255,7 @@
       "exhausted": "アカウントのクレジット切れ",
       "backend_unavailable": "バックエンドを利用不可",
       "overloaded": "モデルが過負荷",
+      "request_refused": "プロバイダーがリクエストを拒否",
       "permission_denied": "権限が拒否された",
       "killed": "プロセスが強制終了された",
       "stopped": "手動で停止",

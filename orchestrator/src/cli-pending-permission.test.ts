@@ -65,3 +65,32 @@ test('nothing on stderr when no card waits', async () => {
   assert.equal(r.code, 0);
   assert.equal(r.stderr, '');
 });
+
+// #195: a ready task the dispatcher holds says why, on the same stderr line.
+test('task get names what holds a ready task from starting', async () => {
+  const dispatch_wait = {
+    code: 'load', reason: 'high load (load1=9.92 > threshold 5.40)', load1: 9.92, threshold: 5.4,
+    since: Date.now() - 7 * MIN, checked_at: Date.now(),
+  };
+  const task = { id: 'task-2', status: 'PENDING', dispatch_wait };
+  const r = await run(['task', 'get', 'task-2'], { task });
+  assert.equal(r.code, 0);
+  assert.deepEqual(JSON.parse(r.stdout), task, 'stdout stays plain JSON');
+  assert.match(r.stderr, /waiting to start for 7 min: high load \(load1=9\.92 > threshold 5\.40\)/);
+});
+
+test('health prints the load threshold and what holds the queue', async () => {
+  const side = { unit: 'u', memoryCurrent: null, memoryHigh: null, memoryMax: null, cpuQuotaPct: null, cpuWeight: null, events: null };
+  const health = {
+    profile: 'day', guardEnabled: true, systemd: true, liveMissions: 4, scopes: [],
+    limits: { maxLive: 4, missionMemMaxGb: 4, nice: 10, ioniceClass: 2 },
+    loadavg: [9.92, 8, 7], cpuCount: 6, loadThreshold: 5.4, missions: side, service: side,
+    dispatchHold: { code: 'global_cap', reason: 'global cap reached (4/4 live missions)', since: Date.now() - 12 * MIN, checked_at: Date.now() },
+  };
+  const r = await run(['health'], health);
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /load1 9\.92 on 6 cores, dispatch threshold 5\.40/);
+  assert.match(r.stdout, /dispatch {5}: held for 12 min: global cap reached \(4\/4 live missions\)/);
+  const idle = await run(['health'], { ...health, dispatchHold: null });
+  assert.doesNotMatch(idle.stdout, /dispatch {5}:/);
+});

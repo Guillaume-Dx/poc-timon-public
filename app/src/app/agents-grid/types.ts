@@ -54,36 +54,6 @@ export type Watcher = CwdReport & {
   index_bytes: number | null;
 };
 
-export type GitRemoteState =
-  | 'no-cwd'
-  | 'not-a-repo'
-  | 'no-remote'
-  | 'no-upstream'
-  | 'ahead'
-  | 'synced';
-
-export type GitRemote = CwdReport & {
-  slug: string;
-  state: GitRemoteState;
-  cwd: string | null;
-  branch: string | null;
-  remote_name: string | null;
-  remote_count: number;
-  remote: string | null;
-  remote_web: string | null;
-  upstream: string | null;
-  compare_ref: string | null;
-  ahead: number | null;
-  behind: number | null;
-  dirty: number | null;
-  has_commits: boolean;
-  last_commit_at: number | null;
-  fetched_at: number | null;
-  gh_available: boolean;
-  gh_account: string | null;
-  default_repo_name: string | null;
-};
-
 export type DockerState =
   | 'no-cwd'
   | 'no-docker'

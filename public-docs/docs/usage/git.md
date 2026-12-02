@@ -18,7 +18,7 @@ The **Issues**, **PR** and **Jobs** tabs show how many issues are left to import
 
 The branch shown above the message box reads the same state as the Git widgets: switch a branch in one, and the other follows. Git needs to be installed on the machine where Timon's daemon runs.
 
-Git is read again after your own actions (switch, push, fetch, saving a remote), at the end of each agent turn, and when you come back to the window. A branch switched in a terminal shows when you return to Timon; **Refresh** reads it at once.
+Git is read again after your own actions (switch, push, fetch, saving a remote), after a turn in the relevant project, and when you come back to the window. The project cards on **Agents** follow the same updates. Automatic refreshes can reuse a recent result for up to five seconds. Click **Refresh** to read changes made in a terminal immediately.
 
 If you arranged the former single **Git** card, the stack takes its place and its height. A stack you arranged before **Issues** existed gets it as its last tab, without changing the tab in front.
 

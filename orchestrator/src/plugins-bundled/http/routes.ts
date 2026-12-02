@@ -13,7 +13,8 @@ import { applyMainAgent, mainAgentStatus, MainAgentSchema, MainAgentSetupError, 
  */
 import type { Router } from 'express';
 import { capabilitiesPayload } from '../../kernel/capabilities.js';
-import { isRunning, liveMissionCount } from '../../agent.js';
+import { isRunning, liveMissionCount, loadStatus } from '../../agent.js';
+import { currentDispatchHold } from '../../dispatch-wait.js';
 import { dbApi } from '../../db.js';
 import { resourceHealth } from '../../resources.js';
 import { daemonMemory } from '../../daemon-memory.js';
@@ -413,6 +414,12 @@ export function registerRoutes(app: Router): void {
   });
 
   app.get('/api/health/resources', (_req, res) => {
-    res.json({ ...resourceHealth(), liveMissions: liveMissionCount(), daemon: daemonMemory() });
+    res.json({
+      ...resourceHealth(), liveMissions: liveMissionCount(), daemon: daemonMemory(),
+      // The threshold the dispatcher compares load1 to, and what holds the queue
+      // now (#195): without them a held queue reads as a stalled one.
+      loadThreshold: loadStatus().threshold,
+      dispatchHold: currentDispatchHold(),
+    });
   });
 }

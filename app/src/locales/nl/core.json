@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "missie beëindigd: het backendaccount heeft geen tegoed meer (402)",
     "interruptionBackendUnavailable": "missie beëindigd: backend structureel niet beschikbaar (stroomonderbreker)",
     "interruptionOverloaded": "missie gestopt: het model zat bij de provider aan zijn capaciteit (verplaatst naar zijn reserve, of later opnieuw)",
+    "interruptionRequestRefused": "missie gestopt: de provider heeft het verzoek geweigerd (controleer het gekozen model en de fout van de provider voordat je opnieuw start)",
     "interruptionPermissionDenied": "missie beëindigd: toestemming geweigerd voor een toolgebruik",
     "interruptionKilled": "missie beëindigd: proces gestopt",
     "interruptionStopped": "beurt handmatig gestopt vanuit de chat (het gesprek blijft hervatbaar)",

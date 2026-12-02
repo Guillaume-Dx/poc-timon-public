@@ -1,6 +1,6 @@
 import { strict as assert } from 'node:assert';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { test } from 'node:test';
@@ -442,4 +442,26 @@ test('a configuration scan that fails stops the call', { skip: !hasGit }, async 
   const missing = join(tmpdir(), 'timon-no-such-repo-', String(process.pid));
   const r = await host.execAsync('git', ['-C', missing, 'status'], { timeout: 30_000 });
   assert.notEqual(r.code, 0);
+});
+
+test('concurrent Git reads share a config scan and a later read scans again', { skip: !hasGit }, async (t) => {
+  const repo = mkdtempSync(join(HOME, 'scan-batch-'));
+  t.after(() => rmSync(repo, { recursive: true, force: true }));
+  assert.equal(host.exec('git', ['init', '-q'], { cwd: repo }).code, 0);
+  const trace = join(repo, 'trace');
+  const previous = process.env.GIT_TRACE;
+  process.env.GIT_TRACE = trace;
+  t.after(() => {
+    if (previous === undefined) delete process.env.GIT_TRACE;
+    else process.env.GIT_TRACE = previous;
+  });
+  const scans = () => (readFileSync(trace, 'utf8').match(/built-in: git .*config --list/g) ?? []).length;
+  const read = () => host.execAsync('git', ['status', '--porcelain'], { cwd: repo });
+  const results = await Promise.all([read(), read(), host.execAsync('git', ['-C', repo, 'diff', '--numstat'])]);
+  assert.ok(results.every((result) => result.code === 0));
+  assert.equal(scans(), 1);
+
+  assert.equal(host.exec('git', ['config', 'status.showUntrackedFiles', 'no'], { cwd: repo }).code, 0);
+  assert.equal((await read()).stdout, '');
+  assert.equal(scans(), 2);
 });

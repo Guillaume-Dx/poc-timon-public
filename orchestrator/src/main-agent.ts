@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { dbApi } from './db.js';
 import { canonicalAgentName, listAgents, renameAgent, type RenameResult } from './agent.js';
 import { AGENTS_DIR, agentDir } from './paths.js';
+import { readRoles } from './projects.js';
 
 /** Settings key holding the current name of the cross-project orchestrator. */
 export const MAIN_AGENT_KEY = 'orchestrator.main.agent';
@@ -164,11 +165,27 @@ function poleLeads(): Set<string> {
  * it, else the legacy `<slug>.main`. The role is read from the data
  * (`config.role`), never from the name — a project's orchestrator may be called
  * anything (`toto.Orchestrator`). `<slug>.main` survives only for installs whose
- * orchestrator was created before roles were stamped. `null` when the project
- * has neither: the callers decide whether the cross-project one stands in.
+ * orchestrator was created before roles were stamped. An agent the project's
+ * roles.json pins to a task type is a worker, never the pilot. `null` when the
+ * project has neither: the callers decide whether the cross-project one stands
+ * in.
  */
 export function projectOrchestratorName(slug: string): string | null {
-  const ofProject = listAgents().filter((a) => a.project?.toLowerCase() === slug.toLowerCase());
+  // An agent created without a role is stamped `orchestrator` (`upsertAgent`),
+  // so a coder or a reviewer made with `timon agent create` carries the role
+  // too. The project's roles.json says otherwise: an agent pinned there runs
+  // its Kanban tasks, it does not pilot them. Taking it for the pilot woke a
+  // reviewer on a local model for every return of a task created from a
+  // terminal.
+  const workers = pinnedWorkers(slug);
+  const conventional = `${slug}.main`.toLowerCase();
+  const ofProject = listAgents()
+    .filter((a) => a.project?.toLowerCase() === slug.toLowerCase() && !workers.has(a.name.toLowerCase()))
+    // Stable from one call to the next, as `agentHoldingRole` is: the order of
+    // a directory listing is the file system's, not a rule. The seeded name
+    // first, then the alphabet.
+    .sort((a, b) => Number(b.name.toLowerCase() === conventional) - Number(a.name.toLowerCase() === conventional)
+      || a.name.localeCompare(b.name));
   // The `orchestrator: true` flag counts too, as everywhere else an agent is
   // asked whether it orchestrates (`listAgents().orchestrator`): an agent an
   // orchestrator created for a project may carry the flag and no role at all
@@ -180,7 +197,17 @@ export function projectOrchestratorName(slug: string): string | null {
   // Case-insensitive, as the handoff always was: `toto.main` on disk answers
   // for a project registered as `Toto`.
   const perProject = canonicalAgentName(`${slug}.main`);
-  return existsSync(agentDir(perProject)) ? perProject : null;
+  return existsSync(agentDir(perProject)) && !workers.has(perProject.toLowerCase()) ? perProject : null;
+}
+
+/** Lower-cased names the project's roles.json pins to a task type. */
+function pinnedWorkers(slug: string): Set<string> {
+  try {
+    return new Set(Object.values(readRoles(slug)).flatMap((spec) => (spec?.agent ? [spec.agent.toLowerCase()] : [])));
+  } catch {
+    // A slug roles.json cannot name (`readRoles` refuses it) pins nobody.
+    return new Set();
+  }
 }
 
 /** Who answers for a project: its own orchestrator, else the cross-project

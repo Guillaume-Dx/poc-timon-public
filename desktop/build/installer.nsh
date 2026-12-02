@@ -218,7 +218,7 @@
   Push $6
   ; An update's uninstaller runs after the installer already paused it; under
   ; /S nothing may prompt. One exception: the update Timon starts from its own
-  ; window (/S --updated --force-run --timon-app-update, update-installer.ts).
+  ; window (/S --updated --timon-app-update, update-installer.ts).
   ; The person asked for it, and the service must not hold the files the
   ; installer replaces, so the same pause runs, with its elevation prompt.
   StrCpy $2 "pause"

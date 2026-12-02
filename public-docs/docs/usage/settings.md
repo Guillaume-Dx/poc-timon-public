@@ -116,7 +116,8 @@ Built-in and plugin providers keep their name, picture and connection under
 their provider's control. On the Claude page, **Settings** holds the
 **Long-lived token** row: **Create** makes one in the app, through the same
 sign-in page and code as above (valid for a year, missions then never renew
-the sign-in), **Renew** replaces it, and the row's **…** menu pastes one
+the sign-in); when Claude Code finishes the sign-in by itself in a browser it
+opened, the dialog ends on its own with no code to paste. **Renew** replaces it, and the row's **…** menu pastes one
 printed by `claude setup-token` in a terminal or removes it (see
 [macOS](../installation/macos.md#keep-timon-running-when-you-are-logged-out)).
 

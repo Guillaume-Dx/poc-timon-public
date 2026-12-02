@@ -216,3 +216,29 @@ test('a blocked or interrupted task says why in the context zone, and a finished
     await m.unmount();
   }
 });
+
+test('a ready task the dispatcher holds says why and since when, and loses it once it starts', async () => {
+  const m = await mount();
+  try {
+    await m.render(task({ status: 'PENDING', dispatch_wait: {
+      code: 'load', reason: 'high load (load1=9.92 > threshold 5.40)', load1: 9.92, threshold: 5.4,
+      since: NOW - 7 * 60_000, checked_at: NOW,
+    } }));
+    const line = m.zone('context')?.querySelector<HTMLElement>('[data-dispatch-wait="load"]');
+    assert.ok(line, 'the waiting-to-start line');
+    assert.match(line.textContent ?? '', /Waiting to start: machine load 9\.9 > 5\.4/);
+    assert.match(line.textContent ?? '', /for 7\smin/);
+
+    await m.render(task({ status: 'PENDING', dispatch_wait: {
+      code: 'global_cap', reason: 'global cap reached (4/4 live missions)', current: 4, max: 4, since: NOW, checked_at: NOW,
+    } }));
+    assert.match(m.text('context'), /Waiting to start: 4\/4 missions running/);
+
+    await m.render(task({ status: 'IN_PROGRESS', mission_id: 'm-1', started_at: NOW, dispatch_wait: {
+      code: 'max_parallel', reason: 'x', current: 8, max: 8, since: NOW, checked_at: NOW,
+    } }));
+    assert.ok(!m.card().querySelector('[data-dispatch-wait]'), 'only a PENDING task says it');
+  } finally {
+    await m.unmount();
+  }
+});

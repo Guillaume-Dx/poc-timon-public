@@ -55,7 +55,6 @@ import {
   X,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
-import { invalidateGit } from '@/lib/git-store';
 import { LlmSwitchProgressBar, type LlmSwitchProgress } from '@/components/chat/llm-switch-progress';
 import type { SwitchContextChoice } from '@/components/chat/llm-menu';
 import type { SeriesPlanFormPayload } from '@/components/series-plan-form';
@@ -4774,9 +4773,6 @@ export function ChatClient({
       // The process is done with this turn: whatever it left unanswered is
       // over, even when its `result` never reached the stream.
       setMessages(interruptUnfinishedTools);
-      // The agent may have committed, switched branch or merged: every Git
-      // read on screen catches up now, not at the next stray event.
-      invalidateGit();
       // The one-shot's input channel just reopened: whatever was typed
       // during the turn goes out now.
       void flushQueuedTurn();
@@ -4786,7 +4782,6 @@ export function ChatClient({
       activeStream.current = null;
       setupTroubleRef.current?.('ended');
       resetStream();
-      invalidateGit();
       // We keep activeMissionId: the persistent process may be dead
       // (crash / orchestrator restart), but the mission + its session
       // survive. The next send therefore resumes on THIS missionId — the

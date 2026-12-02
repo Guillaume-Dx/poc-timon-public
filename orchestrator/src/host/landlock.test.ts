@@ -148,20 +148,22 @@ test('the rendered rules grant exactly what the fence policy says, on every path
 });
 
 test('a mission\'s profile folder is granted alone, the other profiles stay out, the shared cache stays in', { skip: LINUX_FIXTURES }, () => {
-  const cache = `${TH}/provider-cache/provider-claude`;
+  const profileRoot = `${TH}/provider-cache/provider-claude/profiles`;
+  const cache = `${TH}/provider-cache/.shared/provider-claude`;
   const fs = tree({
     '/': ['usr', 'tmp', 'home'],
     '/home': ['u'],
     [HOME]: ['.timon', '.claude'],
     [`${HOME}/.claude`]: ['.credentials.json'],
     [TH]: ['daemon-token', 'provider-cache', 'tmp'],
-    [`${TH}/provider-cache`]: ['provider-claude', 'provider-codex'],
-    [`${TH}/provider-cache/provider-codex`]: ['cache'],
-    [cache]: ['cache', 'profiles'],
-    [`${cache}/cache`]: ['models.json'],
-    [`${cache}/profiles`]: ['kimi', 'user-claude'],
-    [`${cache}/profiles/kimi`]: ['settings.json'],
-    [`${cache}/profiles/user-claude`]: ['settings.json'],
+    [`${TH}/provider-cache`]: ['.shared', 'provider-claude'],
+    [`${TH}/provider-cache/.shared`]: ['provider-claude', 'provider-codex'],
+    [`${TH}/provider-cache/.shared/provider-codex`]: ['models.json'],
+    [cache]: ['models.json'],
+    [`${TH}/provider-cache/provider-claude`]: ['profiles'],
+    [profileRoot]: ['kimi', 'user-claude'],
+    [`${profileRoot}/kimi`]: ['settings.json'],
+    [`${profileRoot}/user-claude`]: ['settings.json'],
     [`${TH}/tmp`]: ['missions'],
     [`${TH}/tmp/missions`]: [MISSION],
   });
@@ -171,12 +173,12 @@ test('a mission\'s profile folder is granted alone, the other profiles stay out,
   });
   const rules = renderLandlockPolicy(policy, fs);
   assertFaithful(policy, rules, fs.paths);
-  assert.equal(landlockLevel(rules, `${cache}/profiles/kimi/settings.json`), 'rw');
-  assert.equal(landlockLevel(rules, `${cache}/cache/models.json`), 'rw');
-  assert.equal(landlockLevel(rules, `${cache}/profiles/user-claude/settings.json`), 'none');
+  assert.equal(landlockLevel(rules, `${profileRoot}/kimi/settings.json`), 'rw');
+  assert.equal(landlockLevel(rules, cache), 'rw');
+  assert.equal(landlockLevel(rules, `${profileRoot}/user-claude/settings.json`), 'none');
   // A profile folder made after the launch is under no rule: the kernel refuses it.
-  assert.equal(landlockLevel(rules, `${cache}/profiles/made-later/settings.json`), 'none');
-  assert.equal(landlockLevel(rules, `${TH}/provider-cache/provider-codex/cache`), 'none');
+  assert.equal(landlockLevel(rules, `${profileRoot}/made-later/settings.json`), 'none');
+  assert.equal(landlockLevel(rules, `${TH}/provider-cache/.shared/provider-codex/models.json`), 'none');
   assert.equal(landlockLevel(rules, `${TH}/daemon-token`), 'none');
 });
 
@@ -367,6 +369,53 @@ const FENCE = launcher();
 const PROBE = FENCE ? probeFence(FENCE) : null;
 const skip = !FENCE ? 'no timon-fence for this machine (Linux with a C compiler only)'
   : !PROBE?.available ? `no fence on this kernel: ${PROBE?.reason}` : false;
+
+for (const withProfiles of [false, true]) {
+  test(`an empty shared provider cache is writable with profiles ${withProfiles ? 'present' : 'absent'}`, { skip }, (t) => {
+    const root = realpathSync(mkdtempSync(join(tmpdir(), 'landlock-provider-cache-')));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const home = join(root, 'home');
+    const th = join(home, '.timon');
+    const cache = join(th, 'provider-cache', '.shared', 'provider-acp');
+    const profiles = join(th, 'provider-cache', 'provider-acp', 'profiles');
+    const other = join(profiles, 'other');
+    const own = join(profiles, 'opencode');
+    mkdirSync(cache, { recursive: true });
+    if (withProfiles) {
+      mkdirSync(other, { recursive: true });
+      mkdirSync(own);
+      writeFileSync(join(other, 'state'), 'private');
+    }
+
+    const policy = resolveFence(cfg({ filesystem: 'enforce', readOnly: [home] }), {
+      timonHome: th, home, platform: 'linux', providerPlugin: 'provider-acp',
+      ...(withProfiles ? { providerProfile: 'opencode' } : {}),
+    });
+    const fence = createLandlockFence({
+      status: () => ({ state: 'ready', binary: FENCE as string, abi: PROBE?.abi ?? 0, seccomp: true }),
+    });
+    assert.equal(fence.probe().available, true);
+    const script = `
+      const { mkdirSync, readdirSync, readFileSync, writeFileSync } = require('node:fs');
+      const { join } = require('node:path');
+      const [cache, profiles, other, own, withProfiles] = process.argv.slice(1);
+      const assert = require('node:assert/strict');
+      assert.deepEqual(readdirSync(cache), []);
+      writeFileSync(join(cache, 'catalog'), 'new download');
+      assert.equal(readFileSync(join(cache, 'catalog'), 'utf8'), 'new download');
+      if (withProfiles === 'true') {
+        assert.throws(() => readdirSync(profiles), { code: 'EACCES' });
+        assert.throws(() => readFileSync(join(other, 'state')), { code: 'EACCES' });
+        writeFileSync(join(own, 'state'), 'own');
+      } else {
+        assert.throws(() => mkdirSync(profiles, { recursive: true }), { code: 'EACCES' });
+      }
+    `;
+    const launch = fence.wrap(policy, process.execPath, ['-e', script, cache, profiles, other, own, String(withProfiles)],
+      join(th, 'run', 'fence', 'provider-cache.policy'));
+    execFileSync(launch.cmd, launch.args, { stdio: 'pipe', timeout: 10_000 });
+  });
+}
 
 const MISSION_SCRIPT = String.raw`
 const fs = require('node:fs'), path = require('node:path'), cp = require('node:child_process');

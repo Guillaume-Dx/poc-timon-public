@@ -55,7 +55,8 @@ import {
   type CreateRemoteOptions,
 } from '@/components/git-remote-create-dialog';
 import { cwdValue } from './cwd-value';
-import type { Agent, Docker, GitRemote, Project, Watcher } from './types';
+import type { Agent, Docker, Project, Watcher } from './types';
+import { setGitRemote, useGit, type GitRemote } from '@/lib/git-store';
 import { GREPAI_STALE_AFTER_MS, humanAge } from './types';
 import { apiErrorMessage } from '@/lib/api-error';
 import { packOrigin, provenanceByAgent, usePackInstallations } from '@/lib/team-packs';
@@ -67,10 +68,8 @@ export type ProjectCardProps = {
   /** Live state by agent name (thinking / needs_action / done). */
   stateByAgent: Map<string, ActiveState>;
   watcher: Watcher | null;
-  git: GitRemote | null;
   docker: Docker | null;
   onWatcher: (w: Watcher) => void;
-  onGit: (g: GitRemote) => void;
   onDocker: (d: Docker) => void;
   /** Hidden project, shown only because "show hidden" is on. */
   hidden: boolean;
@@ -277,16 +276,15 @@ export function ProjectCard({
   secondaries,
   stateByAgent,
   watcher,
-  git,
   docker,
   onWatcher,
-  onGit,
   onDocker,
   hidden,
   onToggleHidden,
   onEdited,
   pendingCommands = 0,
 }: ProjectCardProps) {
+  const { data: git } = useGit('remote', project.cwd ? project.slug : null);
   const [busy, setBusy] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [createOpen, setCreateOpen] = useState(false);
@@ -352,7 +350,7 @@ export function ProjectCard({
       const j = (await r.json()) as { git?: GitRemote; error?: string };
       if (!r.ok) throw new Error(responseErrorText(j, `HTTP ${r.status}`));
       if (j.git) {
-        onGit(j.git);
+        setGitRemote(project.slug, j.git);
         ok = true;
       }
     } catch (e) {

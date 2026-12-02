@@ -255,6 +255,7 @@
       "exhausted": "cuenta sin crédito",
       "backend_unavailable": "backend no disponible",
       "overloaded": "modelo sobrecargado",
+      "request_refused": "solicitud rechazada por el proveedor",
       "permission_denied": "permiso denegado",
       "killed": "proceso terminado a la fuerza",
       "stopped": "detenida manualmente",

@@ -4,7 +4,6 @@ import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Package, TriangleAlert, X } from 'lucide-react';
 import { ProjectBadge } from '@/components/project-badge';
-import { resolveRole } from '@/lib/roles';
 import { agentToOpen } from '@/lib/main-agent';
 import { RoleManager } from '@/components/role-manager';
 import { Button } from '@/components/ui/button';
@@ -1020,6 +1019,8 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
   }
 
   const draftProject = projects.find((p) => p.slug === draft.project) ?? null;
+  const selectedRole = roles.find((r) => r.id === draft.role)
+    ?? (draft.role === 'researcher' ? roles.find((r) => r.id === 'research') : undefined);
   const draftIdentity = agentIdentity(
     {
       name: draft.name || '?',
@@ -1178,7 +1179,7 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
               >
                 <div className="flex flex-wrap items-center gap-2">
                   <Select
-                    value={draft.role || '__none__'}
+                    value={selectedRole?.id || draft.role || '__none__'}
                     onValueChange={(v) => updateDraft('role', v === '__none__' ? '' : v)}
                   >
                     <SelectTrigger className="max-w-[280px]">
@@ -1203,9 +1204,8 @@ export function AgentEditor({ agent, isNew, onClose, onDirtyChange, initialTab }
                       ))}
                     </SelectContent>
                   </Select>
-                  {draft.role && (() => {
-                    const r = roles.find((x) => x.id === draft.role);
-                    if (!r) return null;
+                  {selectedRole && (() => {
+                    const r = selectedRole;
                     const modelMismatch = (modelPick?.model ?? draft.model) !== r.default_model;
                     const modeMismatch = draft.mode !== r.default_permission_mode;
                     if (!modelMismatch && !modeMismatch) return null;

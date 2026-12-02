@@ -27,6 +27,7 @@ import { execTree } from './host/kill-tree.js';
 import { settingNum } from './settings.js';
 import { purgeShell, unlinkWorktreeLinks } from './worktree-shell.js';
 import { diskGate, diskGateMessage, type DiskGate } from './disk-gate.js';
+import { invalidateGitReads } from './git-read-cache.js';
 
 const exec = execFileHost;
 
@@ -251,6 +252,10 @@ export async function createWorktree(
   // complete: `.git` exists from the first second of `git worktree add`, and a
   // task started on a checkout cut short would see half of its files missing (TIM-0164).
   if (existsSync(path) && (await isGitRepo(path))) {
+    const [existingRepo, requestedRepo] = await Promise.all([commonDirOf(path), commonDirOf(repoCwd)]);
+    if (!existingRepo || existingRepo !== requestedRepo) {
+      throw worktreeError(`The existing task worktree at ${path} is not in the requested repository. Move it with Git, then retry the task.`);
+    }
     const state = await checkoutState(path, stallMs);
     if (state === 'complete') {
       const existingBase = base ?? (await currentBranch(repoCwd)) ?? 'HEAD';
@@ -281,7 +286,8 @@ export async function createWorktree(
   const addArgs = (await branchExists(repoCwd, branch))
     ? ['worktree', 'add', path, branch]
     : ['worktree', 'add', '-b', branch, path, baseRef];
-  await addWorktree(repoCwd, path, addArgs, stallMs);
+  try { await addWorktree(repoCwd, path, addArgs, stallMs); }
+  finally { invalidateGitReads(); }
   await prepareWorktreeDependencies(repoCwd, path);
   return { taskId, path, branch, base: baseRef, sourceRepo: repoCwd };
 }
@@ -536,31 +542,43 @@ async function trackedLinks(worktreePath: string): Promise<Set<string>> {
  * folder is never deleted with it. A worktree kept after all (git refuses a
  * dirty one) gets its links back from the dispatcher, which re-links on reuse.
  */
-export async function unlinkBeforeRemoval(worktreePath: string): Promise<void> {
+export async function unlinkBeforeRemoval(worktreePath: string, check: () => void = () => undefined): Promise<void> {
   if (!existsSync(worktreePath)) return;
-  unlinkWorktreeLinks(worktreePath, await trackedLinks(worktreePath));
+  const keep = await trackedLinks(worktreePath);
+  check();
+  unlinkWorktreeLinks(worktreePath, keep);
 }
 
 /**
  * Removes a task's worktree folder and KEEPS its branch: its commits stay, and
  * the next dispatch reattaches to it (`createWorktree`). Run from the worktree
  * itself, so it needs neither the agent's cwd nor the source repo (TIM-0113: a
- * task moved to an agent without a folder). No `--force`: git refuses a
- * worktree with uncommitted changes, which is work this gesture must not lose.
+ * task moved to an agent without a folder). A detach only discards changes
+ * when explicitly requested, and always keeps committed work on a branch.
  *
  * The removal itself runs from the repository's common dir, never from inside
  * the folder: Windows locks a process's current directory, and a git that
  * stands in the folder it deletes fails with "Permission denied".
  */
-export async function releaseWorktreeFolder(path: string): Promise<void> {
+export async function releaseWorktreeFolder(
+  path: string,
+  { discard = false, check = () => undefined }: { discard?: boolean; check?: () => void } = {},
+): Promise<void> {
   const r = await exec(
     'git',
     ['-C', path, 'rev-parse', '--path-format=absolute', '--git-common-dir'],
     { timeout: 10_000 },
   );
   const commonDir = r.stdout.trim();
-  await unlinkBeforeRemoval(path);
-  await exec('git', ['-C', commonDir || path, 'worktree', 'remove', path], { timeout: 15_000 });
+  const branches = await exec('git', ['-C', path, 'for-each-ref', '--contains', 'HEAD', '--count=1', '--format=%(refname)', 'refs/heads'], { timeout: 10_000 });
+  if (!branches.stdout.trim()) throw new Error('The worktree HEAD is not on a local branch. Save its commit on a branch before detaching.');
+  const refusal = discard ? null : await worktreeChangesRefusal(path);
+  if (refusal) throw new Error(refusal.reason);
+  await unlinkBeforeRemoval(path, check);
+  if (!discard) await cleanGeneratedCaches(path, check);
+  check();
+  await exec('git', ['-C', commonDir || path, 'worktree', 'remove', ...(discard ? ['--force'] : []), path], { timeout: 15_000 });
+  invalidateGitReads();
   purgeShell(WORKTREES_ROOT, path, 0, Date.now());
 }
 
@@ -595,14 +613,29 @@ async function commonDirOf(cwd: string): Promise<string | null> {
  * main checkout's)? A holder git does not know is skipped; `unknown` when git
  * could not answer for one it knows.
  */
-async function containedIn(repo: string, sha: string, holders: readonly string[]): Promise<'yes' | 'no' | 'unknown'> {
+const gcNonAncestors = new Map<string, number>();
+const GC_NON_ANCESTOR_TTL_MS = 30 * 60_000;
+
+async function containedIn(repo: string, sha: string, holders: readonly string[], gc = false): Promise<'yes' | 'no' | 'unknown'> {
   let unknown = false;
+  const checked = new Set<string>();
   for (const holder of holders) {
     const target = await commitOf(repo, holder);
-    if (!target) continue;
+    if (!target || checked.has(target)) continue;
+    checked.add(target);
+    if (sha === target) return 'yes';
+    const key = JSON.stringify([repo, sha, target]);
+    // A cached refusal can only delay collection. Re-read the tips and prove
+    // every positive ancestry result before touching a branch or worktree.
+    if (gc && (gcNonAncestors.get(key) ?? 0) > Date.now()) continue;
     const r = await gitProbe(repo, ['merge-base', '--is-ancestor', sha, target]);
     if (r.code === 0 && !r.timedOut) return 'yes';
     if (r.code !== 1 || r.timedOut) unknown = true;
+    else if (gc) {
+      gcNonAncestors.delete(key);
+      gcNonAncestors.set(key, Date.now() + GC_NON_ANCESTOR_TTL_MS);
+      if (gcNonAncestors.size > 1024) gcNonAncestors.delete(gcNonAncestors.keys().next().value!);
+    }
   }
   return unknown ? 'unknown' : 'no';
 }
@@ -610,18 +643,51 @@ async function containedIn(repo: string, sha: string, holders: readonly string[]
 /** Why a guarded removal kept something. `retry`: the next pass may decide otherwise without anyone acting. */
 export type RemovalRefusal = { reason: string; retry: boolean };
 
+const GENERATED_CACHE_DIRS = ['.grepai', 'node_modules', '__pycache__', '.pytest_cache'];
+
+async function worktreeChangesRefusal(path: string): Promise<RemovalRefusal | null> {
+  const tracked = await gitProbe(path, ['status', '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=none']);
+  if (tracked.code !== 0 || tracked.timedOut) return { reason: 'git cannot read its state', retry: true };
+  if (tracked.stdout) return { reason: 'it holds changes never committed', retry: false };
+  // Exclude generated directories only from the untracked scan. A dependency
+  // tree can be huge, and tracked edits inside it must still protect the folder.
+  const untracked = await gitProbe(path, [
+    'ls-files', '-z', '--others', '--directory', '--no-empty-directory', '--exclude-standard',
+    ...GENERATED_CACHE_DIRS.map((name) => `--exclude=${name}/`), // portability: Git ignore pattern uses forward slashes
+  ]);
+  if (untracked.code !== 0 || untracked.timedOut) return { reason: 'git cannot read its state', retry: true };
+  return untracked.stdout ? { reason: 'it holds changes never committed', retry: false } : null;
+}
+
+async function cleanGeneratedCaches(path: string, check: () => void): Promise<void> {
+  check();
+  // A single -f keeps nested Git repositories. The restricted pathspecs keep
+  // other untracked files even if they appeared after the status check.
+  const caches = [...GENERATED_CACHE_DIRS].map((name) => `:(glob)**/${name}/**`); // portability: Git pathspec uses forward slashes
+  await exec('git', ['-C', path, 'clean', '-fdq', '--', ...caches], { timeout: 15_000 });
+}
+
 /**
- * Is the worktree clean (nothing uncommitted, untracked files included) and
- * its real HEAD in a holder? Never the sha a merge recorded: a commit made
- * since is work.
+ * The worktree's real HEAD must be in a holder. A commit made since the
+ * recorded merge is work too.
  */
-async function worktreeDisposable(path: string, repo: string, holders: readonly string[]): Promise<RemovalRefusal | null> {
-  const status = await gitProbe(path, ['status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none']);
-  if (status.code !== 0 || status.timedOut) return { reason: 'git cannot read its state', retry: true };
-  if (status.stdout.trim() !== '') return { reason: 'it holds changes never committed', retry: false };
+async function worktreeDisposable(path: string, repo: string, holders: readonly string[], gc?: boolean): Promise<RemovalRefusal | null> {
+  // Kept worktrees rarely move between sweeps. Skip the status scan until
+  // there is a candidate for deletion. The final guard always rechecks both.
+  if (gc) {
+    const refused = await worktreeHeadRefusal(path, repo, holders, true);
+    if (refused) return refused;
+  }
+  const changes = await worktreeChangesRefusal(path);
+  if (changes) return changes;
+  return gc ? null : worktreeHeadRefusal(path, repo, holders);
+}
+
+/** Prove the worktree's real HEAD is held: a commit made after a recorded merge is work. */
+async function worktreeHeadRefusal(path: string, repo: string, holders: readonly string[], gc?: boolean): Promise<RemovalRefusal | null> {
   const head = await commitOf(path, 'HEAD');
   if (!head) return { reason: 'git cannot read its HEAD', retry: true };
-  const contained = await containedIn(repo, head, holders);
+  const contained = await containedIn(repo, head, holders, gc);
   if (contained === 'unknown') return { reason: 'git cannot tell whether its HEAD is merged', retry: true };
   if (contained === 'no') return { reason: `its HEAD ${head.slice(0, 12)} is not merged into ${holders.join(', ')}`, retry: false };
   return null;
@@ -646,6 +712,8 @@ export type GuardedRemoval = {
   stillClaimed?: () => boolean;
   /** Folder its leftovers may be purged from. */
   root?: string;
+  /** Automatic collection can defer a refusal until the next pass. */
+  gc?: boolean;
 };
 
 export type GuardedRemovalResult =
@@ -659,7 +727,7 @@ export type GuardedRemovalResult =
  * that is how a live task lost its worktree on 2026-09-20.
  *
  * - the folder belongs to `sourceRepo`;
- * - `git status --porcelain` is empty, untracked files included;
+ * - the only uncommitted entries allowed are untracked generated caches;
  * - the worktree's real HEAD is in a holder;
  * - `claim` takes it from its owners, reading them again, before anything goes;
  * - after the shared links are removed, `stillClaimed` and the two checks
@@ -677,18 +745,26 @@ export async function removeWorktreeGuarded(r: GuardedRemoval): Promise<GuardedR
     const own = await commonDirOf(r.path);
     if (!own) return { ok: false, reason: 'it is not a git worktree', retry: false };
     if (own !== (await commonDirOf(r.sourceRepo))) return { ok: false, reason: `it is not a worktree of ${r.sourceRepo}`, retry: false };
-    const refused = await worktreeDisposable(r.path, r.sourceRepo, r.holders);
+    const refused = await worktreeDisposable(r.path, r.sourceRepo, r.holders, r.gc);
     if (refused) return { ok: false, ...refused };
     const giveBack = r.claim ? r.claim() : () => undefined;
     if (!giveBack) return { ok: false, reason: 'a task that is not DONE still uses it', retry: true };
     const late: { refusal: RemovalRefusal | null } = { refusal: null };
+    const check = () => {
+      if (r.stillClaimed && !r.stillClaimed()) {
+        late.refusal = { reason: 'a task was reopened before its removal', retry: true };
+        throw new Error(late.refusal.reason);
+      }
+    };
     try {
-      await unlinkBeforeRemoval(r.path);
-      if (r.stillClaimed && !r.stillClaimed()) late.refusal = { reason: 'a task was reopened before its removal', retry: true };
-      else late.refusal = await worktreeDisposable(r.path, r.sourceRepo, r.holders);
+      await unlinkBeforeRemoval(r.path, check);
+      late.refusal = await worktreeDisposable(r.path, r.sourceRepo, r.holders);
       if (late.refusal) throw new Error(late.refusal.reason);
+      await cleanGeneratedCaches(r.path, check);
+      check();
       // From the common dir, never from inside the folder: Windows locks a process's current directory.
       await exec('git', ['-C', own, 'worktree', 'remove', r.path], { timeout: 15_000 });
+      invalidateGitReads();
     } catch (err) {
       giveBack();
       if (existsSync(r.path)) await prepareWorktreeDependencies(r.sourceRepo, r.path);
@@ -702,7 +778,7 @@ export async function removeWorktreeGuarded(r: GuardedRemoval): Promise<GuardedR
   }
 
   if (!r.branch) return { ok: true, folder, branch: 'untouched' };
-  const branch = await deleteBranchGuarded(r.sourceRepo, r.branch, r.holders, r.stillClaimed);
+  const branch = await deleteBranchGuarded(r.sourceRepo, r.branch, r.holders, r.stillClaimed, r.gc);
   return branch.branch === 'kept'
     ? { ok: true, folder, branch: 'kept', branchReason: branch.reason }
     : { ok: true, folder, branch: branch.branch };
@@ -727,11 +803,12 @@ export async function deleteBranchGuarded(
   branch: string,
   holders: readonly string[],
   stillClaimed?: () => boolean,
+  gc?: boolean,
 ): Promise<{ branch: 'deleted' | 'absent' } | { branch: 'kept'; reason: string }> {
   const ref = `refs/heads/${branch}`;
   const tip = await commitOf(repo, ref);
   if (!tip) return { branch: 'absent' };
-  const contained = await containedIn(repo, tip, holders);
+  const contained = await containedIn(repo, tip, holders, gc);
   if (contained !== 'yes') {
     return { branch: 'kept', reason: contained === 'no' ? `its tip ${tip.slice(0, 12)} is not merged` : 'git cannot tell whether its tip is merged' };
   }
@@ -746,9 +823,11 @@ export async function deleteBranchGuarded(
   if ((await branchCheckedOut(repo, branch)) !== false) {
     // Checked out between the read and the deletion: its HEAD names it, so it comes back on the same commit.
     const back = await gitProbe(repo, ['update-ref', ref, tip, '']);
+    invalidateGitReads();
     console.warn(`[worktree] ${branch} put back on ${tip.slice(0, 12)}: it was checked out while it was deleted${back.code === 0 ? '' : ` (restoring it failed: run \`git branch ${branch} ${tip}\`)`}`);
     return { branch: 'kept', reason: 'it was checked out while it was deleted' };
   }
+  invalidateGitReads();
   return { branch: 'deleted' };
 }
 

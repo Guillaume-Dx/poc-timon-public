@@ -167,6 +167,10 @@ test('the owner purges their mission: the conversation goes, what outlives it st
   const attachments = join(chatAttachmentsRoot(), id, randomUUID());
   mkdirSync(attachments, { recursive: true });
   writeFileSync(join(attachments, 'a.txt'), 'x');
+  const emptySeries = join(process.env.TIMON_HOME!, 'series-worktrees', id);
+  const busySeries = join(process.env.TIMON_HOME!, 'series-worktrees', other);
+  mkdirSync(emptySeries, { recursive: true });
+  mkdirSync(join(busySeries, 'checkout'), { recursive: true });
 
   const r = await purge(id, { cookie: bea });
   assert.equal(r.status, 200, JSON.stringify(r.json));
@@ -189,6 +193,9 @@ test('the owner purges their mission: the conversation goes, what outlives it st
   const task = db.prepare(`SELECT mission_id, creator_mission_id FROM tasks WHERE id = ?`).get(taskId) as { mission_id: string | null; creator_mission_id: string | null };
   assert.deepEqual({ ...task }, { mission_id: null, creator_mission_id: null });
   assert.ok(!existsSync(join(chatAttachmentsRoot(), id)));
+  assert.ok(!existsSync(emptySeries), 'the empty folder its fence was given goes');
+  assert.equal((await purge(other, { cookie: bea })).status, 200);
+  assert.ok(existsSync(join(busySeries, 'checkout')), 'a pilot checkout is never removed with its mission');
   // Recorded, and a second purge finds nothing.
   assert.equal(count(`SELECT COUNT(*) AS n FROM audit_log WHERE action = 'mission.purge' AND target = ?`, id), 1);
   assert.equal((await purge(id, { cookie: bea })).status, 404);

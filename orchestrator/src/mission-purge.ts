@@ -9,13 +9,13 @@
  * link. `mission-purge.test.ts` reads the schema and fails on a column that
  * names a mission without a line here, so a new table cannot be forgotten.
  */
-import { readdirSync, rmSync } from 'node:fs';
+import { readdirSync, rmdirSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { db, eventsArchiveAttached } from './db.js';
 import { TIMON_HOME, agentDir } from './paths.js';
 import { chatAttachmentsRoot } from './chat-attachments.js';
 import { providerRunsDir } from './backends/provider-scratch.js';
-import { missionTmpDir } from './host/isolation.js';
+import { missionTmpDir, SERIES_WORKTREES_ENTRY } from './host/isolation.js';
 
 /**
  * `delete`: the row belongs to the conversation and goes with it.
@@ -154,6 +154,11 @@ export function purgeMissionFiles(missionId: string, agentName: string | null): 
       console.warn(`[mission-purge] could not remove a folder of ${missionId}: ${(err as Error).message}`);
       failed.push(dir);
     }
+  }
+  // The folder a pilot's fence was given goes only when empty: a checkout in it may hold
+  // uncommitted work, and git still lists it. The cleanup after landing removes that checkout.
+  if (SAFE_SEGMENT.test(missionId)) {
+    try { rmdirSync(join(TIMON_HOME, SERIES_WORKTREES_ENTRY, missionId)); } catch { /* absent, or a checkout still in it */ }
   }
   return failed;
 }

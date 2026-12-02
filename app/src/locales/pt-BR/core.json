@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "missão encerrada: a conta do backend não tem mais crédito (402)",
     "interruptionBackendUnavailable": "missão encerrada: backend indisponível de forma estrutural (disjuntor)",
     "interruptionOverloaded": "missão interrompida: o modelo estava no limite de capacidade no provedor (movida para o fallback ou reexecutada depois)",
+    "interruptionRequestRefused": "missão interrompida: o provedor recusou a requisição (verifique o modelo escolhido e o erro do provedor antes de reiniciar)",
     "interruptionPermissionDenied": "missão encerrada: permissão negada em um uso de ferramenta",
     "interruptionKilled": "missão encerrada: processo interrompido",
     "interruptionStopped": "turno interrompido manualmente pelo chat (a conversa pode ser retomada)",

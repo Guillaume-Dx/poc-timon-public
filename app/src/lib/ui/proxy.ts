@@ -119,6 +119,14 @@ export async function proxyJson(
   return relayedAnswer(await relay(path, init, to), started);
 }
 
+export async function proxyGitRead(req: Request, path: string): Promise<Response> {
+  if (req.headers.get('x-timon-git-refresh') !== '1') return proxyJson('GET', path);
+  const headers = await browserProxyHeaders();
+  headers['x-timon-git-refresh'] = '1';
+  const started = performance.now();
+  return relayedAnswer(await relay(path, { headers, cache: 'no-store' }), started);
+}
+
 /** Node's fetch only streams a request body when told it is half-duplex;
  *  the DOM typings do not know the field. */
 type StreamingInit = RequestInit & { duplex: 'half' };
