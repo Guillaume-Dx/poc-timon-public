@@ -2361,6 +2361,9 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
   const outages = new Map<string, { reason: string; pilotMissionId: string | null }>();
   for (const t of dbApi.listTasks()) {
     if (t.status !== 'IN_PROGRESS' || !t.mission_id) continue;
+    // A requeued task the dispatcher just reserved still names its previous,
+    // dead mission while its worktree is being created: not durably stuck.
+    if (graceMs > 0 && t.updated_at > cutoff) continue;
     const m = dbApi.getMission(t.mission_id);
     if (graceMs > 0 && (m?.ended_at ?? 0) > cutoff) continue;
     if (!m) continue;
