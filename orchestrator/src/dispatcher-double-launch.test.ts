@@ -25,7 +25,7 @@ import { PassThrough } from 'node:stream';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { AddressInfo } from 'node:net';
@@ -74,7 +74,12 @@ function busyChild(): FakeChild {
 const host = getHost();
 const originalSpawn = host.spawn;
 const children: FakeChild[] = [];
-host.spawn = (() => {
+host.spawn = ((command: string, ...rest: unknown[]) => {
+  // git runs for real: `git worktree add` goes through the host too, and a
+  // fake that never exits would hang the worktree the dispatcher creates.
+  if (/^git(\.exe)?$/i.test(basename(command))) {
+    return (originalSpawn as (...a: unknown[]) => FakeChild).call(host, command, ...rest);
+  }
   const child = busyChild();
   children.push(child);
   return child;
