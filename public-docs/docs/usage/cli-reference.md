@@ -55,11 +55,14 @@ Agents & missions:
   timon agent update <name> [flags]       partial update (omit prompt to leave unchanged)
     flags: --backend NAME          --model SLUG   --permission-mode MODE
            --cwd PATH               --project SLUG
+           --role ROLE              (coder, reviewer, merger, research, ops, librarian,
+                                    orchestrator…; a new agent without one is an orchestrator)
            --skills a,b,c           --mcp-servers a,b   (repeatable or comma-sep)
            --allowed-tools …        --disallowed-tools …   --excluded-mcp-servers …
            --look '{"shape":"round","color":"#d4a373","eyes":"happy","acc":"coffee"}'
                                     (mascot look; --look null clears it)
            --avatar emoji|image|mascot   (head shown; --avatar null = picture, logo, emoji, initial)
+    update only: --timeout SECONDS  limit per daemon request or stdin read (default 60)
     (--allowed-tools Bash pre-allows every shell command, Bash(git:*) only those starting
      with git; in auto mode the claude CLI ignores Bash and Bash(*): use acceptEdits)
     (--skills is the whole checked set, stored as the agent's skill attachments:
@@ -205,6 +208,8 @@ Worktrees (git isolation per code task):
   timon worktree info <task-id>                show path/branch/base/merged-sha
   timon worktree create <task-id> [--base B]   force-create (dispatcher does it automatically for type=code)
   timon worktree dispose <task-id>             removes worktree + local branch of a DONE task, once clean and merged
+  timon worktree detach <task-id> [--discard [--yes]]
+                                             removes the worktree, keeps its branch and commits
 
 Pull requests (projects whose jobs land through one, see set-integration):
   timon pr open <task-id|series-id> --title TEXT [--body TEXT | --body-file PATH]
@@ -312,6 +317,8 @@ Notifications (human center — sidebar canvas):
   timon notify action_required <title…> [--body TEXT] [--urgent] [--dismiss-on reply,task_done] [--ttl MIN]
                        closes by itself on the human's reply in the mission (default), the task's DONE, or after --ttl (default 24 h with no trigger, 7 days with one)
     --mission-id is auto-injected from TIMON_MISSION_ID if not provided.
+  timon notify list [--type T] [--archived] [--limit N] [--json]   active cards (archived ones with --archived)
+  timon notify dismiss <id…> | --all [--type T]                    closes cards, as the app's buttons do
 
 PROJECT TO DO (a project's idea notebook — nothing here is ever dispatched):
   timon project-todo list [--status open|done|promoted|all] [--project SLUG] [--limit N] [--json]
@@ -664,10 +671,10 @@ usage: timon agent create <name> [--prompt-file PATH] [--backend …] [--model �
        (system prompt: pipe on stdin or pass --prompt-file)
 ```
 
-### timon agent update name [--prompt-file PATH] [--backend …] [--model …] …
+### timon agent update name [--timeout SECONDS] [--prompt-file PATH] [--backend …] …
 
 ```text
-usage: timon agent update <name> [--prompt-file PATH] [--backend …] [--model …] …
+usage: timon agent update <name> [--timeout SECONDS] [--prompt-file PATH] [--backend …] [--model …] …
        (everything optional; supply only the fields to change)
 ```
 
@@ -872,10 +879,16 @@ usage: timon worktree create <task-id> [--base BRANCH]
 usage: timon worktree dispose <task-id>
 ```
 
-### timon worktree info|create|dispose task-id …
+### timon worktree detach task-id [--discard [--yes]]
 
 ```text
-usage: timon worktree <info|create|dispose> <task-id> …
+usage: timon worktree detach <task-id> [--discard [--yes]]
+```
+
+### timon worktree info|create|dispose|detach task-id …
+
+```text
+usage: timon worktree <info|create|dispose|detach> <task-id> …
 ```
 
 ### timon job branch branch [--series ID]
@@ -1116,6 +1129,12 @@ usage: timon memory show <project|agent> <id> [file]
 
 ```text
 usage: timon memory <rule <add|list|rm> | search <query…> | overview | show <project|agent> <id> [file]>
+```
+
+### timon notify dismiss id… | --all [--type report|alert|action_required]
+
+```text
+usage: timon notify dismiss <id…> | --all [--type report|alert|action_required]
 ```
 
 ### timon browser recording get id

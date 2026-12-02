@@ -25,6 +25,7 @@ export const INTERRUPTION_REASONS = [
   'exhausted',
   'backend_unavailable',
   'overloaded',
+  'request_refused',
   'permission_denied',
   'killed',
   'stopped',
@@ -70,6 +71,7 @@ const LABELS: Record<InterruptionReason, string> = {
   overloaded:
     'the provider reported the model at capacity (overloaded) — transient; the task '
     + 'moves to its fallback backend when one exists, otherwise it is replayed later',
+  request_refused: 'the provider rejected the request. Check the selected model and the provider error before restarting',
   permission_denied:
     'permission denied on a tool use (the CLI stops dead, the task is not closed out)',
   killed: 'process killed (manual stop or idle-mission reap)',
@@ -277,5 +279,5 @@ export function triggersBackendFallback(reason: InterruptionReason): boolean {
  * exhaust every task of the series), and `stopped`, which a human chose.
  */
 export function countsTowardCrashLoop(reason: InterruptionReason): boolean {
-  return !triggersBackendFallback(reason) && reason !== 'stopped';
+  return !triggersBackendFallback(reason) && reason !== 'stopped' && reason !== 'request_refused';
 }

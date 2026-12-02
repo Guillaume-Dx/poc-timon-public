@@ -255,6 +255,7 @@
       "exhausted": "Konto ohne Guthaben",
       "backend_unavailable": "Backend nicht verfügbar",
       "overloaded": "Modell überlastet",
+      "request_refused": "Anfrage vom Anbieter abgelehnt",
       "permission_denied": "Berechtigung verweigert",
       "killed": "Prozess beendet",
       "stopped": "von Hand gestoppt",

@@ -255,6 +255,7 @@
       "exhausted": "account zonder tegoed",
       "backend_unavailable": "backend niet beschikbaar",
       "overloaded": "model overbelast",
+      "request_refused": "verzoek geweigerd door de provider",
       "permission_denied": "toestemming geweigerd",
       "killed": "proces beëindigd",
       "stopped": "handmatig gestopt",

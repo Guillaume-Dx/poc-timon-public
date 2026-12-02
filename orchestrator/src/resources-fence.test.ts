@@ -8,7 +8,7 @@ import './test-home.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn } from 'node:child_process';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -338,14 +338,17 @@ test('through every exec-ing layer and a stand-in launcher, the pid spawned is t
 test('the mission\'s own folders are made before the policy, so the fence grants them', () => {
   const fence = fakeFence({ available: true });
   const warnings: string[] = [];
-  const launch = fenceMissionCommand('/usr/bin/claude', [], 'unit-4', { ...TARGET, agent: 'coder' }, {
+  const launch = fenceMissionCommand('/usr/bin/opencode', [], 'unit-4', { ...TARGET, agent: 'coder', providerPlugin: 'provider-acp' }, {
     mode: 'auto', fence, warn: (l) => warnings.push(l),
   });
   const tmpDir = join(TH, 'tmp', 'missions', MISSION);
+  const cache = join(TH, 'provider-cache', '.shared', 'provider-acp');
   assert.ok(launch.fence?.state === 'fenced' && launch.fence.tmpDir === tmpDir);
   assert.ok(existsSync(tmpDir) && existsSync(join(TH, 'agents', 'coder', 'memory')));
   assert.ok(fence.policies[0]?.rw.includes(tmpDir));
   assert.ok(fence.policies[0]?.rw.includes(join(TH, 'agents', 'coder', 'memory')));
+  assert.ok(existsSync(cache) && fence.policies[0]?.rw.includes(cache), 'a cache nobody used yet is made and granted');
+  assert.equal(existsSync(join(TH, 'provider-cache', 'provider-acp', 'profiles')), false);
   // Scratch folders this provider never made are not worth a line at every turn.
   assert.deepEqual(warnings, []);
 });
@@ -785,6 +788,69 @@ const FORGING_CLI = String.raw`
 process.stderr.write('timon-fence: cannot apply the Landlock ruleset: Operation not permitted\n');
 process.exit(71);
 `;
+
+test('a running Landlock pilot can commit in and remove its new checkout, while sibling series stay closed', { skip: realSkip }, async () => {
+  const { root, fence } = realFenceRoot('fence-series-');
+  const home = join(root, 'home');
+  const th = join(home, '.timon');
+  const repo = join(home, 'repo');
+  const seriesRoot = join(th, 'series-worktrees');
+  const other = join(seriesRoot, 'other-pilot');
+  const checkout = join(seriesRoot, MISSION, 'checkout');
+  const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+  try {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(other, { recursive: true });
+    writeFileSync(join(other, 'note'), 'other pilot\n');
+    git('init', '-q', '-b', 'main');
+    git('-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '--allow-empty', '-m', 'init');
+    git('branch', 'pilot');
+
+    const script = String.raw`
+      const assert = require('node:assert/strict');
+      const fs = require('node:fs');
+      const { join } = require('node:path');
+      const { execFileSync } = require('node:child_process');
+      const [repo, seriesRoot, other, checkout] = process.argv.slice(1);
+      const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' });
+      process.stdin.once('data', () => {
+        assert.throws(() => fs.readdirSync(seriesRoot), { code: 'EACCES' });
+        assert.throws(() => fs.readFileSync(join(other, 'note')), { code: 'EACCES' });
+        fs.writeFileSync(join(checkout, 'work.txt'), 'pilot work\n');
+        git(checkout, 'add', 'work.txt');
+        git(checkout, '-c', 'user.name=Test', '-c', 'user.email=test@example.com', '-c', 'commit.gpgsign=false', 'commit', '-q', '-m', 'pilot work');
+        git(checkout, 'push', '-q', '.', 'HEAD:refs/heads/pilot');
+        git(repo, 'worktree', 'remove', checkout);
+      });
+      process.stdout.write('ready\n');
+    `;
+    const launch = fenceMissionCommand(process.execPath, ['-e', script, repo, seriesRoot, other, checkout], 'unit-series', {
+      timonHome: th, home, cwd: repo, missionId: MISSION, pilotSeriesId: MISSION,
+    }, { mode: 'enforce', fence });
+    assert.ok(launch.fence?.state === 'fenced');
+    const child = spawn(launch.cmd, launch.args, { cwd: repo, env: { ...process.env, HOME: home }, stdio: ['pipe', 'pipe', 'pipe'] });
+    let stderr = '';
+    child.stderr.on('data', (chunk: Buffer) => { stderr += chunk.toString('utf8'); });
+    const closed = once(child, 'close');
+    try {
+      const ready = await Promise.race([once(child.stdout, 'data'), closed.then(() => [])]);
+      assert.equal(String(ready[0]), 'ready\n', stderr);
+      git('worktree', 'add', '-q', '--detach', '--', checkout, 'pilot');
+      child.stdin.end('checkout ready');
+      const [code] = await closed;
+      assert.equal(code, 0, stderr);
+      assert.equal(git('show', 'pilot:work.txt'), 'pilot work');
+      assert.ok(!existsSync(checkout));
+      assert.ok(existsSync(join(seriesRoot, MISSION)), 'the same grant still covers another checkout');
+    } finally {
+      child.stdin.end();
+      if (child.exitCode === null && child.signalCode === null) child.kill();
+      await closed;
+    }
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
 
 test('the real launcher: a fenced CLI that imitates its failure does not turn the fence off', { skip: realSkip }, async () => {
   const { root, fence } = realFenceRoot('fence-forge-');

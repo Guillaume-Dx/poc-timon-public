@@ -289,9 +289,9 @@ test('Windows: the owner window is a plain number or nothing', () => {
   assert.throws(() => windowsWatcherScript({ installer: 'C:\\u.exe', sha256: "a' ; calc", app: 'C:\\t.exe', result: 'C:\\r.txt' }));
 });
 
-test('Windows: the watcher hashes the file it holds, starts it with the flags, and starts Timon again when nothing runs', () => {
-  assert.deepEqual([...NSIS_SILENT_ARGS], ['/S', '--updated', '--force-run', '--timon-app-update']);
-  assert.ok(WINDOWS_WATCHER.includes(`$info.Arguments = '/S --updated --force-run --timon-app-update'`));
+test('Windows: the watcher hashes the installer under a read lock and runs it silently', () => {
+  assert.deepEqual([...NSIS_SILENT_ARGS], ['/S', '--updated', '--timon-app-update']);
+  assert.ok(WINDOWS_WATCHER.includes("$info.Arguments = '/S --updated --timon-app-update'"));
   // Read-only sharing from the hash to the installer's exit: nothing rewrites or renames it in between.
   const hold = WINDOWS_WATCHER.indexOf('[IO.FileShare]::Read)');
   const hash = WINDOWS_WATCHER.indexOf('ComputeHash($hold)');
@@ -301,11 +301,19 @@ test('Windows: the watcher hashes the file it holds, starts it with the flags, a
   assert.match(WINDOWS_WATCHER, /\$actual -ne \$sha\) \{ throw/);
   // Literal paths: no wildcard or provider interpretation of what comes from the environment.
   assert.doesNotMatch(WINDOWS_WATCHER, /Start-Process|Invoke-Expression|iex /);
-  assert.match(WINDOWS_WATCHER, /\$running\.Count -eq 0 -and \[IO\.File\]::Exists\(\$app\)/);
-  assert.match(WINDOWS_WATCHER, /SessionId -eq \$session/, 'only a Timon of this session counts');
-  // Elevated: Timon started again goes through Explorer, which starts it as the person.
-  assert.ok(WINDOWS_WATCHER.includes("$again.FileName = [IO.Path]::Combine($env:SystemRoot, 'explorer.exe')"));
   assert.doesNotMatch(WINDOWS_WATCHER, /\$env:TIMON_UPDATE_/, 'an elevated process does not get the shell\'s environment');
+});
+
+test('Windows: after either installer outcome, Explorer reopens Timon even when its service relay is running', () => {
+  const result = WINDOWS_WATCHER.indexOf("} else { $failed = $step }");
+  const launch = WINDOWS_WATCHER.indexOf('if ([IO.File]::Exists($app)) {');
+  const start = WINDOWS_WATCHER.indexOf('[Diagnostics.Process]::Start($again)');
+  const window = WINDOWS_WATCHER.indexOf('MainWindowHandle');
+  assert.ok(result >= 0 && result < launch && launch < start && start < window);
+  assert.doesNotMatch(WINDOWS_WATCHER.slice(result, start), /Get-Process -Name \$name/);
+  assert.ok(WINDOWS_WATCHER.includes("$again.FileName = [IO.Path]::Combine($env:SystemRoot, 'explorer.exe')"));
+  assert.ok(WINDOWS_WATCHER.includes(`$again.Arguments = '"' + $app + '"'`));
+  assert.match(WINDOWS_WATCHER, /SessionId -eq \$session -and \$_\.MainWindowHandle -ne \[IntPtr\]::Zero/);
 });
 
 test('macOS: the administrator prompt runs root\'s script; the file, its hash and the prompt are arguments, never script', async () => {
@@ -393,7 +401,7 @@ test('Windows: the watcher writes how the installer ended, unless it ended well'
   const read = WINDOWS_WATCHER.indexOf('$outcome = [string]$process.ExitCode');
   const written = WINDOWS_WATCHER.indexOf("if ($result -and $outcome -ne '0') { try { [IO.File]::WriteAllText($result, $outcome) } catch { } }");
   assert.ok(started > 0 && started < waited && waited < read && read < written, WINDOWS_WATCHER);
-  assert.ok(written < WINDOWS_WATCHER.indexOf('if ($wait -gt 0) { Pump $wait }'), 'written before Timon is started again, which reads it');
+  assert.ok(written < WINDOWS_WATCHER.indexOf('[Diagnostics.Process]::Start($again)'), 'written before Timon is started again, which reads it');
   // An installer that never ran (changed bytes, a start Windows refused) is said too, and a stale verdict is not kept.
   assert.ok(WINDOWS_WATCHER.includes(`$outcome = '${WINDOWS_NOT_STARTED}'`));
   const cleared = WINDOWS_WATCHER.indexOf('if ($result) { try { [IO.File]::Delete($result) } catch { } }');

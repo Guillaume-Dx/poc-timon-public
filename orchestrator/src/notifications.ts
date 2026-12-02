@@ -294,13 +294,11 @@ export function startNotificationResolver(): () => void {
       return;
     }
 
-    // task UNBLOCKED → auto-dismiss the linked alerts
-    if (ev.kind === 'task_unblocked') {
-      const dismissed = dbApi.dismissNotificationsByTask(ev.taskId, 'alert');
-      if (dismissed > 0) {
-        publishChanged();
-        console.log(`[notifications] ${dismissed} alert(s) auto-dismissed (task ${ev.taskId.slice(0, 8)} unblocked)`);
-      }
+    // task UNBLOCKED or DELETED → auto-dismiss the linked alerts. Nothing else
+    // closes a deleted task's "Task blocked" card: alerts carry no TTL.
+    if (ev.kind === 'task_unblocked' || ev.kind === 'task_deleted') {
+      const why = ev.kind === 'task_unblocked' ? 'unblocked' : 'deleted';
+      dismissRows(dbApi.listActiveNotificationsByTask(ev.taskId, 'alert'), `task ${ev.taskId.slice(0, 8)} ${why}`);
       return;
     }
 
@@ -341,6 +339,8 @@ export function startNotificationResolver(): () => void {
   const sweep = setInterval(() => sweepExpiredNotifications(), EXPIRY_SWEEP_MS);
   sweep.unref();
   sweepExpiredNotifications();
+  // Tasks deleted while no resolver listened (daemon down, older version).
+  dismissRows(dbApi.listActiveOrphanTaskAlerts(), 'task deleted');
 
   console.log('[notifications] resolver started');
   return () => {

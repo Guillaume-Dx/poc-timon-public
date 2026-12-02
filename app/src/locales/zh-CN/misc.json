@@ -247,6 +247,7 @@
       "exhausted": "账号余额已用完",
       "backend_unavailable": "后端不可用",
       "overloaded": "模型过载",
+      "request_refused": "提供商拒绝了请求",
       "permission_denied": "权限不足",
       "killed": "进程已被终止",
       "stopped": "已手动停止",

@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "misión cancelada: la cuenta del backend se ha quedado sin crédito (402)",
     "interruptionBackendUnavailable": "misión cancelada: backend no disponible de forma estructural (cortacircuitos)",
     "interruptionOverloaded": "misión detenida: el modelo estaba al límite de capacidad en el proveedor (pasó a su respaldo o se reintentará más tarde)",
+    "interruptionRequestRefused": "misión detenida: el proveedor rechazó la solicitud (revisa el modelo elegido y el error del proveedor antes de relanzar)",
     "interruptionPermissionDenied": "misión cancelada: permiso denegado en un uso de herramienta",
     "interruptionKilled": "misión cancelada: proceso detenido",
     "interruptionStopped": "turno detenido a mano desde el chat (la conversación se puede reanudar)",

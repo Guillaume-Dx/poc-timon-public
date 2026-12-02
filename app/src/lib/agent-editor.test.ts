@@ -37,7 +37,10 @@ test('agent editor accepts a new name in its dialog and saves agents without inv
       return Response.json({ ok: true });
     }
     if (url === '/api/ui/agents') return Response.json({ agents: [{ name: 'Zeus' }] });
-    if (url === '/api/ui/agents/Zeus') return Response.json({ name: 'Zeus' });
+    if (url === '/api/ui/agents/Zeus') return Response.json({ name: 'Zeus', role: 'researcher' });
+    if (url === '/api/ui/agent-roles') return Response.json({
+      roles: [{ id: 'research', label: 'Research', color: '#06b6d4', iconName: 'Telescope', default_model: 'sonnet', default_permission_mode: 'auto' }],
+    });
     return Response.json({ agents: [], skills: [], servers: [], roles: [], projects: [], files: [], backends: [] });
   });
   const root = createRoot(document.getElementById('root')!);
@@ -78,8 +81,10 @@ test('agent editor accepts a new name in its dialog and saves agents without inv
     assert.equal(nameInput().value, 'Zeus');
     assert.equal(nameInput().getAttribute('aria-label'), 'Nom');
     assert.match(document.querySelector('[role="tabpanel"]')!.textContent!, /affiché dans le graphe et la console/); // french-ok: the French locale under test
+    assert.ok(Array.from(document.querySelectorAll('[role="combobox"]')).some((el) => el.textContent?.trim() === 'Research'));
     await clickSave('Enregistrer');
     assert.equal(posts[1]?.name, 'Zeus');
+    assert.equal(posts[1]?.config.role, 'researcher', 'editing other settings keeps the stored role ID');
     assert.equal(Object.hasOwn(posts[1]!.config, 'cwd'), false, 'existing agent keeps cwd absent');
   } finally {
     releaseCatalogs();

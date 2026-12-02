@@ -102,6 +102,13 @@ test('an error result carries the HTTP status the usage-limit detector reads', (
   assert.equal(rateLimitFromEvent(plain.type, plain.payload), null);
 });
 
+test('result helpers mark reported costs as per-turn amounts', () => {
+  const success = resultSuccessEvent({ totalCostUsd: 0.3 });
+  const failure = resultErrorEvent({ error: 'interrupted', totalCostUsd: 0.2 });
+  assert.equal((success.payload as { cost_scope?: string }).cost_scope, 'turn');
+  assert.equal((failure.payload as { cost_scope?: string }).cost_scope, 'turn');
+});
+
 test('extractInitSessionId reads the init and nothing else', () => {
   assert.equal(extractInitSessionId(systemInitEvent({ sessionId: 'S' })), 'S');
   assert.equal(extractInitSessionId(systemInitEvent({ sessionId: '' })), null, 'an empty id is no id');

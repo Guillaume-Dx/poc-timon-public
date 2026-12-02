@@ -1791,6 +1791,7 @@
     "interruptionExhausted": "任务会话已终止：后端账号余额不足（402）",
     "interruptionBackendUnavailable": "任务会话已终止：后端不可用，已触发熔断",
     "interruptionOverloaded": "任务会话已停止：提供商的模型负载已满（已转至备用模型或稍后重新执行）",
+    "interruptionRequestRefused": "任务会话已停止：提供商拒绝了请求（重新执行前请检查所选模型和提供商的错误）",
     "interruptionPermissionDenied": "任务会话已终止：工具调用被拒绝，权限不足",
     "interruptionKilled": "任务会话已终止：进程已停止",
     "interruptionStopped": "已在聊天中手动停止本轮，对话仍可继续",

@@ -100,6 +100,27 @@ test('an authorised caller creates, reads, edits and lists its task', async () =
   await dispose();
 });
 
+test('a plugin cannot create or reassign a code task to an agent outside the project workspace', async () => {
+  const { plugin, dispose } = await pluginWith(ALL);
+  try {
+    const cwd = join(process.env.TIMON_HOME!, 'workspace');
+    mkdirSync(cwd);
+    dbApi.upsertProject('workspace', { cwd });
+    agent('workspace-worker', { cwd, project: 'workspace' });
+    const task = { title: 'Update the project', type: 'code', project: 'workspace' } as const;
+    await assert.rejects(asAda(() => plugin.kanban.add({ ...task, agent: 'worker' })), {
+      code: 'invalid', message: /worker.*project "workspace"/,
+    });
+    const created = await asAda(() => plugin.kanban.add({ ...task, agent: 'workspace-worker' }));
+    await assert.rejects(asAda(() => plugin.kanban.update(created.id, { agent: 'worker' })), {
+      code: 'invalid', message: /worker.*project "workspace"/,
+    });
+    assert.equal(dbApi.getTask(created.id)?.agent_name, 'workspace-worker');
+  } finally {
+    await dispose();
+  }
+});
+
 test('list takes one status or several: a task comes back once, an empty or unknown list is invalid', async () => {
   const { plugin, dispose } = await pluginWith(['kanban:read', 'kanban:write']);
   const pending = await asAda(() => plugin.kanban.add({ title: 'multi-a', agent: 'worker' }));

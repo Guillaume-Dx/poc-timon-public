@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "missione interrotta: l’account del backend non ha più credito (402)",
     "interruptionBackendUnavailable": "missione interrotta: backend non disponibile in modo strutturale (circuit breaker)",
     "interruptionOverloaded": "missione fermata: il modello era saturo lato provider (spostata sul fallback, o rieseguita più tardi)",
+    "interruptionRequestRefused": "missione fermata: il provider ha rifiutato la richiesta (controlla il modello scelto e l'errore del provider prima di rilanciare)",
     "interruptionPermissionDenied": "missione interrotta: permesso negato su un uso di strumento",
     "interruptionKilled": "missione interrotta: processo fermato",
     "interruptionStopped": "turno fermato a mano dalla chat (la conversazione resta riprendibile)",

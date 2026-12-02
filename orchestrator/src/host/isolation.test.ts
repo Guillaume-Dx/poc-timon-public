@@ -351,7 +351,8 @@ test('fence: the mission writes its worktree, its repository, its TMPDIR and its
   assert.equal(access(policy, `${TH}/tmp/missions/${MISSION}/x`), 'rw');
   assert.equal(access(policy, `${TH}/provider-runs/provider-codex/${MISSION}/config.toml`), 'rw');
   assert.equal(access(policy, `${TH}/provider-runs/provider-codex/other/config.toml`), 'none');
-  assert.equal(access(policy, `${TH}/provider-cache/provider-codex/cache`), 'rw');
+  assert.equal(access(policy, `${TH}/provider-cache/.shared/provider-codex`), 'rw');
+  assert.equal(access(policy, `${TH}/provider-cache/.shared`), 'none');
   assert.equal(access(policy, `${TH}/codex-runs/${MISSION}`), 'rw');
   assert.equal(access(policy, '/tmp/x'), 'rw');
   assert.equal(access(policy, '/dev/null'), 'rw');
@@ -399,9 +400,11 @@ test('fence: the mission\'s own account is writable, every other account is refu
 
 test('fence: a mission reaches its own profile\'s folder of the provider cache, never another profile\'s', { skip: POSIX_FIXTURES }, () => {
   const cache = `${TH}/provider-cache/provider-claude`;
+  const shared = `${TH}/provider-cache/.shared/provider-claude`;
   const kimi = resolveFence(cfg(), fullTarget({ backend: 'kimi', account: undefined, providerPlugin: 'provider-claude', providerProfile: 'kimi' }));
   assert.equal(access(kimi, `${cache}/profiles/kimi/projects/-code-app/s1.jsonl`), 'rw', 'its own profile folder');
-  assert.equal(access(kimi, `${cache}/cache/models.json`), 'rw', 'the plugin\'s shared cache');
+  assert.equal(access(kimi, shared), 'rw', 'the plugin\'s shared cache');
+  assert.equal(access(kimi, cache), 'none', 'the parent of every profile stays private');
   // Another profile of the same plugin: neither its folder nor one not made yet, where a planted hook would wait for it.
   for (const path of [`${cache}/profiles/user-claude/settings.json`, `${cache}/profiles/not-made-yet/settings.json`]) {
     assert.equal(access(kimi, path), 'none', path);
@@ -416,7 +419,7 @@ test('fence: a mission reaches its own profile\'s folder of the provider cache, 
   // No profile, no profile folder; a profile id that is not a plain folder name, none either.
   const none = resolveFence(cfg(), fullTarget({ providerPlugin: 'provider-claude' }));
   assert.equal(access(none, `${cache}/profiles/kimi/x`), 'none');
-  assert.equal(access(none, `${cache}/cache/x`), 'rw');
+  assert.equal(access(none, `${shared}/x`), 'rw');
   const odd = resolveFence(cfg(), fullTarget({ account: undefined, providerPlugin: 'provider-claude', providerProfile: '../kimi' }));
   assert.equal(access(odd, `${cache}/profiles/kimi/x`), 'none');
   assert.ok(odd.ignored.some((i) => i.path === '../kimi'));
@@ -552,6 +555,7 @@ test('fence: a handed-over path never opens a whole zone of the Timon home', { s
     [{ cwd: `${TH}/backend-accounts` }, `${TH}/backend-accounts/acc-other/.credentials.json`],
     [{ cwd: `${TH}/tmp` }, `${TH}/tmp/missions/other/x`],
     [{ cwd: `${TH}/worktrees` }, `${TH}/worktrees/task-2/src/a.ts`],
+    [{ cwd: `${TH}/series-worktrees` }, `${TH}/series-worktrees/other/checkout/src/a.ts`],
     [{ timonRead: [`${TH}/agents`] }, `${TH}/agents/timon.main/memory/learnings.jsonl`],
   ];
   for (const [over, victim] of cases) {
@@ -589,6 +593,7 @@ test('fence: a handed-over path never lands in another account\'s or mission\'s 
     `${TH}/provider-cache/provider-codex`,
     `${TH}/codex-runs/${other}`,
     `${TH}/grok-runs/${other}/x`,
+    `${TH}/series-worktrees/${other}/checkout`,
   ]) {
     const policy = resolveFence(cfg(), fullTarget({ cwd: path, gitDirs: [path] }));
     assert.equal(policy.ignored.filter((i) => i.path === path).length, 2, `${path} must be dropped twice`);
@@ -654,6 +659,18 @@ test('fence: the mission\'s own folder is refused when a link leads it elsewhere
   const policy = resolveFence(cfg(), linkTarget({ account: 'acc-linked' }));
   assert.ok(policy.ignored.some((i) => i.path === own && i.reason.includes('a link leads it elsewhere')));
   assert.equal(access(policy, join(LTH, 'backend-accounts', 'acc-other', '.credentials.json')), 'none');
+});
+
+test('fence: a series worktree folder cannot redirect a pilot grant outside the Timon home', { skip: linkSkip }, () => {
+  const seriesRoot = join(LTH, 'series-worktrees');
+  const slot = join(seriesRoot, 'pilot');
+  const outside = join(LINKS, 'unrelated');
+  mkdirSync(seriesRoot);
+  mkdirSync(outside);
+  symlinkSync(outside, slot, 'dir');
+  const policy = resolveFence(cfg(), linkTarget({ pilotSeriesId: 'pilot' }));
+  assert.ok(policy.ignored.some((i) => i.path === slot && i.reason.includes('must not be a link')));
+  assert.ok(!policy.rw.includes(outside));
 });
 
 test('fence: an agent\'s package cache is refused when a link leads it to another agent\'s', { skip: linkSkip }, () => {

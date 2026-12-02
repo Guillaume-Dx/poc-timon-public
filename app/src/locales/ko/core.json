@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "미션 강제 종료: 백엔드 계정에 크레딧이 없음 (402)",
     "interruptionBackendUnavailable": "미션 강제 종료: 백엔드를 구조적으로 사용할 수 없음 (회로 차단기)",
     "interruptionOverloaded": "미션 중지: 공급자 측에서 모델 용량 초과 (대체 모델로 이동하거나 나중에 다시 실행)",
+    "interruptionRequestRefused": "미션 중지: 공급자가 요청을 거부함 (다시 실행하기 전에 선택한 모델과 공급자 오류를 확인)",
     "interruptionPermissionDenied": "미션 강제 종료: 도구 사용 권한 거부됨",
     "interruptionKilled": "미션 강제 종료: 프로세스 중지됨",
     "interruptionStopped": "채팅에서 수동으로 턴 중지 (대화는 다시 이어 갈 수 있음)",

@@ -255,6 +255,7 @@
       "exhausted": "credito dell’account esaurito",
       "backend_unavailable": "backend non disponibile",
       "overloaded": "modello sovraccarico",
+      "request_refused": "richiesta rifiutata dal provider",
       "permission_denied": "permesso negato",
       "killed": "processo terminato",
       "stopped": "fermata a mano",

@@ -44,7 +44,7 @@ Copilot fixes an agent's rights when the turn starts, from a list of what the ag
 |---|---|
 | `plan` | Reads files and uses the Timon tools. It can neither write files, run commands nor fetch web pages. |
 | `auto`, `default`, `acceptEdits` | Reads and writes files inside the project folder, uses the MCP servers configured for the agent, and runs a fixed list of commands: the `timon` commands a mission needs (tasks, messages, notifications, delegation, memory rules), everyday `git` commands (`status`, `diff`, `log`, `show`, `add`, `commit`, `branch`…) and commands that only read (`ls`, `cat`, `grep`, `head`…). No other command, no generic shell, no web access. |
-| `bypassPermissions` | **Not sandboxed.** Every tool and every web address, without asking. Choose it only for an agent you trust with your whole machine. |
+| `bypassPermissions` (`danger-full-access`) | Copilot allows tools, web addresses and paths outside the working folder without asking. [Timon's mission isolation](mission-isolation.md) still applies where active. Choose this mode only for an agent you trust with your whole machine. |
 
 In the sandboxed modes, an agent also gets the commands it is explicitly allowed in Timon: the agent's own allowed tools, those of its skills, and those of its task type (a coding task may run `npm run` and `npx tsc`, for instance). Such a command runs your project's scripts, which the agent itself may have edited. A shell, an interpreter (`bash`, `node`, `python`…) or a bare package runner (`npx`, `npm`) is never granted this way, `git` is limited to its usual subcommands, and `timon` to the commands a mission needs: a grant never opens `timon service`, `timon update`, `timon plugin` or the other commands that administer Timon itself.
 

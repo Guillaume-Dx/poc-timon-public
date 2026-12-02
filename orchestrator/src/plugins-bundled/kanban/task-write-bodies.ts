@@ -50,8 +50,8 @@ export const parseWorktreeCreateBody = strictParser({
   base: z.string().max(255).optional(),
 });
 
-/** `POST /api/tasks/:id/worktree/detach` carries nothing. */
-export const parseEmptyBody = strictParser({});
+/** `POST /api/tasks/:id/worktree/detach` preserves uncommitted changes by default. */
+export const parseWorktreeDetachBody = strictParser({ discard: z.boolean().optional() });
 
 /** `POST /api/tasks/:id/attach-series` — the series to attach the task's chain to. */
 export const parseAttachSeriesBody = strictParser({

@@ -7,7 +7,7 @@
  */
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -32,7 +32,7 @@ process.on('exit', () => {
 
 const { mountOfficialProviders } = await import('../tests/helpers/official-providers.js');
 const { getHost } = await import('./host/index.js');
-const { deleteAgent, renameAgent, spawnAgent, upsertAgent } = await import('./agent.js');
+const { deleteAgent, missionFenceTarget, renameAgent, spawnAgent, upsertAgent } = await import('./agent.js');
 const { config, setConfig } = await import('./config/load.js');
 const { TIMON_HOME } = await import('./paths.js');
 const { missionFenced } = await import('./mission-fence-state.js');
@@ -70,7 +70,30 @@ const LAUNCHER = '/opt/timon/timon-fence';
 
 type FakeChild = EventEmitter & { stdin: PassThrough; stdout: PassThrough; stderr: PassThrough };
 
-async function launch(agent = 'fence.witness'): Promise<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv; policy: FencePolicy; missionId: string; child: FakeChild }> {
+// Every launch here is a live mission until its stand-in process exits, and the spawn
+// circuit breaker refuses a launch beyond its ceiling: each test ends what it started.
+const started = new Set<FakeChild>();
+
+function fakeChild(pid: number): FakeChild {
+  const child = Object.assign(new EventEmitter(), {
+    pid, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), killed: false,
+    kill() { this.killed = true; return true; },
+  });
+  started.add(child);
+  return child;
+}
+
+function end(child: FakeChild, code = 0): void {
+  if (!started.delete(child)) return;
+  child.emit('exit', code, null);
+  child.emit('close', code, null);
+}
+
+afterEach(() => {
+  for (const child of [...started]) end(child);
+});
+
+async function launch(agent = 'fence.witness', source?: { channel: string; meta?: unknown }): Promise<{ cmd: string; args: string[]; env: NodeJS.ProcessEnv; policy: FencePolicy; missionId: string; child: FakeChild }> {
   const host = getHost();
   const original = { spawn: host.spawn, fence: host.fence };
   const policies: FencePolicy[] = [];
@@ -83,10 +106,7 @@ async function launch(agent = 'fence.witness'): Promise<{ cmd: string; args: str
     },
     witness: async () => ({ ran: true, status: 0, stderr: '' }),
   };
-  const child = Object.assign(new EventEmitter(), {
-    pid: 4247, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), killed: false,
-    kill() { this.killed = true; return true; },
-  });
+  const child = fakeChild(4247);
   const seen = { cmd: '', args: [] as string[], env: {} as NodeJS.ProcessEnv };
   host.fence = fence;
   host.spawn = ((cmd: string, args: string[], opts?: { env?: NodeJS.ProcessEnv }) => {
@@ -95,7 +115,7 @@ async function launch(agent = 'fence.witness'): Promise<{ cmd: string; args: str
   }) as typeof host.spawn;
   let missionId = '';
   try {
-    missionId = await spawnAgent(agent, 'ping');
+    missionId = await spawnAgent(agent, 'ping', source);
   } finally {
     host.spawn = original.spawn;
     host.fence = original.fence;
@@ -118,6 +138,35 @@ test('the CLI is spawned through the fence launcher, its own temporary folder as
   assert.equal(missionFenced(run.missionId), true, 'the session driver learns the process is fenced');
 });
 
+test('a sequential pilot is fenced with its own series folder before asking for a branch', async () => {
+  const run = await launch();
+  const seriesRoot = join(REAL_HOME, 'series-worktrees');
+  const own = join(seriesRoot, run.missionId);
+  assert.ok(run.policy.rw.includes(own), 'the pilot can use a worktree created after launch');
+  assert.ok(existsSync(own), 'Landlock needs the directory before it applies the policy');
+  assert.ok(!run.policy.rw.includes(seriesRoot));
+  assert.ok(!run.policy.ro.includes(seriesRoot));
+});
+
+test('a Kanban task mission gets no series folder, neither granted nor created', async () => {
+  const run = await launch('fence.witness', { channel: 'dispatcher', meta: { task_id: 'fence-task' } });
+  const own = join(REAL_HOME, 'series-worktrees', run.missionId);
+  assert.ok(!run.policy.rw.includes(own) && !run.policy.ro.includes(own));
+  assert.ok(!existsSync(own), 'no empty folder left behind per task mission');
+});
+
+test('a relaunched pilot is granted the series it has taken over', async () => {
+  const { dbApi } = await import('./db.js');
+  const original = 'old-pilot';
+  const current = 'current-pilot';
+  for (const id of [original, current]) dbApi.createMission(id, 'fence.witness', 'pilot');
+  dbApi.createTask('pilot-handover', 'job', 'fence.witness', { creatorMissionId: original });
+  dbApi.remapSeriesOrchestratorMission(original, original, current);
+  const input = { agentName: 'fence.witness', project: '', cwd: WT, backend: 'codex', mcpServers: [] };
+  assert.equal(missionFenceTarget({ ...input, missionId: current }).pilotSeriesId, original);
+  assert.equal(missionFenceTarget({ ...input, missionId: original }).pilotSeriesId, undefined);
+});
+
 test('the CLI\'s package managers download into its agent\'s cache, which the policy opens', async () => {
   const run = await launch();
   const cache = join(TIMON_HOME, 'provider-cache', '.agents', 'fence.witness');
@@ -135,11 +184,13 @@ test('the policy opens the mission\'s worktree, repository and provider folders,
   assert.ok(policy.rw.includes(join(MAIN, '.git')), 'the repository the worktree names back');
   assert.ok(policy.rw.includes(MAIN), 'the main checkout, which a merge fast-forwards');
   assert.ok(policy.rw.includes(join(REAL_HOME, 'provider-runs', 'provider-codex', run.missionId)), 'the CLI\'s per-mission home');
+  const shared = join(REAL_HOME, 'provider-cache', '.shared', 'provider-codex');
+  assert.ok(policy.rw.includes(shared), 'the provider\'s shared downloads');
   assert.ok(policy.deny.includes(REAL_HOME) && policy.deny.includes(TIMON_HOME), 'under both spellings');
   for (const path of policy.rw) {
     if (!path.startsWith(`${REAL_HOME}${sep}`)) continue;
     assert.ok(
-      [REAL_WT, join(REAL_HOME, 'tmp', 'missions'), join(REAL_HOME, 'provider-runs', 'provider-codex'), join(REAL_HOME, 'provider-cache', 'provider-codex'), join(REAL_HOME, 'provider-cache', '.agents', 'fence.witness'), join(REAL_HOME, 'agents', 'fence.witness')]
+      [REAL_WT, join(REAL_HOME, 'tmp', 'missions'), join(REAL_HOME, 'provider-runs', 'provider-codex'), shared, join(REAL_HOME, 'provider-cache', '.agents', 'fence.witness'), join(REAL_HOME, 'agents', 'fence.witness'), join(REAL_HOME, 'series-worktrees', run.missionId)]
         .some((own) => path === own || path.startsWith(`${own}${sep}`)),
       `${path} is one of the mission's own folders`,
     );
@@ -157,6 +208,8 @@ test('fenced, codex runs without its own sandbox and the fence applies the agent
   const reading = await launch('fence.reader');
   assert.equal(sandboxLevel(reading.args), 'danger-full-access');
   assert.ok(reading.policy.ro.includes(REAL_WT) && !reading.policy.rw.includes(REAL_WT), 'plan: the worktree is read-only');
+  const series = join(REAL_HOME, 'series-worktrees', reading.missionId);
+  assert.ok(reading.policy.ro.includes(series) && !reading.policy.rw.includes(series), 'the pilot worktree follows the same level');
   assert.ok(reading.policy.ro.includes(join(MAIN, '.git')) && !reading.policy.rw.includes(join(MAIN, '.git')), 'and its repository too');
   assert.ok(reading.policy.rw.includes(join(REAL_HOME, 'provider-runs', 'provider-codex', reading.missionId)), 'the CLI\'s own home stays writable');
 });
@@ -165,10 +218,7 @@ test('without a fence on the machine, auto launches the bare CLI with the plain 
   const host = getHost();
   const original = { spawn: host.spawn, fence: host.fence };
   const seen = { cmd: '', args: [] as string[], env: {} as NodeJS.ProcessEnv };
-  const child = Object.assign(new EventEmitter(), {
-    pid: 4248, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), killed: false,
-    kill() { this.killed = true; return true; },
-  });
+  const child = fakeChild(4248);
   host.fence = { mechanism: 'landlock', probe: () => ({ available: false, reason: 'kernel without Landlock', abi: 0 }), wrap: () => { throw new Error('never'); }, witness: async () => ({ ran: true, status: 0, stderr: '' }) };
   host.spawn = ((cmd: string, args: string[], opts?: { env?: NodeJS.ProcessEnv }) => {
     seen.cmd = cmd; seen.args = args; seen.env = (opts?.env ?? {}) as NodeJS.ProcessEnv;
@@ -306,9 +356,10 @@ test('a path the fence refuses, met by a tool in a turn that goes on, is named i
   child.stdout.write(codexLine({ type: 'thread.started', thread_id: 'thread-productive' }));
   child.stdout.write(codexLine({ type: 'turn.started' }));
   child.stdout.write(commandRun('item_1', `cat ${refused}`, `cat: ${refused}: Permission denied\n`));
-  // The same path again, and a refusal the OS gives anyway: neither adds a notice.
+  // The same path again, and a path the daemon cannot open either: neither adds a notice.
   child.stdout.write(commandRun('item_2', `cat ${refused}`, `cat: ${refused}: Permission denied\n`));
-  child.stdout.write(commandRun('item_3', 'cat /proc/1/mem', 'cat: /proc/1/mem: Permission denied\n'));
+  const missing = join(TIMON_HOME, 'run', 'missing-refusal.txt');
+  child.stdout.write(commandRun('item_3', `cat ${missing}`, `cat: ${missing}: Permission denied\n`));
   child.stdout.write(codexLine({ type: 'item.completed', item: { id: 'item_4', type: 'agent_message', text: 'Read what I could.' } }));
   child.stdout.write(codexLine({ type: 'turn.completed', usage: { input_tokens: 900, output_tokens: 40 } }));
   const refusals = await eventsOf(missionId, 'fence_refused', 100);
@@ -319,8 +370,7 @@ test('a path the fence refuses, met by a tool in a turn that goes on, is named i
   assert.equal(refusal?.access, 'read');
   assert.equal(refusal?.timonHome, true);
   assert.equal(refusal?.grantable, false);
-  child.emit('exit', 0, null);
-  child.emit('close', 0, null);
+  end(child);
 });
 
 test('a refusal naming no path, in a turn that fails, names the fence and its setting once', async () => {
@@ -337,8 +387,7 @@ test('a refusal naming no path, in a turn that fails, names the fence and its se
   assert.deepEqual(suspicion?.setting, { category: 'system', tab: 'security' });
   const { dbApi } = await import('./db.js');
   assert.equal(dbApi.listEvents(missionId).filter((e) => e.type === 'fence_refused').length, 0, 'no path, so no refusal to offer');
-  child.emit('exit', 1, null);
-  child.emit('close', 1, null);
+  end(child, 1);
 });
 
 test('a mission that meets refused folder after refused folder gets a few notices, not one per folder', POSIX_ONLY, async () => {
@@ -351,6 +400,5 @@ test('a mission that meets refused folder after refused folder gets a few notice
   child.stdout.write(codexLine({ type: 'turn.completed', usage: { input_tokens: 900, output_tokens: 40 } }));
   const refusals = await eventsOf(missionId, 'fence_refused', 150);
   assert.equal(refusals.length, 5, refusals.map((r) => String(r.path)).join(', '));
-  child.emit('exit', 0, null);
-  child.emit('close', 0, null);
+  end(child);
 });

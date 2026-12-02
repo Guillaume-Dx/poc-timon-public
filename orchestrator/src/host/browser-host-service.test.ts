@@ -13,7 +13,7 @@ import Database from 'better-sqlite3';
 import {
   BROWSER_HOST_SETTING, browserHostEnabled, browserHostService, installedDesktopExecutable, LINUX_DESKTOP_EXECUTABLE, readStoredSetting,
 } from './browser-host-service.js';
-import { linuxGraphicalSession } from './desktop-session.js';
+import { linuxGraphicalSession, linuxGraphicalSessionAsync } from './desktop-session.js';
 import { releaseSourceFile } from './packaged-handback.js';
 import { browserHostUnit, packagedServiceOptions, renderBrowserHostUnit, runtimeDir, runtimeReleaseDir } from './packaged-service.js';
 import {
@@ -31,6 +31,8 @@ type Machine = {
   /** What `systemctl --user show-environment` prints. */
   userEnv?: string;
   displayManager?: boolean;
+  /** logind names a graphical session for the account (`loginctl show-user <uid>`). */
+  graphicalLogin?: boolean;
   env?: NodeJS.ProcessEnv;
   configSettings?: Record<string, string | number | boolean>;
   stored?: string | null;
@@ -57,6 +59,10 @@ function machine(m: Machine = {}) {
   const opts = packagedServiceOptions(base, desktop, 3110, m.version ?? '0.2.0');
   opts.exec = (name, args) => {
     calls.push([name, ...args]);
+    if (name === 'loginctl' && args[0] === 'show-user' && args.includes('--property=Display')) {
+      assert.equal(args[1], String(opts.uid), 'the account the service runs under');
+      return ok(m.graphicalLogin ? 'Display=2\n' : 'Display=\n');
+    }
     if (name !== 'systemctl') return name === 'loginctl' ? { code: 1, stdout: '', stderr: 'not logged in or lingering' } : ok();
     if (args[1] === 'show-environment') return ok(m.userEnv ?? 'HOME=/home/tester\nPATH=/usr/bin\n');
     if (args[0] === 'is-active') return m.displayManager ? ok('active\n') : { code: 3, stdout: 'inactive\n', stderr: '' };
@@ -128,20 +134,42 @@ test('the settings table is read without migrating, and a missing database is no
   assert.equal(readStoredSetting(join(dir, 'broken.db'), BROWSER_HOST_SETTING), null);
 });
 
-test('a desktop session is seen through the shell, the user manager or a display manager', () => {
-  const exec = (userEnv: string, manager: boolean) => (name: string, args: string[]): ExecResult => {
+test('a desktop session is seen through the shell, the user manager or the account\'s own login', () => {
+  const asked: string[] = [];
+  const exec = (userEnv: string, manager: boolean, display = '') => (name: string, args: string[]): ExecResult => {
+    asked.push([name, ...args].join(' '));
+    if (name === 'loginctl') return ok(`Display=${display}\n`);
     assert.equal(name, 'systemctl');
     if (args[1] === 'show-environment') return ok(userEnv);
     return manager ? ok('active\n') : { code: 3, stdout: 'inactive\n', stderr: '' };
   };
-  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\n', false)), false, 'a server');
-  assert.equal(linuxGraphicalSession({ DISPLAY: ':0' }, exec('', false)), true);
-  assert.equal(linuxGraphicalSession({ WAYLAND_DISPLAY: 'wayland-0' }, exec('', false)), true);
+  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\n', false), 1001), false, 'a server');
+  assert.equal(linuxGraphicalSession({ DISPLAY: ':0' }, exec('', false), 1001), true);
+  assert.equal(linuxGraphicalSession({ WAYLAND_DISPLAY: 'wayland-0' }, exec('', false), 1001), true);
   // An SSH login to a workstation: nothing in the shell, the desktop login exported it.
-  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\nWAYLAND_DISPLAY=wayland-0\n', false)), true);
-  assert.equal(linuxGraphicalSession({}, exec('DISPLAY=:1\n', false)), true);
-  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\n', true)), true, 'a login screen');
-  assert.equal(linuxGraphicalSession({}, () => { throw new Error('no systemctl'); }), false);
+  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\nWAYLAND_DISPLAY=wayland-0\n', false), 1001), true);
+  assert.equal(linuxGraphicalSession({}, exec('DISPLAY=:1\n', false), 1001), true);
+  // A desktop that exported nothing to the user manager: logind still names its session.
+  asked.length = 0;
+  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\n', false, '3'), 1001), true);
+  assert.ok(asked.includes('loginctl show-user 1001 --property=Display'), asked.join('\n'));
+  // The display manager is machine-wide: another account's desktop says nothing about this one.
+  asked.length = 0;
+  assert.equal(linuxGraphicalSession({}, exec('HOME=/h\n', true), 1001), false, 'a dedicated account on a workstation');
+  assert.ok(!asked.some((call) => call.includes('display-manager')), asked.join('\n'));
+  assert.equal(linuxGraphicalSession({}, () => { throw new Error('no systemctl'); }, 1001), false);
+});
+
+test('the daemon asks the same questions without holding the event loop', async () => {
+  const exec = (userEnv: string, display: string) => async (name: string, args: string[]): Promise<ExecResult> => {
+    if (name === 'loginctl') return args.join(' ') === 'show-user 1001 --property=Display' ? ok(`Display=${display}\n`) : ok();
+    if (args[1] === 'show-environment') return ok(userEnv);
+    return ok('active\n');
+  };
+  assert.equal(await linuxGraphicalSessionAsync({}, exec('HOME=/h\n', ''), 1001), false, 'display manager running, no desktop for this account');
+  assert.equal(await linuxGraphicalSessionAsync({}, exec('HOME=/h\n', 'c2'), 1001), true);
+  assert.equal(await linuxGraphicalSessionAsync({}, exec('DISPLAY=:0\n', ''), 1001), true);
+  assert.equal(await linuxGraphicalSessionAsync({}, async () => { throw new Error('no systemd'); }, 1001), false);
 });
 
 test('the host runs the installed package, never a staged copy nor an AppImage mount', () => {
@@ -207,15 +235,23 @@ test('server with no screen: the daemon and the browser host are both installed 
 });
 
 test('a machine with a desktop session gets the daemon only', { skip: POSIX_PATHS }, () => {
-  for (const m of [{ env: { DISPLAY: ':0' } }, { userEnv: 'WAYLAND_DISPLAY=wayland-0\n' }, { displayManager: true }] as Machine[]) {
+  for (const m of [{ env: { DISPLAY: ':0' } }, { userEnv: 'WAYLAND_DISPLAY=wayland-0\n' }, { displayManager: true, graphicalLogin: true }] as Machine[]) {
     const { opts, acts, browserFile, daemonFile } = machine(m);
     const result = installService(opts);
     assert.equal(result.ok, true, result.lines.join('\n'));
     assert.ok(existsSync(daemonFile));
     assert.equal(existsSync(browserFile), false, JSON.stringify(m));
     assert.ok(!acts().some((act) => act.includes('timon-browser-')));
-    assert.ok(result.lines.some((line) => /built-in browser service: not installed, this machine has a desktop session/.test(line)));
+    assert.ok(result.lines.some((line) => /built-in browser service: not installed, this account has a desktop session/.test(line)));
   }
+});
+
+test('a dedicated account with no desktop gets the browser host, another account\'s login screen notwithstanding', { skip: POSIX_PATHS }, () => {
+  const { opts, acts, browserFile } = machine({ displayManager: true });
+  const result = installService(opts);
+  assert.equal(result.ok, true, result.lines.join('\n'));
+  assert.ok(existsSync(browserFile), result.lines.join('\n'));
+  assert.ok(acts().includes(`--user enable --now ${browserHostUnit(opts.timonHome)}`));
 });
 
 test('the setting turned off: the daemon only, and a host already there is removed', { skip: POSIX_PATHS }, () => {

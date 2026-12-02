@@ -784,6 +784,8 @@ runtime for tests run outside Timon.
 | Read a model list | `models.modelIdsFromList`, `modelIdsFromSessionNew`, `normalizeDiscoveredModels` |
 | Check your own declarations | `check.dialectProblems`, `check.definitionProblems` |
 
+Pass the USD cost of a single turn as `totalCostUsd` to a result helper. If your dialect emits its own result, set `cost_scope: 'turn'` for a per-turn `total_cost_usd`. Timon treats an unmarked `total_cost_usd` as the cumulative total for the current process.
+
 Build your dialect from the runtime in a factory that `apply` calls, so that a test
 hands it the same object:
 
@@ -1401,7 +1403,10 @@ applies to any provider; the sections after it are what each CLI taught.
   CLI gives up.
 - **A usage limit is not an error.** Report it with
   `events.resultErrorEvent({ error, apiErrorStatus: 429 })` and put the reopening
-  time in the message; `limits.rateLimitFromEvent` shows what Timon will conclude.
+  time in the message, as a duration (`Resets in 1h18m`) or a local clock time
+  (`try again at 1:56 AM`, `resets at 13:56`, `try again at Dec 3rd, 2026 1:56 AM`):
+  Timon then sets the backend aside until that time instead of its default window.
+  `limits.rateLimitFromEvent` shows what Timon will conclude.
   A status buried in the CLI's error list (a `402` for billing) must still reach
   `apiErrorStatus`, or the fallback never starts.
 - **`default` is a sentinel in some CLIs.** If "default" means "let the CLI choose

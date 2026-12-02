@@ -464,6 +464,9 @@ export class AcpEventMapper {
         ...(this.lastText ? { result: this.lastText } : {}),
         ...(stop ? { stop_reason: stop } : {}),
         total_cost_usd: cost,
+        // Per turn, unlike the Claude CLI's per-process count: the mission's
+        // running sum adds it whole (`mission-cost.ts`).
+        cost_scope: 'turn',
         ...(u ? {
           usage: {
             input_tokens: u.inputTokens,

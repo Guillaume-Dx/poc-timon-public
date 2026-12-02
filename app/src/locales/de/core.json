@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "Mission beendet: Backend-Konto hat kein Guthaben mehr (402)",
     "interruptionBackendUnavailable": "Mission beendet: Backend strukturell nicht verfügbar (Schutzschalter)",
     "interruptionOverloaded": "Mission gestoppt: Das Modell war beim Anbieter ausgelastet (auf Ausweichmodell verschoben oder später erneut abgespielt)",
+    "interruptionRequestRefused": "Mission gestoppt: Der Anbieter hat die Anfrage abgelehnt (vor dem Neustart das gewählte Modell und den Fehler des Anbieters prüfen)",
     "interruptionPermissionDenied": "Mission beendet: Berechtigung für eine Tool-Nutzung verweigert",
     "interruptionKilled": "Mission beendet: Prozess gestoppt",
     "interruptionStopped": "Turn im Chat von Hand gestoppt (die Unterhaltung bleibt fortsetzbar)",

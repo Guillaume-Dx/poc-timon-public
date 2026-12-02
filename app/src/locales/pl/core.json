@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "misja zabita: konto backendu nie ma już kredytów (402)",
     "interruptionBackendUnavailable": "misja zabita: backend trwale niedostępny (bezpiecznik)",
     "interruptionOverloaded": "misja zatrzymana: model był przeciążony po stronie dostawcy (przeniesiona na zapasowy lub odtworzona później)",
+    "interruptionRequestRefused": "misja zatrzymana: dostawca odrzucił żądanie (przed ponownym uruchomieniem sprawdź wybrany model i błąd dostawcy)",
     "interruptionPermissionDenied": "misja zabita: odmowa uprawnienia do użycia narzędzia",
     "interruptionKilled": "misja zabita: proces zatrzymany",
     "interruptionStopped": "tura zatrzymana ręcznie z czatu (rozmowę można wznowić)",

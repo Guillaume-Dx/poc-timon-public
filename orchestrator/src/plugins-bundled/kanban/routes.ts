@@ -35,6 +35,7 @@ import { concludeMerged, type Notify } from '../../integration-poller.js';
 import { applyTodoClosure } from '../../todo-closure.js';
 import { checkScheduledAtPlausibility, validateScheduledAt } from '../../task-guards.js';
 import { delegatingAgent, delegationRefusal } from '../../delegation-guard.js';
+import { chainCapHold } from '../../verification-loop.js';
 import { agentRequeueDelayMs, agentRequeueRefusal, isCorrection } from '../../crash-loop.js';
 import { loadConfig } from '../../agent-config.js';
 import { readSkillsAllowedTools } from '../../skills.js';
@@ -46,6 +47,7 @@ import {
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { gitTaskRefusal, isPlausibleGitRef } from '../../task-git.js';
+import { taskWorkspaceRefusal } from '../../task-workspace.js';
 import { taskOriginFromRequest, withTaskOrigin } from '../../task-origin.js';
 import { backendRefusal, landingRefusal, pipelineRefusal, planGroupRefusal, projectRefusal } from './task-field-guards.js';
 import { isClosingOnly, parseTaskUpdateBody } from './task-update-body.js';
@@ -58,6 +60,7 @@ import { countTaskAttachments, publicTaskAttachment, taskAttachmentsWithInherite
 import { apiError, type ApiErrorBody } from '../../api-error.js';
 import { pendingPermissionSummaries, type PendingPermissionSummary } from '../../permissions.js';
 import { withLandingBranchLock } from '../../landing-lock.js';
+import { dispatchWaitOf, type DispatchWait } from '../../dispatch-wait.js';
 
 /** `:id` of a series route, resolved by the shared rule (`series-service.ts`). */
 function resolveSeriesParam(req: express.Request): string | null {
@@ -124,6 +127,12 @@ function withPendingPermission(
 ): { pending_permission?: PendingPermissionSummary | null } {
   if (task.status !== 'IN_PROGRESS') return {};
   return { pending_permission: (task.mission_id && readable.get(task.mission_id)) || null };
+}
+
+/** Why a ready PENDING task has not started (#195); absent otherwise. */
+export function withDispatchWait(task: TaskRow, now = Date.now()): { dispatch_wait?: DispatchWait } {
+  const wait = dispatchWaitOf(task, now);
+  return wait ? { dispatch_wait: wait } : {};
 }
 
 /** A task as the list sends it by default: every column, long texts cut. */
@@ -242,7 +251,7 @@ const DELETE_REFUSALS: Record<Exclude<TaskDeleteResult, 'deleted'>, string> = {
   dependents: 'Other tasks depend on this task. Remove those dependencies, or delete those tasks first.',
   chain: 'This task is the root of a verification chain. Delete the whole chain (chain=1), or delete its other tasks first.',
   mission: 'This task still has a running mission. Stop the mission before deleting it.',
-  worktree: 'This task still has a worktree. Ask the project maintainer to review and dispose of it before deleting the task.',
+  worktree: 'This task still has a worktree. Review it and detach it before deleting the task.',
   pipeline: 'This task belongs to a pipeline run and must be kept for its history.',
 };
 
@@ -258,6 +267,7 @@ export function deleteRefusal(
   const hidden = outcome.blockers.length - shown.length;
   const kind: TaskLink['kind'] = result === 'chain' ? 'chain' : 'dep';
   let error = DELETE_REFUSALS[result];
+  if (result === 'worktree') error += ` Use timon worktree detach ${outcome.taskId}.`;
   if (outcome.taskId !== requested) error = `Chain task ${outcome.taskId}: ${error}`;
   if (shown.length > 0) {
     const ids = shown.slice(0, 10).map((t) => t.id).join(', ');
@@ -818,7 +828,12 @@ export function createTaskFromBody(
   if (landing) return { status: 400, json: { ...apiError('task_field_invalid', landing, { detail: landing }) } };
   // Refused here rather than BLOCKED at dispatch: the caller learns at once
   // that this host cannot run it (TODO #275).
-  const gitRefusal = gitTaskRefusal(type, { cwd: agentCwd(body.agent_name) });
+  const cwd = agentCwd(body.agent_name);
+  if (type === 'code' || type === 'merge') {
+    const detail = taskWorkspaceRefusal({ project: body.project ?? null, agent_name: body.agent_name }, cwd);
+    if (detail) return { status: 400, json: { ...apiError('task_field_invalid', detail, { detail }) } };
+  }
+  const gitRefusal = gitTaskRefusal(type, { cwd });
   if (gitRefusal) return { status: 400, json: { ...apiError('git_missing', gitRefusal) } };
   // The base becomes an argument of `git worktree add`: a leading `-` would be
   // read as a flag there. The dubious shape is refused here rather than
@@ -1238,6 +1253,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         attachment_count: attachmentCounts.get(t.id) ?? 0,
         ...(runner ? { run_by: runner } : {}),
         ...withPendingPermission(t, pending),
+        ...withDispatchWait(t),
         ...(codeAwaitsMerge(t, listChain) ? { awaiting_merge: true } : {}),
         // Only on a chain merged into an integration branch: 'integrated'
         // until that branch lands, then 'landed' (or 'closed').
@@ -1592,6 +1608,7 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       ...task, effective_backend: backend, effective_model: model, attachments,
       ...(runner ? { run_by: runner } : {}),
       ...withPendingPermission(task, readablePendingPermissions([task], scope)),
+      ...withDispatchWait(task),
     } });
   });
 
@@ -1641,6 +1658,20 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
         return;
       }
     }
+    // The review cap is lifted on the chain's root, never by requeuing one of
+    // its rounds: a pilot reading `changes_requested` took a DONE last round
+    // back to PENDING and got a fourth round. The dispatcher would block the
+    // round again; refusing here says why at once, and spares a pilot a wake
+    // per retry.
+    if (normalizeTaskStatusInput(body.status) === 'PENDING' && task.status !== 'PENDING') {
+      const hold = chainCapHold(task);
+      if (hold) {
+        auditRequest(req, 'task.requeue_refused', task.id);
+        res.status(409).json(apiError('verification_cap_held',
+          `task refused: chain root ${hold.rootId} reached the review cap; a person lifts it by moving that root off BLOCKED, then requeues this task`));
+        return;
+      }
+    }
     // A running task put back in the queue while its mission still runs: the
     // next tick would launch a second agent in the same worktree (TODO #1263,
     // night of 29/11/2026). Stopping the mission is what frees the task.
@@ -1683,6 +1714,12 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       }
       type = body.type;
     }
+    const nextType = type ?? task.type;
+    if ((reassigned || nextType !== task.type) && (nextType === 'code' || nextType === 'merge')) {
+      const agent = body.agent_name ?? task.agent_name;
+      const detail = taskWorkspaceRefusal({ project: task.project, agent_name: agent }, agentCwd(agent));
+      if (detail) { res.status(400).json(apiError('task_field_invalid', detail, { detail })); return; }
+    }
     const schedWarning = checkScheduledAtPlausibility(sched.value, Date.now());
     if (schedWarning) console.warn(`[tasks] ${schedWarning}`);
 
@@ -1700,7 +1737,10 @@ export function registerRoutes(app: Router, deps: KanbanRouteDeps = {}): void {
       // already carry its idea when `task_done` fires.
       if (todo.value !== undefined) dbApi.setTaskTodoId(req.params.id, todo.value);
       const nextStatus = normalizeTaskStatusInput(body.status);
-      if (nextStatus && nextStatus !== task.status) {
+      // Only a nonblank reason can replace an existing block and cancel its retry.
+      // A client may send null to leave the reason unchanged.
+      const replacesBlock = nextStatus === 'BLOCKED' && task.status === 'BLOCKED' && !!body.blocked_reason?.trim();
+      if (nextStatus && (nextStatus !== task.status || replacesBlock)) {
         // Terminal status: exactly the same path as `POST /api/tasks/close`
         // (code gate, transition, process stop). The non-terminal statuses
         // have neither a gate nor a process to stop.

@@ -1761,6 +1761,7 @@
     "interruptionExhausted": "ミッション強制終了: バックエンドのアカウントのクレジット残高なし (402)",
     "interruptionBackendUnavailable": "ミッション強制終了: バックエンドが構造的に利用不可 (サーキットブレーカー)",
     "interruptionOverloaded": "ミッション停止: プロバイダー側でモデルが容量上限 (フォールバックに移動、または後で再実行)",
+    "interruptionRequestRefused": "ミッション停止: プロバイダーがリクエストを拒否しました (再実行の前に選択したモデルとプロバイダーのエラーを確認)",
     "interruptionPermissionDenied": "ミッション強制終了: ツール使用の権限が拒否された",
     "interruptionKilled": "ミッション強制終了: プロセスが停止",
     "interruptionStopped": "チャットから手動でターンを停止 (会話は再開可能)",

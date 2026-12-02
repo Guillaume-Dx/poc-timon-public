@@ -19,7 +19,7 @@
 
 import Link from 'next/link';
 import { openAgentEditor } from '@/components/agent-editor/agent-editor-modal';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { EyeOff, FolderPlus, ListTodo, MessageSquare, RefreshCw, Search, UserPlus } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { useAgentsContentClass } from '@/app/agents/agents-widget-rails';
@@ -35,7 +35,7 @@ import { type ActiveState } from '@/lib/agent-state';
 import { ProjectCard } from './project-card';
 import { pendingFor } from '@/lib/command-requests';
 import { usePendingCommandRequests } from '@/lib/use-pending-command-requests';
-import type { Agent, Docker, GitRemote, Project, Watcher } from './types';
+import type { Agent, Docker, Project, Watcher } from './types';
 import { mainAgentOf } from '@/lib/main-agent';
 import { machineScopedStorage } from '@/lib/machines/machine-storage';
 
@@ -44,15 +44,6 @@ const GREPAI_POLL_MS = 8_000;
 /** Container state rarely changes on its own: no need to scan docker as often
  *  as the index. */
 const DOCKER_POLL_MS = 10_000;
-/** Each git status runs a handful of `git` on the orchestrator side: over ~25
- *  projects, a tight poll would cost more than it brings (the publication state
- *  only changes after a commit or a push). The card buttons refresh the entry
- *  concerned immediately, so the wait is never visible after an action. */
-const GIT_POLL_MS = 120_000;
-/** Git statuses read in parallel. Beyond that, the burst of `git` subprocesses
- *  on load is paid in latency on the whole rest of the API. */
-const GIT_CONCURRENCY = 3;
-
 /** Display order of the secondary roles: the pipeline in reading order (code,
  *  review, merge), the support roles after. */
 const ROLE_ORDER = ['coder', 'reviewer', 'merger', 'ops', 'librarian', 'research'];
@@ -121,7 +112,6 @@ export function AgentsGridClient() {
   const [agents, setAgents] = useState<Agent[]>([]);
   const [activity, setActivity] = useState<Record<string, number>>({});
   const [watchers, setWatchers] = useState<Record<string, Watcher>>({});
-  const [gits, setGits] = useState<Record<string, GitRemote>>({});
   const [dockers, setDockers] = useState<Record<string, Docker>>({});
   const [query, setQuery] = useState('');
   const [workspace, setWorkspace] = useState('all');
@@ -243,54 +233,6 @@ export function AgentsGridClient() {
     };
   }, []);
 
-  /* ── Git statuses (one call per project, in a bounded queue) ──────────── */
-  // A hidden project costs nothing: its git status is not fetched until it is
-  // shown again.
-  const gitSlugs = useMemo(
-    () =>
-      projects
-        .filter((p) => !!p.cwd && (showHidden || !hidden.has(p.slug)))
-        .map((p) => p.slug)
-        .sort(),
-    [projects, hidden, showHidden],
-  );
-  const gitSlugsKey = gitSlugs.join(',');
-  const gitSlugsRef = useRef<string[]>([]);
-  gitSlugsRef.current = gitSlugs;
-
-  useEffect(() => {
-    if (!gitSlugsRef.current.length) return;
-    let cancelled = false;
-
-    async function loadAll() {
-      const queue = [...gitSlugsRef.current];
-      const worker = async () => {
-        for (;;) {
-          const slug = queue.shift();
-          if (!slug || cancelled) return;
-          try {
-            const r = await fetch(`/api/ui/git-remote/${encodeURIComponent(slug)}`, {
-              cache: 'no-store',
-            });
-            if (!r.ok) continue;
-            const j = (await r.json()) as { git?: GitRemote };
-            if (j.git && !cancelled) setGits((prev) => ({ ...prev, [slug]: j.git! }));
-          } catch {
-            /* an unreadable project must not stop the queue */
-          }
-        }
-      };
-      await Promise.all(Array.from({ length: GIT_CONCURRENCY }, worker));
-    }
-
-    void loadAll();
-    const t = setInterval(() => void loadAll(), GIT_POLL_MS);
-    return () => {
-      cancelled = true;
-      clearInterval(t);
-    };
-  }, [gitSlugsKey]);
-
   /* ── Grouping: project → agents ───────────────────────────────────────── */
   const { groups, workspaces } = useMemo(() => {
     const bySlug = new Map<string, Project>();
@@ -369,9 +311,6 @@ export function AgentsGridClient() {
 
   const setWatcher = useCallback((w: Watcher) => {
     setWatchers((prev) => ({ ...prev, [w.slug]: w }));
-  }, []);
-  const setGit = useCallback((g: GitRemote) => {
-    setGits((prev) => ({ ...prev, [g.slug]: g }));
   }, []);
   const setDocker = useCallback((d: Docker) => {
     setDockers((prev) => ({ ...prev, [d.slug]: d }));
@@ -480,10 +419,8 @@ export function AgentsGridClient() {
                   secondaries={g.secondaries}
                   stateByAgent={stateByAgent}
                   watcher={watchers[g.project.slug] ?? null}
-                  git={gits[g.project.slug] ?? null}
                   docker={dockers[g.project.slug] ?? null}
                   onWatcher={setWatcher}
-                  onGit={setGit}
                   onDocker={setDocker}
                   hidden={hidden.has(g.project.slug)}
                   onToggleHidden={() => toggleHidden(g.project.slug)}

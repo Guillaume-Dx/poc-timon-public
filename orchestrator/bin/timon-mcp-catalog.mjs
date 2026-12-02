@@ -425,7 +425,8 @@ const TOOLS = [
       'full with `kanban_get`. By default: the tasks of your own project, unfinished ones ' +
       'first, then the most recently closed, at most 100. Returns the array of rows; when ' +
       'more tasks match than the limit, returns `{ truncated: true, shown, total, hint, items }` ' +
-      'instead: narrow with `status` or `project`, or raise `limit`.',
+      'instead: narrow with `status` or `project`, or raise `limit`. A ready PENDING task the ' +
+      'dispatcher holds (machine load, mission or parallel cap, disk) carries `dispatch_wait` (code, reason, since).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -1446,6 +1447,11 @@ function kanbanListRow(task) {
     row.blocked_reason = task.blocked_reason.length > 200
       ? `${task.blocked_reason.slice(0, 200).trimEnd()}…`
       : task.blocked_reason;
+  }
+  // A ready task the dispatcher holds (machine load, a cap, the disk) says
+  // why, or a held queue reads as a stalled one.
+  if (task.status === 'PENDING' && task.dispatch_wait) {
+    row.dispatch_wait = { code: task.dispatch_wait.code, reason: task.dispatch_wait.reason, since: task.dispatch_wait.since };
   }
   return row;
 }

@@ -93,13 +93,14 @@ import {
   switchMissionBackend,
   loadConfig,
 } from './agent.js';
-import { enqueueMissionReturn } from './mission-return.js';
+import { discardLegacyWorkflowReturns, enqueueMissionReturn } from './mission-return.js';
 import { cooldownReason, redirectIfStillDry } from './backend-fallback.js';
 import { agentDir } from './paths.js';
 import { canonicalAgentName } from './agent-config.js';
 import { BackendAccountError } from './backends/account-launch.js';
 import { daemonMessage, decodeDaemonMessage } from './daemon-message.js';
 import { notifyUser } from './notify.js';
+import { reviewReachesCap } from './verification-loop.js';
 import { createNotification } from './notifications.js';
 import { sandboxCascadeNotice } from './sandbox-cascade.js';
 import { mainAgentName, mainAgentNameOrSeed } from './main-agent.js';
@@ -1420,6 +1421,12 @@ function todoReturnFields(task: TaskRow): Pick<ReturnPayload, 'todo_closed' | 't
   }
 }
 
+/** The review cap this closure stops the chain on, for the pilot. */
+function capReturnField(task: TaskRow): Pick<ReturnPayload, 'review_cap_reached'> {
+  const cap = reviewReachesCap(task);
+  return cap === null ? {} : { review_cap_reached: cap };
+}
+
 /**
  * Send the work return up to the pilot AT TASK CLOSURE.
  *
@@ -1486,6 +1493,7 @@ export function handleTaskDone(taskId: string): void {
       // Its code, for the screen to read the reason in the reader's language.
       blocked_reason_code: decodeDaemonMessage(task.blocked_reason_code),
       group_id: task.group_id,
+      ...capReturnField(task),
       ...todoReturnFields(task),
     }),
   });
@@ -1940,6 +1948,7 @@ export function startWake(): () => void {
   // Every agent with deliverable messages is woken (no longer only *.main),
   // each in its own mission → wakes in parallel (the global cap throttles them).
   try {
+    discardLegacyWorkflowReturns();
     const expired = dbApi.expireStalePending(MESSAGE_STALE_MS);
     if (expired) console.log(`[wake] boot: ${expired} message(s) expired stale message(s)`);
   } catch (err) {

@@ -248,15 +248,13 @@ export function copilotRules(policy, formsServer) {
      *
      *  - `plan`, `read-only`: read files and call the Timon bridge; no write, no
      *    shell, no URL, no Copilot memory.
-     *  - `bypassPermissions`, `danger-full-access`: NOT sandboxed — every tool and
-     *    every URL, the deny rules as the only line. Opted into explicitly, like
-     *    codex's `danger-full-access`.
+     *  - `bypassPermissions`, `danger-full-access`: skip Copilot's tool, URL and
+     *    path checks. Explicit deny rules still apply.
      *  - every other mode (`auto`, `default`, `acceptEdits`, none): the workspace.
      *    Reads, writes — the CLI keeps file tools to the working directory, the
-     *    temporary directory and `--add-dir`, since `--allow-all-paths` is never
-     *    passed —, the mission's MCP servers, `WORKSPACE_SHELL_ALLOW` and the
-     *    agent's own grants. No URL rule: web fetches and commands naming a URL
-     *    are refused.
+     *    temporary directory and `--add-dir` —, the mission's MCP servers,
+     *    `WORKSPACE_SHELL_ALLOW` and the agent's own grants. No URL rule: web
+     *    fetches and commands naming a URL are refused.
      */
     function permissionArgs(permissionMode, mcpServers, allowedTools) {
         const args = [];
@@ -267,7 +265,7 @@ export function copilotRules(policy, formsServer) {
             args.push('--deny-tool=write', '--deny-tool=shell', '--deny-tool=url', '--deny-tool=memory');
         }
         else if (permissionMode === 'bypassPermissions' || permissionMode === 'danger-full-access') {
-            args.push('--allow-all-tools', '--allow-all-urls');
+            args.push('--allow-all-tools', '--allow-all-paths', '--allow-all-urls');
         }
         else {
             args.push('--allow-tool=read', '--allow-tool=write');
