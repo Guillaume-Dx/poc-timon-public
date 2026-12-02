@@ -1293,11 +1293,14 @@ export async function blockIfBaseUnavailable(task: TaskRow): Promise<boolean> {
  * (true), never spawned: without `cwdOverride` its mission would run in the
  * agent's folder, the checkout every other agent shares. Both the assigned
  * agent's folder and the one of the agent that will really run it count.
+ * `beforeBlock` runs right before the block: the dispatcher gives its
+ * reservation back there, so the task goes PENDING → BLOCKED as if never taken.
  */
 export async function blockIfSharedCheckout(
   task: TaskRow,
   wt: WorktreeInfo | null,
   runningAgent: string,
+  beforeBlock?: () => void,
 ): Promise<boolean> {
   if (wt || (task.type !== 'code' && task.type !== 'merge')) return false;
   const cwds = [...new Set([agentCwd(task.agent_name), agentCwd(runningAgent)])];
@@ -1309,6 +1312,7 @@ export async function blockIfSharedCheckout(
   const reason =
     `No worktree for this ${task.type} task (${cause}). It was not started: in the agent's own ` +
     `folder it would write to the checkout every agent shares. Fix the cause, then retry the task.`;
+  beforeBlock?.();
   blockTask(task, reason, daemonMessage('task_worktree_unavailable', { type: task.type, cause }));
   return true;
 }
@@ -1680,6 +1684,20 @@ async function dispatch(): Promise<void> {
       // fail closed, and a missing base is a refusal, not the shared checkout.
       if (await blockIfBaseUnavailable(task)) continue;
 
+      // The reservation comes before the worktree: a second pass that read the
+      // same queue finds the task taken and creates nothing, instead of failing
+      // on the branch this pass is creating and blocking the task it launches.
+      // Every exit below until the mission exists gives it back (`release`).
+      claimed = dbApi.claimTaskForDispatch(taskId);
+      if (!claimed) {
+        console.log(`[dispatcher] task ${taskId} skipped: no longer PENDING when its launch was due`);
+        continue;
+      }
+      const release = (): void => {
+        if (claimed) dbApi.releaseTaskClaim(claimed);
+        claimed = null;
+      };
+
       // Worktree handling: before the spawn, for code/review/merge
       // types, we resolve the worktree to use. If the agent runs in a
       // worktree, we also inject the timon-worktree skill so it knows
@@ -1687,7 +1705,7 @@ async function dispatch(): Promise<void> {
       const wt = await resolveWorktree(task);
       // A git task the dispatcher could not give a worktree would start in the
       // agent's own folder: the shared checkout every other agent writes to.
-      if (await blockIfSharedCheckout(task, wt, effectiveAgentName)) continue;
+      if (await blockIfSharedCheckout(task, wt, effectiveAgentName, release)) continue;
       // A mission still in its turn on this task, or in its worktree: a second
       // one would write the same files. Not a block: the task waits for it.
       const holder = liveTaskHolder(task, wt?.path ?? null);
@@ -1697,6 +1715,7 @@ async function dispatch(): Promise<void> {
           heldLogged.set(taskId, holder.missionId);
           console.log(`[dispatcher] task ${taskId} waiting: ${why}`);
         }
+        release();
         continue;
       }
       heldLogged.delete(taskId);
@@ -1733,14 +1752,6 @@ async function dispatch(): Promise<void> {
         pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
           worktreeDirective(task, wt, activeBranch),
       );
-      // The reservation comes last, right before the mission: every refusal
-      // above leaves the task PENDING or BLOCKED by its own path, and a second
-      // pass that read the same queue finds the task taken and launches nothing.
-      claimed = dbApi.claimTaskForDispatch(taskId);
-      if (!claimed) {
-        console.log(`[dispatcher] task ${taskId} skipped: no longer PENDING when its launch was due`);
-        continue;
-      }
       const missionId = await spawnAgent(
         effectiveAgentName,
         prompt.text,
