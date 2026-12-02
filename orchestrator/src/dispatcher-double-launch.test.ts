@@ -353,3 +353,24 @@ test('a reservation a stopped daemon left behind goes back to PENDING at boot, n
   assert.equal(dbApi.getTask(stale)?.mission_id, null);
   assert.equal(dbApi.getTask(fresh)?.status, 'IN_PROGRESS', "this daemon's own reservation is in hand");
 });
+
+test('a periodic pass leaves a task reserved within the grace, whose previous mission ended long ago, then reconciles it', async () => {
+  agent('requeued.witness');
+  const taskId = randomUUID();
+  dbApi.createTask(taskId, 'requeued', 'requeued.witness', { type: 'chore' });
+  const missionId = await spawnAgent('requeued.witness', 'first', { channel: 'dispatcher', meta: { task_id: taskId } });
+  dbApi.assignTaskMission(taskId, missionId);
+  killAgent(missionId, { source: 'test' });
+  await until(() => !!dbApi.getMission(missionId)?.ended_at);
+  backdate('missions', 'ended_at', missionId, Date.now() - 60 * 60_000);
+  // The dispatcher has just reserved it again: it still names the dead mission.
+  backdate('tasks', 'updated_at', taskId, Date.now());
+
+  await reconcileOrphanedTasks(GRACE);
+  assert.equal(dbApi.getTask(taskId)?.status, 'IN_PROGRESS', 'not durably stuck yet');
+
+  backdate('tasks', 'updated_at', taskId, Date.now() - 2 * GRACE);
+  await reconcileOrphanedTasks(GRACE);
+  // Blocked or requeued depending on the death cause: either way, reconciled.
+  assert.notEqual(dbApi.getTask(taskId)?.status, 'IN_PROGRESS', 'stuck past the grace: reconciled as before');
+});
