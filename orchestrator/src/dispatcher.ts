@@ -2348,6 +2348,9 @@ export function watchMissionComplete(): () => void {
  *   window would steal the task from a legitimate resume and wrongly
  *   block it. Reconciliation must only rule on what's durably stuck.
  */
+/** A reservation older than this process was made by a daemon that stopped. */
+const PROCESS_STARTED_AT = Date.now();
+
 export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
   let fixed = 0;
   const cutoff = Date.now() - graceMs;
@@ -2360,6 +2363,16 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
    *  series that lost ten tasks to the same outage. */
   const outages = new Map<string, { reason: string; pilotMissionId: string | null }>();
   for (const t of dbApi.listTasks()) {
+    // A reservation the daemon left when it stopped between the claim and the
+    // spawn (a worktree being created): no mission will ever take it, and it
+    // holds a parallelism slot. Boot only, and only one made before this
+    // process: a reservation of this daemon's own first pass is in hand.
+    if (graceMs === 0 && t.status === 'IN_PROGRESS' && !t.mission_id && !isMirrorTask(t)
+      && t.updated_at < PROCESS_STARTED_AT && dbApi.releaseTaskClaim(t)) {
+      console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→PENDING (reserved by a stopped daemon, never launched)`);
+      fixed++;
+      continue;
+    }
     if (t.status !== 'IN_PROGRESS' || !t.mission_id) continue;
     // A requeued task the dispatcher just reserved still names its previous,
     // dead mission while its worktree is being created: not durably stuck.

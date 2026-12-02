@@ -43,7 +43,7 @@ const { db, dbApi } = await import('./db.js');
 const { bus } = await import('./bus.js');
 const { forceRemoveTestWorktree } = await import('./worktree-fixture.js');
 const { decodeDaemonMessage } = await import('./daemon-message.js');
-const { startDispatcher } = await import('./dispatcher.js');
+const { startDispatcher, reconcileOrphanedTasks } = await import('./dispatcher.js');
 const { liveTaskHolder } = await import('./task-launch-guard.js');
 const { registerRoutes } = await import('./plugins-bundled/kanban/routes.js');
 const { createDaemonAuthMiddleware } = await import('./plugins-bundled/http/auth.js');
@@ -327,4 +327,29 @@ test('a task reserved then refused for the shared checkout is blocked from PENDI
     assert.equal(blocked?.previous?.status, 'PENDING', 'readers see PENDING then BLOCKED, never the reservation');
   });
   rmSync(repo, { recursive: true, force: true });
+});
+
+const GRACE = 5 * 60_000;
+const backdate = (table: 'tasks' | 'missions', column: 'updated_at' | 'ended_at', id: string, at: number): void => {
+  db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`).run(at, id);
+};
+
+test('a reservation a stopped daemon left behind goes back to PENDING at boot, never on a periodic pass', async () => {
+  agent('stale.witness');
+  const stale = randomUUID();
+  const fresh = randomUUID();
+  dbApi.createTask(stale, 'stale claim', 'stale.witness', { type: 'chore' });
+  dbApi.createTask(fresh, 'fresh claim', 'stale.witness', { type: 'chore' });
+  assert.ok(dbApi.claimTaskForDispatch(stale));
+  assert.ok(dbApi.claimTaskForDispatch(fresh));
+  // Reserved by the previous daemon, an hour ago.
+  backdate('tasks', 'updated_at', stale, Date.now() - 60 * 60_000);
+
+  await reconcileOrphanedTasks(GRACE);
+  assert.equal(dbApi.getTask(stale)?.status, 'IN_PROGRESS', 'a periodic pass leaves a reservation alone');
+
+  await reconcileOrphanedTasks(0);
+  assert.equal(dbApi.getTask(stale)?.status, 'PENDING');
+  assert.equal(dbApi.getTask(stale)?.mission_id, null);
+  assert.equal(dbApi.getTask(fresh)?.status, 'IN_PROGRESS', "this daemon's own reservation is in hand");
 });
