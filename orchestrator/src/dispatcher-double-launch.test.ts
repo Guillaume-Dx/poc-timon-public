@@ -18,7 +18,7 @@
  */
 import './test-home.js';
 import '../tests/helpers/paid-license.js';
-import { after, test } from 'node:test';
+import { after, beforeEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
@@ -80,6 +80,14 @@ host.spawn = (() => {
   return child;
 }) as typeof host.spawn;
 after(() => { host.spawn = originalSpawn; });
+
+// Each test starts on an empty board: a task an earlier test left PENDING or
+// IN_PROGRESS would be launched, or fill the parallelism cap, in the next one.
+beforeEach(() => {
+  for (const t of dbApi.listTasks()) {
+    if (t.status === 'PENDING' || t.status === 'IN_PROGRESS') dbApi.updateTaskStatus(t.id, 'DONE', { doneComment: 'test cleanup' });
+  }
+});
 
 const line = (obj: unknown): string => `${JSON.stringify(obj)}\n`;
 const RESULT = {
