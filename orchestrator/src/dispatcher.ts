@@ -2583,13 +2583,27 @@ export function startDispatcher(intervalMs = DEFAULT_INTERVAL_MS): () => void {
   // Run once immediately at startup, then on interval — once the providers shipped as plugins are registered: a
   // pass that found `codex` unknown would send its tasks to another backend without a word.
   let stopped = false;
-  void whenProvidersLoaded().then(() => {
-    if (!stopped) dispatch().catch((err) => console.error('[dispatcher] initial dispatch error:', err));
-  });
+  // One pass at a time: a pass slower than the interval (a worktree created on
+  // Windows, a spawn) would otherwise overlap the next, which reads the same
+  // queue and races it for the same task.
+  let running = false;
+  let skipLogged = false;
+  const pass = (label: string): void => {
+    if (stopped) return;
+    if (running) {
+      if (!skipLogged) console.debug('[dispatcher] tick skipped: the previous pass is still running');
+      skipLogged = true;
+      return;
+    }
+    running = true;
+    skipLogged = false;
+    void dispatch()
+      .catch((err) => console.error(`[dispatcher] ${label} error:`, err))
+      .finally(() => { running = false; });
+  };
+  void whenProvidersLoaded().then(() => pass('initial dispatch'));
   const timer = setInterval(() => {
-    void whenProvidersLoaded().then(() => {
-      if (!stopped) dispatch().catch((err) => console.error('[dispatcher] dispatch error:', err));
-    });
+    void whenProvidersLoaded().then(() => pass('dispatch'));
   }, intervalMs);
   console.log(`[dispatcher] started (interval=${intervalMs}ms, max_parallel=${MAX_PARALLEL()})`);
   return () => { stopped = true; unwatch(); clearInterval(timer); };
