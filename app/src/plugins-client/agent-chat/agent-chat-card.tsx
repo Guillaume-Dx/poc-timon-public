@@ -1,6 +1,6 @@
 'use client';
 
-import { Suspense, useCallback, useMemo, useState } from 'react';
+import { Suspense, useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { toast } from 'sonner';
 
 import dynamic from 'next/dynamic';
@@ -24,6 +24,7 @@ import {
   type AgentChatInstance,
 } from './instances';
 import { useAgents, useProjects, agentFace } from './use-agents';
+import { peekChatRequest, subscribeChatRequests, takeChatRequest, type ChatRequest } from './open-chat';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 
 // Loaded on demand: statically imported, it weighed on every page of the app.
@@ -114,7 +115,7 @@ export function AgentChatCard({
 }) {
   // Selected agent: the instance's own, or one of its sub-agents. Kept as a
   // name rather than an index so reordering the config doesn't switch thread.
-  const [selection, setSelection] = useState(instance.agent);
+  const [selection, setSelection] = useState(() => peekChatRequest(instance.id)?.agent ?? instance.agent);
   // Right-click menu of an avatar, and the agent being customised.
   const [menu, setMenu] = useState<AgentMenuTarget | null>(null);
   // The agent's face is its config: only an account that may edit agents gets the entry.
@@ -128,9 +129,28 @@ export function AgentChatCard({
   const onCard = useMemo(() => new Set(modes.map((m) => m.value.toLowerCase())), [modes]);
   const agent = shownAgent(instance, selection);
 
+  // The conversation `openChat` asked for, on its agent. A card brought
+  // forward by it starts on that request, so its chat mounts once, straight
+  // onto the conversation; the effect then takes it, so a later mount of the
+  // card does not replay it.
+  const [opened, setOpened] = useState<ChatRequest | null>(() => peekChatRequest(instance.id));
+  useLayoutEffect(() => {
+    const apply = () => {
+      const request = takeChatRequest(instance.id);
+      if (!request) return;
+      setSelection(request.agent);
+      setOpened(request);
+    };
+    apply();
+    return subscribeChatRequests(apply);
+  }, [instance.id]);
+  const forced = opened?.agent === agent ? opened : null;
+
   const changerAgent = useCallback((nom: string) => {
     setSelection(nom);
-  }, []);
+    // Another avatar goes back to that agent's usual conversation, as before.
+    if (nom !== agent) setOpened(null);
+  }, [agent]);
 
   const retirer = useCallback((nom: string) => {
     const suivante = removeAgent(instance, nom);
@@ -173,8 +193,11 @@ export function AgentChatCard({
         <div className="min-h-0 flex-1">
           <Suspense fallback={null}>
             <ChatClient
-              key={agent}
+              // A new request on the same agent remounts too: `forcedMission`
+              // is only read at mount.
+              key={forced ? `${agent}:${forced.seq}` : agent}
               forcedAgent={agent}
+              forcedMission={forced?.missionId ?? undefined}
               compact
               chromeComplet
             />

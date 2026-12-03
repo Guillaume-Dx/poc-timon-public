@@ -58,6 +58,7 @@ import {
 } from './widget-dnd';
 import { useWidgetCatalog, type RenderableEntry } from './use-widget-catalog';
 import { usePublishWidgetSnapshot } from './use-widget-snapshot';
+import { announceWidgetHost } from './widget-reach';
 
 // Fetched when the palette first opens (docs/BUNDLE-SIZE.md).
 const WidgetPalette = dynamic(() => import('./widget-palette').then((m) => m.WidgetPalette), { ssr: false });
@@ -534,6 +535,17 @@ export function WidgetHost({ children }: { children: React.ReactNode }) {
 
 
   const onSelectTab = useCallback((id: string) => mutate((l) => selectWidgetTab(l, id), true), [mutate]);
+  // What `openChat` reaches from outside any React tree (`widget-reach.ts`):
+  // the zones and placement of the moment, read when it is called.
+  const reachRef = useRef({ zones, widgetsOf, onSelectTab });
+  reachRef.current = { zones, widgetsOf, onSelectTab };
+  useEffect(() => announceWidgetHost({
+    shown: () => {
+      const { zones: mounted, widgetsOf: placed } = reachRef.current;
+      return mounted.filter((zone) => !zone.hidden).flatMap((zone) => placed(zone.id).map((w) => w.id));
+    },
+    bringToFront: (id) => reachRef.current.onSelectTab(id),
+  }), []);
   const onDetach = useCallback((id: string) => mutate((l) => {
     const entry = l.find((w) => w.id === id);
     return entry ? moveWidget(l, id, entry.rail, null) : l;
