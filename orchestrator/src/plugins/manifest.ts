@@ -153,8 +153,15 @@ import { reservedRouteSegment } from './reserved-routes.js';
  * shipped in 0.1.12, so a new kind opens a new wave: a manifest declaring
  * `team` must declare 21, so a host 20 refuses it instead of installing a
  * plugin that does nothing.
+ *
+ * 22 — `openChat` in `@timon/ui`, in the browser only: a plugin opens a
+ * mission in an agent-chat card on screen, without leaving the page. API 21
+ * shipped in 0.1.13, so a new export opens a new wave: a plugin importing it
+ * by name declares 22, so a host 21 refuses it instead of loading a browser
+ * half that dies on the missing import. No member of the host's
+ * `PluginContext` changes.
  */
-export const PLUGIN_API_VERSION = 21;
+export const PLUGIN_API_VERSION = 22;
 
 /** First contract that knows `ctx.fetchPublicImage` and the `http:public-images` permission. */
 export const PUBLIC_IMAGES_API_VERSION = 20;
