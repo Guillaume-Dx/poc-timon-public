@@ -1990,6 +1990,32 @@ declare module '@timon/ui' {
    */
   export function onAccountChange(listener: () => void): () => void;
 
+  /** The conversation `openChat` shows: an agent, and one of its missions or its usual conversation. Client API 22. */
+  export type OpenChatTarget = {
+    /** The agent's name, as `~/.timon/agents/` spells it. */
+    agent: string;
+    /** The mission to show. Absent or `null`: the conversation a click on the agent's avatar shows. */
+    missionId?: string | null;
+  };
+
+  /**
+   * Shows a mission in an agent-chat card on screen, in place: no page load,
+   * the other widgets keep their state (client API 22). The card is the first
+   * one on screen that already holds `agent`; when none does, the agent joins
+   * the first card as one more avatar, kept in its config as if added with its
+   * "+". The card's tab comes to the front of its stack (saved like a click on
+   * the tab), its avatar is selected and the conversation opens. A later click
+   * on another avatar goes back to that agent's usual conversation.
+   *
+   * Returns `true` when a card took the request, `false` at once when there is
+   * none on screen (another page, or no agent-chat card placed) or `agent` is
+   * not a valid name: then navigate yourself, to `/chat` for instance.
+   *
+   * Absent on a Timon older than API 22: declare `apiVersion: 22`, or import
+   * the module as a namespace and test `typeof ui.openChat === 'function'`.
+   */
+  export function openChat(target: OpenChatTarget): boolean;
+
   /** A heading of a list page, as the `page.toc` occupant lists it. Client API 15. */
   export type PageTocEntry = {
     /** The heading's `id`, also its anchor. */

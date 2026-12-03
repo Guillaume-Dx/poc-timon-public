@@ -28,6 +28,7 @@ Timon serves these modules to the browser; nothing installs them. To type-check 
 | `createTranslator` | Translations shipped by your own plugin, in any language (API 15 for ICU plurals; see [below](#plugin-languages)) |
 | `formatDate`, `formatTime`, `formatDateTime`, `formatNumber`, `formatPercent`, `formatBytes`, `formatRelativeTime`, `formatAgeShort`, `formatList`, `compareText` | Dates, numbers, sizes, relative times, lists and sort order in the reader's language: the formatters Timon itself uses (API 15) |
 | `onAccountChange` | Calls you when another account signs in on the page, or the person signs out, so you empty what you read for the previous one (API 20; see [below](#onaccountchange)) |
+| `openChat` | Opens an agent's mission in an agent-chat card on screen, without leaving the page; `false` when no card is there (API 22; see [below](#openchat)) |
 | `apiErrorMessage`, `parseApiError` | The message of a route error in the reader's language (API 15, see below) |
 | `useIslandContent`, `openInIsland`, `startIslandDrag` | Island tab context, opening and drag sources (API 8; see [Island content](island.md)) |
 | `useUiDocument`, `UiDocumentFrame`, `uiDocumentUrl` | The `chat.document` card: the document on screen, its sandboxed frame with bridge and focus guard, and the only URL to load (API 9; see [HTML documents in a conversation](ui-documents.md)) |
@@ -247,6 +248,35 @@ const stop = typeof ui.onAccountChange === 'function' ? ui.onAccountChange(() =>
 ```
 
 The quota monitor template (`examples/plugin-quota-monitor`) does this.
+
+## openChat
+
+Requires `"apiVersion": 22` in the manifest, unless you test for it (below).
+
+A widget that lists missions can show one in an agent-chat card of the same screen, the one on the cockpit for instance, instead of sending the person to `/chat`: nothing reloads, the other widgets keep their state.
+
+```js
+import { openChat } from '@timon/ui'
+import { navigate } from '@timon/navigate'
+
+function onMissionClick(mission) {
+  if (!openChat({ agent: mission.agent, missionId: mission.id })) {
+    navigate(`/chat?agent=${encodeURIComponent(mission.agent)}&mission=${encodeURIComponent(mission.id)}`)
+  }
+}
+```
+
+Timon picks the first agent-chat card on screen that already shows `agent` among its avatars. When none does, the agent joins the first card as one more avatar, kept as if the person had added it with the card's **+**. The card's tab comes to the front of its stack, as if the person had clicked it, its avatar is selected and the mission opens. Without `missionId` (or with `null`), the card shows the agent's usual conversation, the one a click on its avatar shows. Calling `openChat` again on the same agent switches the conversation; a click on another avatar goes back to that agent's usual conversation.
+
+`openChat` returns `true` when a card took the request. It returns `false` at once when no agent-chat card is on screen (another page, or no card placed) or when `agent` is not a valid agent name: navigate yourself then.
+
+To keep a lower `apiVersion`, import the module as a namespace and test the export:
+
+```js
+import * as ui from '@timon/ui'
+
+const opened = typeof ui.openChat === 'function' && ui.openChat({ agent, missionId })
+```
 
 ## Reading usage
 

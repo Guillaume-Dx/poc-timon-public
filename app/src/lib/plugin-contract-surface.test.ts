@@ -36,6 +36,7 @@ import { useFenceGrant } from '../components/chat/fence-grant-card';
 import { useProjectSettings } from '../components/project-settings-slot';
 import { useWidgetAttention, useWidgetCount, useWidgetInFront, useWidgetMenu } from '../components/widget-host/widget-self';
 import { onAccountSwitch } from './account-change';
+import { openChat } from '../plugins-client/agent-chat/open-chat';
 import { PLATFORM_MODULE_SOURCES, platformModuleExports } from './plugin-host/platform-modules';
 import { PLATFORM_MODULES } from './plugin-host/modules';
 
@@ -288,6 +289,16 @@ test('"Allow for the project" joins the fence card in wave 20, optional for a ho
   assert.ok(declarations.includes('allowProject?: (() => Promise<boolean>) | null;'));
   assert.ok(declarations.includes('project?: string | null;'));
   assert.ok(declarations.includes('requeued?: boolean | null;'));
+});
+
+test('opening a mission in a cockpit chat card opens wave 22', () => {
+  // 0.1.13 shipped API 21 without it: a plugin importing it by name declares 22.
+  assert.ok(snapshot.apiVersion >= 22);
+  assert.equal(UI_KIT.openChat, openChat);
+  assert.ok(platformModuleExports('ui.js').includes('openChat'));
+  assert.equal(snapshot.modules['ui.js']?.openChat?.since, 22);
+  const declarations = readFileSync(join(process.cwd(), '../packages/sdk/src/ui.d.ts'), 'utf8');
+  assert.ok(declarations.includes('export function openChat(target: OpenChatTarget): boolean;'));
 });
 
 test('the signal of a change of account opens in wave 20, with no id for the plugin', () => {

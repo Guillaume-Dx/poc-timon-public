@@ -97,6 +97,7 @@ import { useTodoOpener } from '@/plugins-client/kanban/todo-opener';
 import { useProjectSettings } from '@/components/project-settings-slot';
 import { useWidgetAttention, useWidgetCount, useWidgetInFront, useWidgetMenu } from '@/components/widget-host/widget-self';
 import { onAccountSwitch } from '@/lib/account-change';
+import { openChat } from '@/plugins-client/agent-chat/open-chat';
 
 /** What `@timon/ui` exposes. One object, so `platform-globals` and the served
  *  module cannot list different members. */
@@ -254,6 +255,9 @@ export const UI_KIT = {
   // The signed-in account became another one (client API 20): a module cache of what a
   // plugin read from the daemon empties itself, as the product's own stores do. No id given.
   onAccountChange: onAccountSwitch,
+  // A mission opened in an agent-chat card on screen, its tab brought forward, without
+  // leaving the page (client API 22); `false` when no card is there to take it.
+  openChat,
 };
 
 /**

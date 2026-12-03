@@ -1,5 +1,5 @@
 {
-  "apiVersion": 20,
+  "apiVersion": 22,
   "clientContext": {
     "api": {
       "type": "function",
@@ -775,6 +775,10 @@
       "usePullRequestDialog": {
         "type": "export",
         "since": 20
+      },
+      "openChat": {
+        "type": "export",
+        "since": 22
       }
     },
     "api.js": {
