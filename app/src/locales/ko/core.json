@@ -4475,5 +4475,7 @@
   },
   "mcpTab": {
     "yourServers": "내 MCP 서버"
-  }
+  },
+  "agencyOffer": {"label": "파트너", "title": "파트너 프로그램", "status": {"none": "아직 신청하지 않음", "sent": "신청서 보냄", "sentOn": "{date}에 신청서 보냄", "pending": "신청서 전송 대기 중", "withdrawing": "철회 전송 대기 중", "invalid": "신청 거부됨: 확인 후 다시 신청하세요", "refused": "신청서가 전송되지 않음: 다시 신청하세요"}, "apply": "신청", "update": "신청서 수정", "withdraw": "신청 철회", "more": "더 보기", "loadFailed": "파트너 프로그램 신청 정보를 읽지 못했습니다.", "failed": "요청을 기록하지 못했습니다. 다시 시도하세요.", "withdrawn": "신청을 철회했습니다.", "recorded": "신청서를 기록했습니다."},
+  "agencyApplication": {"title": "파트너 프로그램 신청", "description": "에이전시에 대해 알려 주세요. Timon 팀이 이메일로 답변드립니다.", "agencyName": "에이전시 이름", "firstName": "이름", "lastName": "성", "email": "이메일 주소", "phone": "전화번호", "country": "국가", "countryPlaceholder": "국가 선택", "message": "메시지", "optional": "선택 사항", "consent": "Timon이 신청서 처리를 위해 이 정보를 사용하는 데 동의합니다.", "privacyLink": "개인정보 처리방침", "submit": "신청서 보내기", "sending": "보내는 중…", "cancel": "취소", "failed": "신청서를 기록하지 못했습니다. 다시 시도하세요.", "rejected": "신청이 거부되었습니다. 입력 내용을 확인하고 다시 시도하세요.", "error": {"required": "필수 항목입니다.", "tooLong": "최대 {max}자까지 입력할 수 있습니다.", "singleLine": "한 줄로 입력하세요.", "email": "올바른 이메일 주소를 입력하세요.", "phone": "숫자, 공백, + ( ) . -만 사용할 수 있습니다.", "country": "국가를 선택하세요.", "consent": "신청하려면 체크하세요."}}
 }

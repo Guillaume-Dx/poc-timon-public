@@ -4475,5 +4475,7 @@
   },
   "mcpTab": {
     "yourServers": "自分の MCP サーバー"
-  }
+  },
+  "agencyOffer": {"label": "パートナー", "title": "パートナープログラム", "status": {"none": "まだ応募していません", "sent": "応募を送信済み", "sentOn": "{date} に応募を送信", "pending": "応募は送信待ちです", "withdrawing": "取り下げは送信待ちです", "invalid": "応募が受け付けられませんでした。確認して再度応募してください", "refused": "応募は送信されていません。再度応募してください"}, "apply": "応募する", "update": "応募内容を更新", "withdraw": "応募を取り下げる", "more": "その他", "loadFailed": "パートナープログラムの応募を読み込めませんでした。", "failed": "リクエストを記録できませんでした。もう一度お試しください。", "withdrawn": "応募を取り下げました。", "recorded": "応募を記録しました。"},
+  "agencyApplication": {"title": "パートナープログラムに応募", "description": "エージェンシーについて教えてください。Timonチームからメールでご連絡します。", "agencyName": "エージェンシー名", "firstName": "名", "lastName": "姓", "email": "メールアドレス", "phone": "電話番号", "country": "国", "countryPlaceholder": "国を選択", "message": "メッセージ", "optional": "任意", "consent": "応募の処理のためにTimonがこの情報を使用することに同意します。", "privacyLink": "プライバシーポリシー", "submit": "応募を送信", "sending": "送信中…", "cancel": "キャンセル", "failed": "応募を記録できませんでした。もう一度お試しください。", "rejected": "応募は受け付けられませんでした。入力内容を確認して、もう一度お試しください。", "error": {"required": "必須項目です。", "tooLong": "{max}文字以内で入力してください。", "singleLine": "1行で入力してください。", "email": "有効なメールアドレスを入力してください。", "phone": "数字、スペース、+ ( ) . - のみ使用できます。", "country": "国を選択してください。", "consent": "応募するにはチェックを入れてください。"}}
 }

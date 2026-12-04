@@ -4539,5 +4539,7 @@
       "allInstallers": "所有安装程序",
       "progress": "下载进度"
     }
-  }
+  },
+  "agencyOffer": {"label": "合作伙伴", "title": "合作伙伴计划", "status": {"none": "尚未申请", "sent": "申请已发送", "sentOn": "申请已于 {date} 发送", "pending": "申请等待发送", "withdrawing": "撤回等待发送", "invalid": "申请被拒绝：请检查后重新申请", "refused": "申请未发送：请重新申请"}, "apply": "申请", "update": "更新申请", "withdraw": "撤回申请", "more": "更多", "loadFailed": "无法读取合作伙伴计划申请。", "failed": "无法记录该请求。请重试。", "withdrawn": "申请已撤回。", "recorded": "申请已记录。"},
+  "agencyApplication": {"title": "申请加入合作伙伴计划", "description": "介绍一下你的代理机构。Timon 团队会通过邮件回复你。", "agencyName": "代理机构名称", "firstName": "名", "lastName": "姓", "email": "电子邮件地址", "phone": "电话", "country": "国家/地区", "countryPlaceholder": "选择国家/地区", "message": "留言", "optional": "可选", "consent": "我同意 Timon 使用这些信息处理我的申请。", "privacyLink": "隐私政策", "submit": "发送申请", "sending": "正在发送…", "cancel": "取消", "failed": "无法记录申请。请重试。", "rejected": "申请被拒绝。请检查各字段后重试。", "error": {"required": "必填。", "tooLong": "最多 {max} 个字符。", "singleLine": "仅限一行。", "email": "请输入有效的电子邮件地址。", "phone": "只能包含数字、空格和 + ( ) . -", "country": "请选择国家/地区。", "consent": "勾选此框以提交申请。"}}
 }
