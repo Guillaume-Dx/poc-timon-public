@@ -8,7 +8,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { dbApi } from './db.js';
 import { agentDir } from './paths.js';
-import { blockIfTaskWorkspaceMismatch, resolveWorktree, worktreeDirective } from './dispatcher.js';
+import {
+  blockIfBaseUnavailable, blockIfSharedCheckout, blockIfTaskWorkspaceMismatch, resolveWorktree, worktreeDirective,
+} from './dispatcher.js';
+import { getHost } from './host/index.js';
 import { createTaskWorktree } from './worktree-service.js';
 import { createWorktree, type WorktreeInfo } from './worktree.js';
 import { forceRemoveTestWorktree } from './worktree-fixture.js';
@@ -117,6 +120,57 @@ test('a registered project rejects a legacy task and inherited worktree from ano
     assert.equal((await resolveWorktree(reviewer))?.path, wt.path);
   } finally {
     for (const wt of worktrees) await forceRemoveTestWorktree(wt);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a git that does not answer in time leaves the task pending, and the next pass starts it', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'timon-dispatch-slow-git-'));
+  const repo = join(root, 'repo');
+  const plain = join(root, 'plain');
+  const host = getHost();
+  const realExec = host.execAsync;
+  let slow = true;
+  // The probe alone times out, as on a loaded machine; every other git call runs.
+  host.execAsync = (name, args, opts) => slow && args.includes('--is-inside-work-tree')
+    ? Promise.resolve({ code: 1, stdout: '', stderr: '', timedOut: true })
+    : realExec(name, args, opts);
+  let wt: WorktreeInfo | null = null;
+  try {
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(plain, { recursive: true });
+    execFileSync('git', ['-C', repo, 'init', '-q', '-b', 'main']);
+    execFileSync('git', ['-C', repo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-qm', 'Initial commit']);
+    const addTask = (cwd: string) => {
+      const id = randomUUID();
+      const agent = `slowgit.${id}`;
+      mkdirSync(agentDir(agent), { recursive: true });
+      writeFileSync(join(agentDir(agent), 'config.json'), JSON.stringify({ cwd }));
+      dbApi.createTask(id, 'Slow git witness', agent, { type: 'merge' });
+      return { id, agent };
+    };
+
+    const { id, agent } = addTask(repo);
+    assert.equal(await blockIfBaseUnavailable(dbApi.getTask(id)!), true, 'no base is frozen without git');
+    assert.equal(await resolveWorktree(dbApi.getTask(id)!), null);
+    assert.equal(await blockIfSharedCheckout(dbApi.getTask(id)!, null, agent), true, 'the task is held back');
+    assert.equal(dbApi.getTask(id)?.status, 'PENDING');
+
+    slow = false;
+    assert.equal(await blockIfBaseUnavailable(dbApi.getTask(id)!), false);
+    wt = await resolveWorktree(dbApi.getTask(id)!);
+    assert.ok(wt, 'git answers: the worktree is made');
+    assert.equal(await blockIfSharedCheckout(dbApi.getTask(id)!, wt, agent), false);
+    assert.equal(dbApi.getTask(id)?.status, 'PENDING');
+
+    // A folder git answers for and that is no repository runs as before: no worktree, no wait, no block.
+    const outside = addTask(plain);
+    assert.equal(await resolveWorktree(dbApi.getTask(outside.id)!), null);
+    assert.equal(await blockIfSharedCheckout(dbApi.getTask(outside.id)!, null, outside.agent), false);
+    assert.equal(dbApi.getTask(outside.id)?.status, 'PENDING');
+  } finally {
+    host.execAsync = realExec;
+    if (wt) await forceRemoveTestWorktree(wt);
     rmSync(root, { recursive: true, force: true });
   }
 });

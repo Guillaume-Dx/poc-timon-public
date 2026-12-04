@@ -170,15 +170,24 @@ async function linkDeclaredFolders(repoCwd: string, worktreePath: string, root: 
   }
 }
 
-/** True if `cwd` is inside a git working tree. */
-export async function isGitRepo(cwd: string): Promise<boolean> {
-  if (!existsSync(cwd)) return false;
+/**
+ * Is `cwd` inside a git working tree? `unknown` when git did not answer in
+ * time: a loaded machine, an antivirus scan or a cold disk is not proof that
+ * the folder is no repository.
+ */
+export async function gitRepoProbe(cwd: string): Promise<'repo' | 'not-repo' | 'unknown'> {
+  if (!existsSync(cwd)) return 'not-repo';
   try {
-    const r = await exec('git', ['-C', cwd, 'rev-parse', '--is-inside-work-tree'], { timeout: 2000 });
-    return r.stdout.trim() === 'true';
-  } catch {
-    return false;
+    const r = await exec('git', ['-C', cwd, 'rev-parse', '--is-inside-work-tree'], { timeout: 10_000 });
+    return r.stdout.trim() === 'true' ? 'repo' : 'not-repo';
+  } catch (err) {
+    return (err as { timedOut?: boolean }).timedOut ? 'unknown' : 'not-repo';
   }
+}
+
+/** True if `cwd` is inside a git working tree; false when git could not tell. */
+export async function isGitRepo(cwd: string): Promise<boolean> {
+  return (await gitRepoProbe(cwd)) === 'repo';
 }
 
 /** Current branch (HEAD) of a repo. Null if detached or on error. */
