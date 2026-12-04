@@ -1035,7 +1035,12 @@ function agentCwd(agentName: string): string | null {
 }
 
 /** Old tasks, and tasks written by other producers, get the same check before git or role seeding. */
-export function blockIfTaskWorkspaceMismatch(task: TaskRow, fallbackAgent?: string): boolean {
+export function blockIfTaskWorkspaceMismatch(
+  task: TaskRow,
+  fallbackAgent?: string,
+  /** Run right before the block, for a caller that holds the task's reservation. */
+  beforeBlock?: () => void,
+): boolean {
   if (!task.project || !GIT_TASK_TYPES.includes(task.type)) return false;
   const agent = fallbackAgent ?? task.agent_name;
   let reason = fallbackAgent || task.type !== 'review'
@@ -1055,6 +1060,7 @@ export function blockIfTaskWorkspaceMismatch(task: TaskRow, fallbackAgent?: stri
     }
   }
   if (!reason) return false;
+  beforeBlock?.();
   console.warn(`[dispatcher] task ${task.id} → BLOCKED: ${reason}`);
   dbApi.updateTaskStatus(task.id, 'BLOCKED', { blockedReason: reason });
   return true;
@@ -1333,11 +1339,14 @@ export async function blockIfBaseUnavailable(task: TaskRow): Promise<boolean> {
  * (true), never spawned: without `cwdOverride` its mission would run in the
  * agent's folder, the checkout every other agent shares. Both the assigned
  * agent's folder and the one of the agent that will really run it count.
+ * `beforeBlock` runs right before the block: the dispatcher gives its
+ * reservation back there, so the task goes PENDING → BLOCKED as if never taken.
  */
 export async function blockIfSharedCheckout(
   task: TaskRow,
   wt: WorktreeInfo | null,
   runningAgent: string,
+  beforeBlock?: () => void,
 ): Promise<boolean> {
   if (wt || (task.type !== 'code' && task.type !== 'merge')) return false;
   const cwds = [...new Set([agentCwd(task.agent_name), agentCwd(runningAgent)])];
@@ -1349,6 +1358,7 @@ export async function blockIfSharedCheckout(
   const reason =
     `No worktree for this ${task.type} task (${cause}). It was not started: in the agent's own ` +
     `folder it would write to the checkout every agent shares. Fix the cause, then retry the task.`;
+  beforeBlock?.();
   blockTask(task, reason, daemonMessage('task_worktree_unavailable', { type: task.type, cause }));
   return true;
 }
@@ -1766,17 +1776,32 @@ async function dispatchTick(tick: DispatchWaitTick): Promise<void> {
       // fail closed, and a missing base is a refusal, not the shared checkout.
       if (await blockIfBaseUnavailable(task)) continue;
 
+      const currentTask = dbApi.getTask(taskId);
+      if (currentTask?.status !== 'PENDING' || worktreeIsDetaching(currentTask.worktree_path)) continue;
+      // The reservation comes before the worktree: a second pass that read the
+      // same queue finds the task taken and creates nothing, instead of failing
+      // on the branch this pass is creating and blocking the task it launches.
+      // Every exit below until the mission exists gives it back (`release`).
+      claimed = dbApi.claimTaskForDispatch(taskId);
+      if (!claimed) {
+        console.log(`[dispatcher] task ${taskId} skipped: no longer PENDING when its launch was due`);
+        continue;
+      }
+      clearDispatchWait(taskId);
+      const release = (): void => {
+        if (claimed) dbApi.releaseTaskClaim(claimed);
+        claimed = null;
+      };
+
       // Worktree handling: before the spawn, for code/review/merge
       // types, we resolve the worktree to use. If the agent runs in a
       // worktree, we also inject the timon-worktree skill so it knows
       // where it is and how to commit/cleanup properly.
-      const currentTask = dbApi.getTask(taskId);
-      if (currentTask?.status !== 'PENDING' || worktreeIsDetaching(currentTask.worktree_path)) continue;
       const wt = await resolveWorktree(currentTask);
       // A git task the dispatcher could not give a worktree would start in the
       // agent's own folder: the shared checkout every other agent writes to.
-      if (await blockIfSharedCheckout(task, wt, effectiveAgentName)) continue;
-      if (!wt && blockIfTaskWorkspaceMismatch(task, effectiveAgentName)) continue;
+      if (await blockIfSharedCheckout(task, wt, effectiveAgentName, release)) continue;
+      if (!wt && blockIfTaskWorkspaceMismatch(task, effectiveAgentName, release)) continue;
       // A mission still in its turn on this task, or in its worktree: a second
       // one would write the same files. Not a block: the task waits for it.
       const holder = liveTaskHolder(task, wt?.path ?? null);
@@ -1786,6 +1811,7 @@ async function dispatchTick(tick: DispatchWaitTick): Promise<void> {
           heldLogged.set(taskId, holder.missionId);
           console.log(`[dispatcher] task ${taskId} waiting: ${why}`);
         }
+        release();
         continue;
       }
       heldLogged.delete(taskId);
@@ -1822,14 +1848,9 @@ async function dispatchTick(tick: DispatchWaitTick): Promise<void> {
         pipelineDirective(task, wt ? { sourceRepo: wt.sourceRepo, activeBranch } : undefined) +
           worktreeDirective(task, wt, activeBranch),
       );
-      // The reservation comes last, right before the mission: every refusal
-      // above leaves the task PENDING or BLOCKED by its own path, and a second
-      // pass that read the same queue finds the task taken and launches nothing.
-      if (wt && (worktreeIsDetaching(wt.path) || dbApi.getTask(taskId)?.worktree_path !== wt.path || !existsSync(join(wt.path, '.git')))) continue;
-      claimed = dbApi.claimTaskForDispatch(taskId);
-      if (claimed) clearDispatchWait(taskId);
-      if (!claimed) {
-        console.log(`[dispatcher] task ${taskId} skipped: no longer PENDING when its launch was due`);
+      // A worktree detached or replaced while the prompt was built is no place to start.
+      if (wt && (worktreeIsDetaching(wt.path) || dbApi.getTask(taskId)?.worktree_path !== wt.path || !existsSync(join(wt.path, '.git')))) {
+        release();
         continue;
       }
       const missionId = await spawnAgent(
@@ -2434,6 +2455,9 @@ export function watchMissionComplete(): () => void {
  *   window would steal the task from a legitimate resume and wrongly
  *   block it. Reconciliation must only rule on what's durably stuck.
  */
+/** A reservation older than this process was made by a daemon that stopped. */
+const PROCESS_STARTED_AT = Date.now();
+
 export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
   let fixed = 0;
   const cutoff = Date.now() - graceMs;
@@ -2446,7 +2470,20 @@ export async function reconcileOrphanedTasks(graceMs = 0): Promise<void> {
    *  series that lost ten tasks to the same outage. */
   const outages = new Map<string, { reason: string; pilotMissionId: string | null }>();
   for (const t of dbApi.listTasks()) {
+    // A reservation the daemon left when it stopped between the claim and the
+    // spawn (a worktree being created): no mission will ever take it, and it
+    // holds a parallelism slot. Boot only, and only one made before this
+    // process: a reservation of this daemon's own first pass is in hand.
+    if (graceMs === 0 && t.status === 'IN_PROGRESS' && !t.mission_id && !isMirrorTask(t)
+      && t.updated_at < PROCESS_STARTED_AT && dbApi.releaseTaskClaim(t)) {
+      console.log(`[dispatcher] reconcile: task ${t.id} IN_PROGRESS→PENDING (reserved by a stopped daemon, never launched)`);
+      fixed++;
+      continue;
+    }
     if (t.status !== 'IN_PROGRESS' || !t.mission_id) continue;
+    // A requeued task the dispatcher just reserved still names its previous,
+    // dead mission while its worktree is being created: not durably stuck.
+    if (graceMs > 0 && t.updated_at > cutoff) continue;
     const m = dbApi.getMission(t.mission_id);
     if (graceMs > 0 && (m?.ended_at ?? 0) > cutoff) continue;
     if (!m) continue;
@@ -2681,13 +2718,27 @@ export function startDispatcher(intervalMs = DEFAULT_INTERVAL_MS): () => void {
   // Run once immediately at startup, then on interval — once the providers shipped as plugins are registered: a
   // pass that found `codex` unknown would send its tasks to another backend without a word.
   let stopped = false;
-  void whenProvidersLoaded().then(() => {
-    if (!stopped) dispatch().catch((err) => console.error('[dispatcher] initial dispatch error:', err));
-  });
+  // One pass at a time: a pass slower than the interval (a worktree created on
+  // Windows, a spawn) would otherwise overlap the next, which reads the same
+  // queue and races it for the same task.
+  let running = false;
+  let skipLogged = false;
+  const pass = (label: string): void => {
+    if (stopped) return;
+    if (running) {
+      if (!skipLogged) console.debug('[dispatcher] tick skipped: the previous pass is still running');
+      skipLogged = true;
+      return;
+    }
+    running = true;
+    skipLogged = false;
+    void dispatch()
+      .catch((err) => console.error(`[dispatcher] ${label} error:`, err))
+      .finally(() => { running = false; });
+  };
+  void whenProvidersLoaded().then(() => pass('initial dispatch'));
   const timer = setInterval(() => {
-    void whenProvidersLoaded().then(() => {
-      if (!stopped) dispatch().catch((err) => console.error('[dispatcher] dispatch error:', err));
-    });
+    void whenProvidersLoaded().then(() => pass('dispatch'));
   }, intervalMs);
   console.log(`[dispatcher] started (interval=${intervalMs}ms, max_parallel=${MAX_PARALLEL()})`);
   return () => { stopped = true; unwatch(); clearInterval(timer); };
