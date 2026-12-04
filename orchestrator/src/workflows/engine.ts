@@ -411,6 +411,9 @@ export async function advance(runId: string): Promise<void> {
   } else if (candidates.length || looped || relooped) void advance(runId);
 }
 
+/** `runId:nodeId` of the nodes `runNode` is executing in this process right now. */
+const inFlightNodes = new Set<string>();
+
 async function runNode(runId: string, nodeId: string, definition: WorkflowDefinition, context: RunContext) {
   const node = definition.nodes.find((item) => item.id === nodeId)!;
   const plugin = pluginNodeReference(node.type);
@@ -430,6 +433,10 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
     return;
   }
   let status = 'ok'; let port = 'out'; let output: unknown = {}; let error: string | null = null;
+  // Held until the node's row is written: a script, http or agent-spawn node has
+  // no mission yet and is still running in this process, which `reconcile()` must
+  // not mistake for a node stranded by a restart.
+  const flightKey = `${runId}:${nodeId}`; inFlightNodes.add(flightKey);
   try {
     switch (node.type) {
       case 'trigger.manual': case 'trigger.schedule': case 'trigger.webhook': case 'trigger.event': case 'trigger.business':
@@ -528,6 +535,7 @@ async function runNode(runId: string, nodeId: string, definition: WorkflowDefini
         throw new Error(`not implemented: ${node.type}`);
     }
   } catch (caught) { status = 'error'; port = 'failed'; error = String(redactDeep((caught as Error).message)); }
+  finally { inFlightNodes.delete(flightKey); }
   // An in-process node with `done` / `failed` ports (script, http) follows the
   // agent rule (`finishAgentNode`): success leaves by `done`, and a failure the
   // graph wired a `failed` edge for is handled, not fatal to the run.
@@ -568,7 +576,7 @@ export async function reconcile() {
       // Live plugin calls own their deadline. Only a missing in-process call is
       // stranded after restart; treating every mission-less node as lost would
       // race a legitimate asynchronous executor on every reconciliation tick.
-      if (pluginExecutorActive(row.id, node.node_id)) continue;
+      if (pluginExecutorActive(row.id, node.node_id) || inFlightNodes.has(`${row.id}:${node.node_id}`)) continue;
       const spec = definition.nodes.find((item) => item.id === node.node_id);
       const timeout = Number(spec?.config.timeoutMs ?? definition.settings.timeoutMs ?? 0);
       if (timeout > 0 && node.started_at && node.started_at + timeout <= Date.now()) {
