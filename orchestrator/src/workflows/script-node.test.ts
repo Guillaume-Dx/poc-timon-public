@@ -220,3 +220,39 @@ test('an agent may propose a script node; only a person accepts it', async () =>
   assert.equal(byPerson.status, 200, byPerson.body.error);
   assert.match(dbApi.getWorkflow(workflow)!.draft, /"script"/);
 });
+
+/**
+ * Regression (reported 2026-12-02): the 30 s reconciliation tick marked every
+ * `running` node with no mission and no plugin executor as lost, "reconciled
+ * after restart". A script node is exactly that while its program runs, so a
+ * script outliving a tick was routed down its `failed` edge (a crash alert)
+ * even though the daemon never restarted and the program then succeeded.
+ */
+test('a reconciliation tick does not fail a script node whose program is still running', async () => {
+  const { reconcile } = await import('./engine.js');
+  const marker = join(markers, 'slow');
+  const slow = { id: 'job', type: 'script', position: { x: 0, y: 0 }, config: { bin: process.execPath, args: ['-e', `setTimeout(() => require('node:fs').writeFileSync(${JSON.stringify(marker)}, 'ran'), 700)`] } };
+  const def = {
+    schemaVersion: 1,
+    nodes: [{ id: 'manual', type: 'trigger.manual', config: {} }, slow, { id: 'crash', type: 'output', config: { template: 'crash branch' } }],
+    edges: [
+      { id: 'e-job', from: 'manual', fromPort: 'out', to: 'job', toPort: 'in' },
+      { id: 'e-crash', from: 'job', fromPort: 'failed', to: 'crash', toPort: 'in' },
+    ],
+    variables: [], settings: {},
+  };
+  const run = createRun(seed(scripter.id, def, def), { trigger: { kind: 'manual' } });
+  const deadline = performance.now() + 10_000;
+  while (dbApi.listWorkflowRunNodes(run.id).find((item) => item.node_id === 'job')?.status !== 'running') {
+    assert.ok(performance.now() < deadline, 'the script node never started');
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  await reconcile(); // what the 30 s interval does while the program is still running
+
+  const settled = await settle(run.id);
+  assert.equal(settled.run.status, 'completed', settled.node.error ?? '');
+  assert.equal(settled.node.error, null, 'the node was not reconciled as lost');
+  assert.equal(settled.node.taken_port, 'done');
+  assert.equal(dbApi.listWorkflowRunNodes(run.id).find((item) => item.node_id === 'crash')?.status, 'skipped', 'the failed branch was not taken');
+  assert.equal(existsSync(marker), true);
+});
