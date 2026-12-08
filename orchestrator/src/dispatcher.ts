@@ -28,7 +28,7 @@ import {
 } from './backends/index.js';
 import { whenProvidersLoaded } from './backends/registry.js';
 import {
-  createWorktree, isGitRepo, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
+  createWorktree, gitRepoProbe, currentBranch, refreshWorktreeBase, prepareWorktreeDependencies,
   refreshMergeMessage, integrateMergeMessage, branchExists, worktreeDiskGate,
   type WorktreeInfo, type RefreshOutcome,
 } from './worktree.js';
@@ -642,6 +642,29 @@ export function inheritedBase(task: TaskRow): string | null {
 
 /** Why the last worktree creation of a task failed, for its blocked reason. */
 const worktreeFailures = new Map<string, string>();
+/** Tasks whose agent folder git did not answer for: they wait, never block. */
+const gitUnreachable = new Map<string, string>();
+/** Tasks already logged as waiting for git, so a slow git is logged once. */
+const gitWaitLogged = new Set<string>();
+
+/**
+ * Probes the agent folder of a git task. `repo` goes on; `not-repo` is logged,
+ * as the reason the task gets no worktree; `unknown` is noted for
+ * `blockIfSharedCheckout`, which leaves the task PENDING for the next pass.
+ */
+async function probeAgentRepo(task: TaskRow, cwd: string): Promise<boolean> {
+  const probe = await gitRepoProbe(cwd);
+  if (probe === 'unknown') gitUnreachable.set(task.id, cwd);
+  else if (probe === 'not-repo') console.log(`[dispatcher] task ${task.id}: no worktree, ${cwd} is not a git repository`);
+  return probe === 'repo';
+}
+
+/** Logs, once per task, that it waits for git to answer in `cwd`. */
+function logGitWait(task: TaskRow, cwd: string): void {
+  if (gitWaitLogged.has(task.id)) return;
+  gitWaitLogged.add(task.id);
+  console.log(`[dispatcher] task ${task.id} waiting: could not reach git in ${cwd} (no answer in time), retrying on the next pass`);
+}
 
 function taskDeps(task: TaskRow): string[] {
   try {
@@ -705,7 +728,7 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
 
   if (task.type === 'code') {
     const cfg = loadConfig(task.agent_name);
-    if (!cfg.cwd || !(await isGitRepo(cfg.cwd))) return null;
+    if (!cfg.cwd || !(await probeAgentRepo(task, cfg.cwd))) return null;
     try {
       // The task's explicit base if it carries one: without it,
       // `createWorktree` falls back on the CURRENT branch of the shared repo, which
@@ -733,7 +756,7 @@ export async function resolveWorktree(task: TaskRow): Promise<WorktreeInfo | nul
   // via a final fast-forward, under lock.
   if (task.type === 'merge') {
     const cfg = loadConfig(task.agent_name);
-    if (!cfg.cwd || !(await isGitRepo(cfg.cwd))) return null;
+    if (!cfg.cwd || !(await probeAgentRepo(task, cfg.cwd))) return null;
     try {
       // Own base, else the one its code task(s) were created with. The shared
       // repo's active branch is the LAST resort: it is whatever the user is
@@ -1197,6 +1220,7 @@ export function plannedLanding(
  *   without a checkout; no remote, an unreachable one or a missing target
  *   blocks the task with the reason — never a fallback on the local base.
  * - Any other named base must resolve in the repository.
+ * - Git not answering in time also returns true, the task left PENDING.
  *
  * What it freezes is written to the row and to `task`, which the caller goes on
  * using for the worktree.
@@ -1204,7 +1228,11 @@ export function plannedLanding(
 export async function blockIfBaseUnavailable(task: TaskRow): Promise<boolean> {
   if (task.type !== 'code' && task.type !== 'merge') return false;
   const cwd = agentCwd(task.agent_name);
-  if (!cwd || !(await isGitRepo(cwd))) return false;
+  if (!cwd) return false;
+  const probe = await gitRepoProbe(cwd);
+  // Going on without git would skip freezing the chain's base: wait instead.
+  if (probe === 'unknown') { logGitWait(task, cwd); return true; }
+  if (probe === 'not-repo') return false;
   if (!task.integration_mode && !task.base_ref) {
     const inherited = inheritedIntegration(task);
     if (inherited) {
@@ -1332,17 +1360,30 @@ export async function blockIfBaseUnavailable(task: TaskRow): Promise<boolean> {
  * A `code` or `merge` task of a git repository that got no worktree is BLOCKED
  * (true), never spawned: without `cwdOverride` its mission would run in the
  * agent's folder, the checkout every other agent shares. Both the assigned
- * agent's folder and the one of the agent that will really run it count.
+ * agent's folder and the one of the agent that will really run it count. When
+ * git did not answer in time, it also returns true but leaves the task PENDING.
  */
 export async function blockIfSharedCheckout(
   task: TaskRow,
   wt: WorktreeInfo | null,
   runningAgent: string,
 ): Promise<boolean> {
-  if (wt || (task.type !== 'code' && task.type !== 'merge')) return false;
+  const unreachable = gitUnreachable.get(task.id);
+  gitUnreachable.delete(task.id);
+  if (wt || (task.type !== 'code' && task.type !== 'merge')) { gitWaitLogged.delete(task.id); return false; }
   const cwds = [...new Set([agentCwd(task.agent_name), agentCwd(runningAgent)])];
   let inRepository = false;
-  for (const cwd of cwds) if (cwd && (await isGitRepo(cwd))) inRepository = true;
+  let unknownCwd = unreachable;
+  for (const cwd of cwds) {
+    if (!cwd) continue;
+    const probe = await gitRepoProbe(cwd);
+    if (probe === 'repo') inRepository = true;
+    else if (probe === 'unknown') unknownCwd ??= cwd;
+  }
+  // A slow git is no proof of a broken repository: the task stays PENDING and
+  // the next pass tries again, rather than a BLOCKED task and an urgent alert.
+  if (unknownCwd) { worktreeFailures.delete(task.id); logGitWait(task, unknownCwd); return true; }
+  gitWaitLogged.delete(task.id);
   if (!inRepository) return false;
   const cause = worktreeFailures.get(task.id) ?? 'no worktree could be prepared';
   worktreeFailures.delete(task.id);
