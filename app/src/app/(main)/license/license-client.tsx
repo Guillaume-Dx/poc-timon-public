@@ -6,7 +6,9 @@
  * It replaces the bare `/activate` form, which could only ever say "installed"
  * and never what had been installed. Once a licence is in place the plan, its
  * end date and the payment state are the whole point of coming here; the entry
- * form stays available underneath to replace it.
+ * form stays available underneath to replace it. An agency that did not
+ * apply to the partner program during the onboarding applies here
+ * (`AgencyOfferRow`).
  */
 
 import { FormEvent, useCallback, useEffect, useState, type ReactElement } from 'react';
@@ -17,6 +19,7 @@ import { t } from '@/lib/i18n';
 import { formatDate as formatCalendarDate } from '@/lib/intl';
 import { confirmAction } from '@/components/confirm-dialog/confirm-dialog-context';
 import { reportUsage, usageSurface } from '@/lib/usage-events';
+import { AgencyOfferRow } from '@/components/settings/agency-offer-row';
 
 /** Where a licence is bought. Derived from the brand: there is one product. */
 const PURCHASE_URL = `https://${BRAND.domain}/pricing`;
@@ -253,6 +256,8 @@ export function LicenseClient(): ReactElement {
           {licensed && <Button className="mt-4" variant="outline" disabled={busy} onClick={() => { void releaseMachine(); }}>{t('freeLicense.deactivate')}</Button>}
           {message && <p className="mt-3 rounded-md border border-border p-3 text-sm" role="status">{message}</p>}
         </div>
+
+        <AgencyOfferRow />
       </div>
     </div>
   );
