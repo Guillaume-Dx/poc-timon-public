@@ -1018,9 +1018,15 @@ export function extraDirFenceProblem(
   ];
   const wide = extraDirRefusal([lexical, resolved].map(fold), fold(timonHome), fold(home), candidates.map(fold));
   if (wide) return wide;
+  // The fence a launch would build, the folder granted as it would be then.
+  // Without that grant only the disk of the home is readable, and a folder on
+  // another disk (`D:\work` beside a home on `C:`) would be refused for no reason.
   const policy = resolveFence(
     { ...config, host: { ...config.host, isolation: { ...iso, filesystem: 'auto' } } },
-    { timonHome: options.timonHome, home, platform, realpath, timonHomeEntries: options.timonHomeEntries },
+    {
+      timonHome: options.timonHome, home, platform, realpath, timonHomeEntries: options.timonHomeEntries,
+      extraDirs: [{ path: lexical, mode: 'read' }],
+    },
   );
   for (const candidate of [lexical, resolved]) {
     if (!fenceAccess(policy, candidate).read) return 'the mission fence keeps this folder out of every mission\'s reach';
